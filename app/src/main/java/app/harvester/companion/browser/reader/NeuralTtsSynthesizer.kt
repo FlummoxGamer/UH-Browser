@@ -216,6 +216,9 @@ internal class NeuralTtsSynthesizer(
                 return null to false
             }
             return out
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { ws?.cancel() }
+            throw ce
         } catch (e: Exception) {
             if (ws403Logged.compareAndSet(false, true)) {
                 UHLog.w("reader_tts", "Neural TTS WS fallback engaged: ${e.message}")

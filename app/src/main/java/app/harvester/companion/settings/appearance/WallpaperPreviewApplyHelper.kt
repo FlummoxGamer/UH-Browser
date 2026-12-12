@@ -139,6 +139,9 @@ internal object WallpaperPreviewApplyHelper {
                     )
                     onCompleted()
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                applyFinished.set(true)
+                throw ce
             } catch (e: Exception) {
                 applyFinished.set(true)
                 UHLog.e("wallpaper_error", "Preview apply failed: ${e.message}")

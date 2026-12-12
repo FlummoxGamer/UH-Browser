@@ -35,9 +35,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,45 +48,38 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.harvester.companion.SessionRecorder
-import app.harvester.companion.UHLog
+import app.harvester.companion.capture.CaptureExportDialog
+import app.harvester.companion.capture.CapturePreset
+import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.settings.tools.ToolsActivity
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CaptureQuickSheet(
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var tick by remember { mutableIntStateOf(0) }
-    var active by remember(tick) { mutableStateOf(SessionRecorder.isActive()) }
-    var rawMode by remember(tick) { mutableStateOf(SessionRecorder.isRawMode()) }
-    val categoryStates = remember(tick) {
-        mutableStateMapOf<String, Boolean>().apply {
-            SessionRecorder.ALL_CATEGORIES.forEach { put(it, SessionRecorder.isEnabled(it)) }
-        }
-    }
+    val state by CaptureStudioEngine.state.collectAsState()
+    var showExportDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        SessionRecorder.init(context)
-        while (true) {
-            delay(500)
-            tick++
-        }
+        CaptureStudioEngine.init(context)
+    }
+
+    if (showExportDialog) {
+        CaptureExportDialog(onDismiss = { showExportDialog = false })
     }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.background,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
@@ -95,12 +87,12 @@ fun CaptureQuickSheet(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .navigationBarsPadding()
+                    .navigationBarsPadding(),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -108,86 +100,135 @@ fun CaptureQuickSheet(
                                 .size(10.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (active) Color(0xFF4ADE80)
-                                    else Color(0xFF8A96A8)
-                                )
+                                    if (state.active) Color(0xFF4ADE80)
+                                    else Color(0xFF8A96A8),
+                                ),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (active) "Capturing Session" else "Capture Idle",
+                            text = if (state.active) "Capture Studio · Live" else "Capture Studio",
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                     Text(
-                        text = UHLog.sessionId,
+                        text = state.sessionId,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp
+                        fontSize = 11.sp,
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                Text(
-                    text = "${SessionRecorder.count()} events · ${SessionRecorder.filteredCount()} filtered · ${SessionRecorder.duplicateCount()} dupes",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    QuickCounterBadge("Req", state.networkEntries.size, MaterialTheme.colorScheme.primary)
+                    QuickCounterBadge("Streams", state.mediaItems.size, Color(0xFF4ADE80))
+                    QuickCounterBadge("Subs", state.subtitleTracks.size, Color(0xFF38BDF8))
+                    QuickCounterBadge("Hooks", state.hookEvents.size, Color(0xFFA78BFA))
+                    QuickCounterBadge("Journey", state.journeyNodes.size, Color(0xFFF59E0B))
+                    QuickCounterBadge("Sel", state.pickedSelectors.size, Color(0xFFFB7185))
+                }
+
+                if (state.containsPrivateData) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Contains data from Private tabs",
+                        color = Color(0xFFF59E0B),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
                         onClick = {
-                            if (active) SessionRecorder.stop() else SessionRecorder.start()
-                            active = SessionRecorder.isActive()
-                            tick++
+                            if (state.active) CaptureStudioEngine.stop() else CaptureStudioEngine.start(context)
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            containerColor = if (state.active) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         ),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (active) "Stop" else "Start", fontWeight = FontWeight.SemiBold)
+                        Text(if (state.active) "Stop" else "Start", fontWeight = FontWeight.SemiBold)
                     }
 
                     OutlinedButton(
                         onClick = {
-                            val file = SessionRecorder.save(context)
-                            SessionRecorder.stop()
-                            Toast.makeText(
-                                context,
-                                if (file != null) "Saved $file" else "Nothing captured yet",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            active = SessionRecorder.isActive()
-                            tick++
+                            CaptureStudioEngine.triggerActiveTabSnapshot()
+                            Toast.makeText(context, "DOM snapshot requested", Toast.LENGTH_SHORT).show()
                         },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text("Save JSON", fontWeight = FontWeight.Medium)
+                        Text("Snapshot", fontWeight = FontWeight.Medium)
                     }
 
                     OutlinedButton(
-                        onClick = {
-                            SessionRecorder.reset()
-                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
-                            tick++
-                        },
+                        onClick = { showExportDialog = true },
+                        enabled = state.totalCapturedCount > 0,
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text("Reset")
+                        Text("Export", fontWeight = FontWeight.Medium)
                     }
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        CaptureStudioEngine.startSelectorPicker()
+                        Toast.makeText(context, "Tap any page element to pick its CSS selector", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Pick Page Element (CSS Selector)", fontWeight = FontWeight.Medium)
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "Smart Filter Preset",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CapturePreset.entries.forEach { preset ->
+                        val selected = state.preset == preset
+                        val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface
+                        val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(bg)
+                                .border(1.dp, border, RoundedCornerShape(10.dp))
+                                .clickable { CaptureStudioEngine.setPreset(preset) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(text = preset.label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier
@@ -196,104 +237,110 @@ fun CaptureQuickSheet(
                         .background(MaterialTheme.colorScheme.surface)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Raw Mode",
+                            text = "Floating Live Pill",
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Bypass filters and capture full payloads",
+                            text = "Show compact draggable live counter over pages",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
                         )
                     }
                     Switch(
-                        checked = rawMode,
-                        onCheckedChange = { on ->
-                            rawMode = on
-                            SessionRecorder.setRawMode(on)
-                        },
+                        checked = state.floatingPillEnabled,
+                        onCheckedChange = { CaptureStudioEngine.setFloatingPillEnabled(it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = MaterialTheme.colorScheme.background,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Anti-Trap Shield",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
+                        Text(
+                            text = "Optional · neutralizes debugger freeze traps while recording",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = state.antiTrapShieldEnabled,
+                        onCheckedChange = { CaptureStudioEngine.setAntiTrapShieldEnabled(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.background,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        ),
                     )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                Text(
-                    text = "Active Hooks",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                FlowRow(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SessionRecorder.ALL_CATEGORIES.forEach { cat ->
-                        val enabled = categoryStates[cat] ?: false
-                        val bg = if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface
-                        val fg = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        val border = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(bg)
-                                .border(1.dp, border, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    val next = !enabled
-                                    categoryStates[cat] = next
-                                    SessionRecorder.setEnabled(cat, next)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = prettyCategory(cat),
-                                color = fg,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            context.startActivity(Intent(context, ToolsActivity::class.java))
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Open Capture Studio", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            CaptureStudioEngine.reset(context)
+                            Toast.makeText(context, "Session cleared", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text("Reset")
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        context.startActivity(Intent(context, ToolsActivity::class.java))
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Open Full Capture Studio")
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
         }
     }
 }
 
-private fun prettyCategory(key: String): String = when (key) {
-    "header" -> "Headers"
-    "wasm_blob" -> "WASM Blob"
-    "wasm_memory" -> "WASM Mem"
-    "crypto" -> "crypto.subtle"
-    "atob" -> "atob"
-    "textdecoder" -> "TextDecoder"
-    "worker_fetch" -> "Worker Fetch"
-    "sw_fetch" -> "SW Fetch"
-    "wasm_call" -> "WASM Calls"
-    else -> key
+@Composable
+private fun QuickCounterBadge(label: String, count: Int, color: Color) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(count.toString(), color = color, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+    }
 }

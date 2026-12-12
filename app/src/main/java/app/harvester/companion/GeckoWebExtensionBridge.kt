@@ -8,6 +8,7 @@ import app.harvester.companion.bridge.BridgeReaderDelegate
 import app.harvester.companion.bridge.BridgeTranslationDelegate
 import app.harvester.companion.bridge.BridgeUserscriptDelegate
 import app.harvester.companion.browser.reader.ReaderModeManager
+import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.components.Components
 import app.harvester.companion.media.UhMediaController
 import app.harvester.companion.privacy.UhShieldEngine
@@ -17,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -24,7 +26,7 @@ import org.mozilla.geckoview.WebExtension
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Slim public host facade for built-in GeckoView WebExtensions (`uh-bridge`, `header-injector`, and `uh-web-dark`).
+ * Slim public host facade for built-in GeckoView WebExtensions (`uh-bridge`, `uh-capture`, and `uh-web-dark`).
  * Delegates domain-specific messaging to focused delegates under [app.harvester.companion.bridge].
  */
 object GeckoWebExtensionBridge {
@@ -45,16 +47,16 @@ object GeckoWebExtensionBridge {
     @Volatile
     private var activeBridgePort: WebExtension.Port? = null
     @Volatile
-    private var headerInjectorPort: WebExtension.Port? = null
+    private var capturePort: WebExtension.Port? = null
     @Volatile
     private var webDarkPort: WebExtension.Port? = null
     private val bridgeInstallInFlight = AtomicBoolean(false)
-    private val headerInstallInFlight = AtomicBoolean(false)
+    private val captureInstallInFlight = AtomicBoolean(false)
     private val webDarkInstallInFlight = AtomicBoolean(false)
     @Volatile
     private var bridgeExtensionRef: WebExtension? = null
     @Volatile
-    private var headerExtensionRef: WebExtension? = null
+    private var captureExtensionRef: WebExtension? = null
     @Volatile
     private var webDarkExtensionRef: WebExtension? = null
 
@@ -104,7 +106,7 @@ object GeckoWebExtensionBridge {
     fun isBridgePortAlive(): Boolean = activeBridgePort != null
 
     fun ensureExtensionsHealthy(runtime: GeckoRuntime) {
-        if (activeBridgePort != null && headerInjectorPort != null && webDarkPort != null) return
+        if (activeBridgePort != null && capturePort != null && webDarkPort != null) return
         mainHandler.post {
             if (activeBridgePort == null) {
                 val cached = bridgeExtensionRef
@@ -115,13 +117,13 @@ object GeckoWebExtensionBridge {
                     installBridgeExtension(runtime)
                 }
             }
-            if (headerInjectorPort == null) {
-                val cachedHeader = headerExtensionRef
-                if (cachedHeader != null) {
-                    cachedHeader.setMessageDelegate(headerMessageDelegate, "uhApp")
-                    runtime.webExtensionController.setAllowedInPrivateBrowsing(cachedHeader, true)
+            if (capturePort == null) {
+                val cachedCapture = captureExtensionRef
+                if (cachedCapture != null) {
+                    cachedCapture.setMessageDelegate(captureMessageDelegate, "uhApp")
+                    runtime.webExtensionController.setAllowedInPrivateBrowsing(cachedCapture, true)
                 } else {
-                    installHeaderInjectorExtension(runtime)
+                    installCaptureExtension(runtime)
                 }
             }
             if (webDarkPort == null) {
@@ -141,10 +143,11 @@ object GeckoWebExtensionBridge {
         appContext = ctx.applicationContext
         componentsRef = components
         ReaderModeManager.init(ctx)
+        CaptureStudioEngine.init(ctx)
 
         mainHandler.post {
             installBridgeExtension(runtime)
-            installHeaderInjectorExtension(runtime)
+            installCaptureExtension(runtime)
             installWebDarkExtension(runtime)
         }
     }
@@ -172,26 +175,26 @@ object GeckoWebExtensionBridge {
             })
     }
 
-    private fun installHeaderInjectorExtension(runtime: GeckoRuntime) {
-        if (!headerInstallInFlight.compareAndSet(false, true)) return
+    private fun installCaptureExtension(runtime: GeckoRuntime) {
+        if (!captureInstallInFlight.compareAndSet(false, true)) return
         runtime.webExtensionController
-            .ensureBuiltIn("resource://android/assets/web_extensions/header_injector/", "header-injector@harvester.app")
+            .ensureBuiltIn("resource://android/assets/web_extensions/uh_capture/", "uh-capture@harvester.app")
             .accept({ ext ->
-                headerInstallInFlight.set(false)
+                captureInstallInFlight.set(false)
                 if (ext != null) {
-                    val firstAttach = headerExtensionRef == null
-                    headerExtensionRef = ext
+                    val firstAttach = captureExtensionRef == null
+                    captureExtensionRef = ext
                     mainHandler.post {
-                        ext.setMessageDelegate(headerMessageDelegate, "uhApp")
+                        ext.setMessageDelegate(captureMessageDelegate, "uhApp")
                         runtime.webExtensionController.setAllowedInPrivateBrowsing(ext, true)
                     }
                     if (firstAttach) {
-                        UHLog.d("ext", "Installed built-in header-injector extension")
+                        UHLog.d("ext", "Installed built-in uh-capture extension")
                     }
                 }
             }, { err ->
-                headerInstallInFlight.set(false)
-                UHLog.w("ext", "Failed ensuring header-injector extension: ${err?.message}")
+                captureInstallInFlight.set(false)
+                UHLog.w("ext", "Failed ensuring uh-capture extension: ${err?.message}")
             })
     }
 
@@ -353,17 +356,56 @@ object GeckoWebExtensionBridge {
         privacyDelegate.pushChunkedPrivacyConfig({ activeBridgePort }, messages)
 
     fun setHeaderCaptureEnabled(enabled: Boolean) {
-        val port = headerInjectorPort ?: return
+        if (enabled) CaptureStudioEngine.start(appContext) else CaptureStudioEngine.stop()
+    }
+
+    fun pushCaptureConfig(configPayload: JSONObject) {
+        val port = capturePort ?: return
+        mainHandler.post {
+            try {
+                port.postMessage(configPayload)
+            } catch (e: Exception) {
+                UHLog.w("ext", "Failed pushing SET_CAPTURE_CONFIG: ${e.message}")
+            }
+        }
+    }
+
+    fun triggerCaptureSnapshot() {
+        val port = capturePort ?: return
+        mainHandler.post {
+            try {
+                port.postMessage(JSONObject().put("action", "SNAPSHOT_ACTIVE_TAB"))
+            } catch (e: Exception) {
+                UHLog.w("ext", "Failed sending SNAPSHOT_ACTIVE_TAB: ${e.message}")
+            }
+        }
+    }
+
+    fun startCaptureSelectorPicker() {
+        val port = capturePort ?: return
+        mainHandler.post {
+            try {
+                port.postMessage(JSONObject().put("action", "START_SELECTOR_PICKER"))
+            } catch (e: Exception) {
+                UHLog.w("ext", "Failed sending START_SELECTOR_PICKER: ${e.message}")
+            }
+        }
+    }
+
+    fun requestCaptureDeobfuscate(requestId: String, code: String): Boolean {
+        val port = capturePort ?: return false
         mainHandler.post {
             try {
                 port.postMessage(JSONObject().apply {
-                    put("action", "SET_HEADER_CAPTURE")
-                    put("enabled", enabled)
+                    put("action", "DEOBFUSCATE_SCRIPT")
+                    put("requestId", requestId)
+                    put("code", code)
                 })
             } catch (e: Exception) {
-                UHLog.w("ext", "Failed toggling header capture: ${e.message}")
+                UHLog.w("ext", "Failed sending DEOBFUSCATE_SCRIPT: ${e.message}")
             }
         }
+        return true
     }
 
     fun setPipVideoIsolation(enabled: Boolean) {
@@ -396,16 +438,34 @@ object GeckoWebExtensionBridge {
         }
     }
 
-    private val headerMessageDelegate = object : WebExtension.MessageDelegate {
+    private fun handleCaptureMessage(json: JSONObject) {
+        when (json.optString("type")) {
+            "CAPTURE_EXT_READY" -> CaptureStudioEngine.pushConfigToExtension()
+            "CAPTURE_NET_EVENT" -> scope.launch { CaptureStudioEngine.onExtensionNetworkEvent(json) }
+            "CAPTURE_HOOK_EVENT" -> scope.launch { CaptureStudioEngine.onExtensionHookEvent(json) }
+            "CAPTURE_COOKIES" -> scope.launch { CaptureStudioEngine.onExtensionCookies(json) }
+            "CAPTURE_DOM_SNAPSHOT" -> scope.launch { CaptureStudioEngine.onExtensionDomSnapshot(json) }
+            "CAPTURE_JOURNEY_EVENT" -> scope.launch { CaptureStudioEngine.onExtensionJourneyEvent(json) }
+            "CAPTURE_SELECTOR_PICKED" -> scope.launch { CaptureStudioEngine.onExtensionSelectorPicked(json) }
+            "CAPTURE_SOURCE_MAP" -> scope.launch { CaptureStudioEngine.onExtensionSourceMap(json) }
+            "CAPTURE_DEOBFUSCATE_RESULT" -> scope.launch { CaptureStudioEngine.onExtensionDeobfuscateResult(json) }
+        }
+    }
+
+    private val captureMessageDelegate = object : WebExtension.MessageDelegate {
         override fun onConnect(port: WebExtension.Port) {
-            headerInjectorPort = port
+            capturePort = port
             port.setDelegate(object : WebExtension.PortDelegate {
-                override fun onPortMessage(message: Any, p: WebExtension.Port) {}
+                override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                    val json = message as? JSONObject ?: return
+                    handleCaptureMessage(json)
+                }
+
                 override fun onDisconnect(p: WebExtension.Port) {
-                    if (headerInjectorPort === p) headerInjectorPort = null
+                    if (capturePort === p) capturePort = null
                 }
             })
-            setHeaderCaptureEnabled(SessionRecorder.isActive())
+            CaptureStudioEngine.pushConfigToExtension()
         }
 
         override fun onMessage(
@@ -413,18 +473,8 @@ object GeckoWebExtensionBridge {
             message: Any,
             sender: WebExtension.MessageSender,
         ): GeckoResult<Any>? {
-            val json = message as? JSONObject ?: return null
-            if (json.optString("type") == "HEADER_EVENT") {
-                val headersObj = json.optJSONObject("headers")
-                if (headersObj != null) {
-                    SessionRecorder.record("header") {
-                        put("url", json.optString("url"))
-                        put("method", json.optString("method"))
-                        put("reqType", json.optString("reqType"))
-                        put("headers", headersObj)
-                    }
-                }
-            }
+            val json = message as? JSONObject ?: return GeckoResult.fromValue(null)
+            handleCaptureMessage(json)
             return GeckoResult.fromValue(null)
         }
     }

@@ -1,10 +1,10 @@
-## v2.4.197 (Build 267)
+## v3.0.0 (Build 270)
 
-### What's New
-- **Custom Dark Mode Colors & Easier Reading**: Pick custom background and text colors for websites, boost text thickness to make thin fonts bolder, override hard-to-read website fonts with a cleaner font, and customize text highlight and scrollbar colors in **Web Dark Mode** settings.
-- **Light Mode Eye-Comfort**: Soften bright webpages with Brightness, Contrast, Sepia, Grayscale, and reading font tweaks even while keeping the app in Light theme.
-- **More Webpage Controls**: Turn PDF darkening on or off, pre-darken tabs loading in the background before you switch to them, and turn **Skip Native Dark Sites** off to apply dark mode across all websites globally.
+### Bug Fixes
+- **Fixed Stable launch crash**: Fixed a startup issue that caused Stable release builds to close immediately on launch.
+- **Stronger startup recovery**: If the browser engine ever runs into a problem while starting up, UH Browser now falls back safely or opens Recovery Mode cleanly instead of getting stuck in a crash loop.
+- **Cleaner alert icons**: Diagnostic and script notifications now use clean monochrome icons that match Android's status bar style.
 
-### Improvements & Fixes
-- **Instant pitch-black loading on first visit**: AMOLED pure black backgrounds and custom dark presets apply right as a new page starts loading on your first visit.
-- **Reliable theme syncing**: Switching between Light and Dark mode while the app is in the background syncs website appearance right away when you return, and Light Eye-Comfort keeps the top status bar matching normal websites.
+### Performance & Stability
+- **Smoother background handling**: Moving post-update cleanup and background tasks off the main thread keeps the app feeling snappy and avoids freezes on slower storage.
+- **Better task cancellation & smoother lists**: Background tasks now stop cleanly as soon as you leave a screen, and scrolling through long history and Capture Studio lists stays smooth without hiccups.

@@ -27,6 +27,7 @@ import androidx.fragment.app.FragmentContainerView
 import androidx.lifecycle.lifecycleScope
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.toolbar.UhGlobalToolbar
+import app.harvester.companion.capture.CaptureFloatingPill
 import app.harvester.companion.data.downloads.ui.UhDownloadSettingsScreen
 import app.harvester.companion.data.downloads.ui.UhDownloadsRouteScreen
 import app.harvester.companion.home.host.HomeActivityNavHelper
@@ -118,6 +119,9 @@ class HomeActivity : AppCompatActivity() {
 
         val app = application as? UHApp
         isCoreReady = app?.isCoreInitialized() == true
+        if (effectiveSavedState == null) {
+            UpdateRepository.onFreshAppLaunch()
+        }
         showComposeSplash = effectiveSavedState == null && HomeStartupController.shouldShowColdSplash(app, intent)
         mountHostLayers = !showComposeSplash
         pendingStartupIntent = intent
@@ -134,6 +138,9 @@ class HomeActivity : AppCompatActivity() {
             onCoreReady = {
                 isCoreReady = true
                 windowController.observeActiveTabPrivacyAndAccess(lifecycleScope)
+            },
+            onCoreInitFailed = {
+                HomeStartupController.redirectToSafeMode(this@HomeActivity)
             },
         )
 
@@ -163,6 +170,7 @@ class HomeActivity : AppCompatActivity() {
             val backStack by appRouter.backStack.collectAsState()
             val currentRoute = backStack.lastOrNull() ?: UhRoute.Home
             val isEditing by browserViewModel.isEditing.collectAsState()
+            val isImmersiveFullscreen by browserViewModel.isImmersiveFullscreen.collectAsState()
             val isHoldingHomeForFirstPaint by browserViewModel.isHoldingHomeForFirstPaint.collectAsState()
             val barOverrides = resolveHomeSystemBarOverrides(
                 context = this,
@@ -315,6 +323,10 @@ class HomeActivity : AppCompatActivity() {
                                 showComposeSplash = false
                             },
                         )
+                    }
+
+                    if (!showComposeSplash && !isInPipMode && !isImmersiveFullscreen) {
+                        CaptureFloatingPill()
                     }
 
                     val activeManifest = updateManifest

@@ -90,24 +90,36 @@ class UHApp : Application(), coil.ImageLoaderFactory, Configuration.Provider {
         }
     }
 
+    @Volatile
+    var lastCoreInitError: Throwable? = null
+        private set
+
     fun ensureCoreInitialized(startedActivityCount: Int = 1) {
         if (coreInitialized) return
         synchronized(coreInitLock) {
             if (coreInitialized) return
             val initStart = System.currentTimeMillis()
             try {
-                ThemePrefs.syncEngineColorScheme(this)
                 components.store
+                ThemePrefs.syncEngineColorScheme(this)
                 AppSleepManager.init(
                     application = this,
                     appComponents = components,
                     initialStartedActivities = startedActivityCount
                 )
+                lastCoreInitError = null
                 coreInitialized = true
                 _coreReadyFlow.value = true
                 UHLog.d("perf", "Core initialized cleanly: ${System.currentTimeMillis() - initStart}ms")
             } catch (t: Throwable) {
+                lastCoreInitError = t
                 UHLog.throwable("perf", "Lazy core initialization failed", t)
+                runCatching {
+                    val sanitized = CrashSanitizer.sanitize(
+                        "Core engine initialization failed:\n${Log.getStackTraceString(t)}"
+                    )
+                    File(filesDir, "last_crash.txt").writeText(sanitized)
+                }
             }
         }
     }
@@ -165,6 +177,7 @@ class UHApp : Application(), coil.ImageLoaderFactory, Configuration.Provider {
             armXCrashIfClean(this@UHApp)
             runCatching { UHLog.init(this@UHApp) }
             runCatching { SessionRecorder.init(this@UHApp) }
+            runCatching { app.harvester.companion.capture.CaptureStudioEngine.init(this@UHApp) }
             movePendingCrashFile()
             runCatching { app.harvester.companion.update.UpdateCacheManager.cleanStaleApkAfterUpgrade(this@UHApp) }
             runCatching { app.harvester.companion.wallpaper.WallpaperMediaCache.sweepOrphanedTempFiles(this@UHApp) }

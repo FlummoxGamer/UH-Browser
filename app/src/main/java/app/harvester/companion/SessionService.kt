@@ -153,9 +153,6 @@ class SessionService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        try {
-            if (SessionRecorder.isActive()) SessionRecorder.save(this)
-        } catch (_: Exception) {}
         try { SessionRecorder.stop() } catch (_: Exception) {}
 
         // Keep process & Private tabs alive in foreground until user explicitly closes via notification

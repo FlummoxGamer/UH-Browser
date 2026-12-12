@@ -21,6 +21,7 @@ and incorporates the following third-party open-source components:
   https://opensource.org/licenses/MIT
 
 - AndroidX, Jetpack Compose, Room, Paging, WorkManager, Media3 / ExoPlayer,
-  OkHttp, Coil, LeakCanary (dev flavor only), and Reorderable
+  Material Components, Kotlinx Coroutines, OkHttp, Coil, ZXing,
+  and LeakCanary (dev flavor only)
   Licensed under the Apache License, Version 2.0
   https://www.apache.org/licenses/LICENSE-2.0

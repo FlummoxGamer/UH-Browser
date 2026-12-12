@@ -93,6 +93,8 @@ class SiteSettingsActivity : AppCompatActivity() {
                 LaunchedEffect(Unit) {
                     savedPermissions = try {
                         permissionStorage.getAllSitePermissions().sortedBy { it.origin.lowercase() }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
                     } catch (_: Exception) {
                         emptyList()
                     }
@@ -146,6 +148,8 @@ class SiteSettingsActivity : AppCompatActivity() {
                                             permissionStorage.deleteAllSitePermissions()
                                             savedPermissions = emptyList()
                                             Toast.makeText(context, "All site permissions cleared", Toast.LENGTH_SHORT).show()
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (_: Exception) {
                                         }
                                     }
@@ -274,6 +278,8 @@ class SiteSettingsActivity : AppCompatActivity() {
                                             try {
                                                 permissionStorage.deleteSitePermissions(perm)
                                                 savedPermissions = savedPermissions.filterNot { it.origin == perm.origin }
+                                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                throw ce
                                             } catch (_: Exception) {
                                             }
                                         }

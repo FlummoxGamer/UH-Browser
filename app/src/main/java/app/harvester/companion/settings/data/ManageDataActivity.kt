@@ -122,6 +122,8 @@ class ManageDataActivity : AppCompatActivity() {
                                             withContext(Dispatchers.Main) {
                                                 Toast.makeText(context, "Browsing history cleared", Toast.LENGTH_SHORT).show()
                                             }
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (e: Exception) {
                                             UHLog.w("data", "Clear history failed: ${e.message}")
                                             withContext(Dispatchers.Main) {
@@ -205,6 +207,8 @@ class ManageDataActivity : AppCompatActivity() {
                                     scope.launch(Dispatchers.IO) {
                                         try {
                                             components.placesHistoryStorage.deleteEverything()
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (_: Exception) {}
                                     }
                                     clearGeckoData(

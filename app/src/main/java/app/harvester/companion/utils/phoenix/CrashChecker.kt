@@ -26,7 +26,7 @@ object CrashChecker {
             context.getSharedPreferences(PREFS_GATE, Context.MODE_PRIVATE)
                 .edit()
                 .putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE)
-                .commit()
+                .apply()
         }
     }
 
@@ -44,7 +44,7 @@ object CrashChecker {
                     resetOnPackageUpgrade(context)
                     return false
                 }
-                prefs.edit().putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).commit()
+                prefs.edit().putInt(KEY_LAST_VERSION_CODE, BuildConfig.VERSION_CODE).apply()
             }
 
             val filesDir = context.filesDir
@@ -84,7 +84,7 @@ object CrashChecker {
             context.getSharedPreferences(PREFS_GATE, Context.MODE_PRIVATE)
                 .edit()
                 .putLong(KEY_ACK_EXIT_TS, latestTs)
-                .commit()
+                .apply()
         } catch (_: Exception) {}
     }
 

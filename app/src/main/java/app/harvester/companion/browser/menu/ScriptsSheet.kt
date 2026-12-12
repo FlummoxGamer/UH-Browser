@@ -115,7 +115,8 @@ fun ScriptsSheet(
         if (currentUrl.isBlank() || currentUrl == "about:blank") emptyList()
         else UserscriptManager.matchingScripts(context, currentUrl)
     }
-    val isCaptureActive = remember(refreshTick) { SessionRecorder.isActive() }
+    val captureState by app.harvester.companion.capture.CaptureStudioEngine.state.collectAsState()
+    val isCaptureActive = captureState.active
     val sensitiveDecision = remember(currentUrl, refreshTick, spaTick) {
         UserscriptSensitiveSiteEngine.evaluate(context, currentUrl)
     }
@@ -233,7 +234,7 @@ fun ScriptsSheet(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isCaptureActive) "Capture (${SessionRecorder.count()})" else "Capture",
+                                text = if (isCaptureActive) "Capture (${captureState.totalCapturedCount})" else "Capture",
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,

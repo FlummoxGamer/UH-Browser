@@ -208,6 +208,15 @@ jobs:
           path: out/*.apk
           if-no-files-found: error
 
+      - name: Upload R8 mapping artifact (workflow-only)
+        if: steps.vars.outputs.BUILD_TYPE == 'Release'
+        uses: actions/upload-artifact@v6
+        with:
+          name: r8-mapping-${{ steps.vars.outputs.FLAVOR }}-v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}
+          path: src/app/build/outputs/mapping/${{ steps.vars.outputs.FLAVOR }}Release/mapping.txt
+          retention-days: 30
+          if-no-files-found: warn
+
       - name: Check if release exists
         id: check_release
         env:

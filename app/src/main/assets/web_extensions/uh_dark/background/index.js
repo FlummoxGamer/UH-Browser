@@ -129,7 +129,7 @@
         styleSystemControls: !isCSSColorSchemePropSupported,
         lightColorScheme: "Default",
         darkColorScheme: "Default",
-        immediateModify: false
+        immediateModify: true
     };
     const DEFAULT_COLORSCHEME = {
         light: {
@@ -3908,7 +3908,7 @@
                       100
                     : 0;
             const enableForPDF = cfg.enableForPDF !== false;
-            const immediateModify = cfg.immediateModify === true;
+            const immediateModify = cfg.immediateModify !== false;
             const selectionColor =
                 cfg.selectionColor === "auto" || isHex(cfg.selectionColor)
                     ? cfg.selectionColor

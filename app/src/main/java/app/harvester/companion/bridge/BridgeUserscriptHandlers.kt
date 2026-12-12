@@ -207,7 +207,11 @@ internal object BridgeUserscriptMediaHandler {
             }
             builder.setContentTitle(title.ifBlank { UHBrand.NAME })
                 .setContentText(text)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setSmallIcon(
+                    app.harvester.companion.theme.UhSystemIconHelper.notificationSmallIconRes(
+                        app.harvester.companion.theme.UhIconId.UH_IC_UPDATE_24
+                    )
+                )
             nm.notify(System.currentTimeMillis().toInt(), builder.build())
         } catch (_: Exception) {}
     }

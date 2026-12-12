@@ -178,7 +178,7 @@ class WebDarkModeActivity : AppCompatActivity() {
                         scrollbarColor = ""
                         detectNativeDark = false
                         enablePdf = true
-                        immediateModify = false
+                        immediateModify = true
                         lightEyeComfort = false
                         SettingsPrefs.resetWebDarkDefaults(context)
                         Toast.makeText(context, "Web Dark Mode reset to defaults", Toast.LENGTH_SHORT).show()

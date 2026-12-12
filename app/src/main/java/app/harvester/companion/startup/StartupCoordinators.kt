@@ -130,10 +130,12 @@ class StartupWarmupCoordinator(
     private val activity: HomeActivity,
     private val onFirstFramePainted: () -> Unit,
     private val onCoreReady: () -> Unit,
+    private val onCoreInitFailed: (Throwable?) -> Unit = {},
 ) {
     private var started = false
     private var coreQueued = false
     private var readyNotified = false
+    private var failureNotified = false
 
     fun scheduleWarmupAfterFirstDraw() {
         if (started || activity.isFinishing || activity.isDestroyed) return
@@ -181,6 +183,10 @@ class StartupWarmupCoordinator(
         onFirstFramePainted()
         app.preloadStartupCachesAsync()
         app.ensureCoreInitialized(startedActivityCount = 1)
+        if (!app.isCoreInitialized()) {
+            notifyInitFailedOnce(app.lastCoreInitError)
+            return
+        }
         app.visualCompletenessQueue.markVisuallyComplete()
         app.runDeferredPostStartupInit()
         notifyReadyOnce()
@@ -192,6 +198,10 @@ class StartupWarmupCoordinator(
         app.visualCompletenessQueue.enqueue {
             if (activity.isFinishing || activity.isDestroyed) return@enqueue
             app.ensureCoreInitialized(startedActivityCount = 1)
+            if (!app.isCoreInitialized()) {
+                notifyInitFailedOnce(app.lastCoreInitError)
+                return@enqueue
+            }
             app.components.warmIdleContentProcess()
             notifyReadyOnce()
             scheduleDeferredSubsystems(app)
@@ -215,6 +225,12 @@ class StartupWarmupCoordinator(
         if (readyNotified) return
         readyNotified = true
         onCoreReady()
+    }
+
+    private fun notifyInitFailedOnce(error: Throwable?) {
+        if (failureNotified || activity.isFinishing || activity.isDestroyed) return
+        failureNotified = true
+        onCoreInitFailed(error)
     }
 }
 

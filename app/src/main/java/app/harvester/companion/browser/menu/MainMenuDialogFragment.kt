@@ -33,9 +33,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.activityViewModels
 import app.harvester.companion.HomeActivity
-import app.harvester.companion.SessionRecorder
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHApp
+import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.UHLog
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.TrackBrowserBlockingOverlay
@@ -122,7 +122,8 @@ class MainMenuDialogFragment : BottomSheetDialogFragment() {
                     val zoomPercent by browserViewModel.pageZoomPercent.collectAsState()
                     val devToolsActiveTabIds by browserViewModel.devToolsActiveTabIds.collectAsState()
                     val isDevToolsActive = selectedTab?.id != null && selectedTab.id in devToolsActiveTabIds
-                    val isCaptureActive = SessionRecorder.isActive()
+                    val captureState by CaptureStudioEngine.state.collectAsState()
+                    val isCaptureActive = captureState.active
                     val readerState by ReaderModeManager.state.collectAsState()
                     val isPrivateTab = selectedTab?.content?.private == true
                     val showUpdateBadge by UpdateRepository.updateBadgeVisible.collectAsState()

@@ -5,6 +5,7 @@ import app.harvester.companion.SettingsPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 
 internal object UpdatePrefs {
 
@@ -31,6 +32,7 @@ internal object UpdatePrefs {
     private const val K_CACHED_BASE_APK_KEY = "update_cached_base_apk_key"
     private const val K_CACHED_BASE_APK_SHA256 = "update_cached_base_apk_sha256"
     private const val K_LAST_GOOD_MIRROR = "update_last_good_mirror_prefix"
+    private const val K_CACHED_MANIFEST_JSON = "update_cached_manifest_json"
 
     private val _channelFlow = MutableStateFlow<UpdateChannel?>(null)
     private val _autoCheckFlow = MutableStateFlow<Boolean?>(null)
@@ -228,5 +230,80 @@ internal object UpdatePrefs {
 
     fun setLastGoodMirrorPrefix(ctx: Context, prefix: String) {
         SettingsPrefs.setString(ctx, K_LAST_GOOD_MIRROR, prefix)
+    }
+
+    fun saveCachedManifest(ctx: Context, info: UpdateManifestInfo) {
+        runCatching {
+            val obj = JSONObject().apply {
+                put("versionCode", info.versionCode)
+                put("versionName", info.versionName)
+                put("apkUrlArm64", info.apkUrlArm64)
+                put("apkUrlArm32", info.apkUrlArm32)
+                put("apkUrl", info.apkUrl)
+                put("selectedApkUrl", info.selectedApkUrl)
+                put("sha256", info.sha256)
+                put("changelog", info.changelog)
+                put("builtAt", info.builtAt)
+                put("apkSizeBytes", info.apkSizeBytes)
+                put("channel", info.channel.id)
+                put("deltaEligible", info.deltaEligible)
+                info.deltaPatch?.let { d ->
+                    put(
+                        "deltaPatch",
+                        JSONObject().apply {
+                            put("fromVersionCode", d.fromVersionCode)
+                            put("fromSha256", d.fromSha256)
+                            put("patchUrl", d.patchUrl)
+                            put("patchSizeBytes", d.patchSizeBytes)
+                            put("patchSha256", d.patchSha256)
+                        },
+                    )
+                }
+            }
+            SettingsPrefs.setString(ctx, K_CACHED_MANIFEST_JSON, obj.toString())
+        }
+    }
+
+    fun loadCachedManifest(ctx: Context): UpdateManifestInfo? {
+        val raw = SettingsPrefs.getString(ctx, K_CACHED_MANIFEST_JSON, "").trim()
+        if (!raw.startsWith("{")) return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val vc = obj.optInt("versionCode", 0)
+            val selected = obj.optString("selectedApkUrl", "")
+            if (vc <= 0 || selected.isBlank()) return@runCatching null
+            val deltaObj = obj.optJSONObject("deltaPatch")
+            val delta = deltaObj?.let { d ->
+                val fromVc = d.optInt("fromVersionCode", 0)
+                val fromSha = d.optString("fromSha256", "")
+                val patchUrl = d.optString("patchUrl", "")
+                val patchSize = d.optLong("patchSizeBytes", 0L)
+                val patchSha = d.optString("patchSha256", "")
+                if (fromVc > 0 && fromSha.length == 64 && patchUrl.isNotBlank() && patchSize > 0L && patchSha.length == 64) {
+                    UpdateDeltaPatchInfo(fromVc, fromSha, patchUrl, patchSize, patchSha)
+                } else {
+                    null
+                }
+            }
+            UpdateManifestInfo(
+                versionCode = vc,
+                versionName = obj.optString("versionName", ""),
+                apkUrlArm64 = obj.optString("apkUrlArm64", ""),
+                apkUrlArm32 = obj.optString("apkUrlArm32", ""),
+                apkUrl = obj.optString("apkUrl", ""),
+                selectedApkUrl = selected,
+                sha256 = obj.optString("sha256", ""),
+                changelog = obj.optString("changelog", ""),
+                builtAt = obj.optString("builtAt", ""),
+                apkSizeBytes = obj.optLong("apkSizeBytes", 0L),
+                channel = UpdateChannel.fromId(obj.optString("channel", "")),
+                deltaPatch = delta,
+                deltaEligible = obj.optBoolean("deltaEligible", false),
+            )
+        }.getOrNull()
+    }
+
+    fun clearCachedManifest(ctx: Context) {
+        SettingsPrefs.setString(ctx, K_CACHED_MANIFEST_JSON, "")
     }
 }

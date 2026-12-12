@@ -2,7 +2,6 @@ package app.harvester.companion.userscript
 
 import android.content.Context
 import app.harvester.companion.BuildConfig
-import app.harvester.companion.SessionRecorder
 import app.harvester.companion.UserscriptManager
 import app.harvester.companion.UserscriptStore
 import org.json.JSONArray
@@ -89,18 +88,12 @@ internal object UserscriptRegistryBuilder {
             put("allowInPrivateTabs", globalCfg.allowInPrivateTabs)
             put("pausedBySensitiveShield", sensitiveDecision.isPaused)
             put("securityPolicy", UserscriptSensitiveSiteEngine.buildBridgePolicyJson(globalCfg))
-            if (isTopFrame && SessionRecorder.isActive()) {
-                val boot = buildCaptureBootPayload(appCtx)
-                if (boot.isNotBlank()) put("bootPayload", boot)
-            }
         }
     }
 
     fun buildBootHooksPayload(ctx: Context): JSONObject {
-        val appCtx = ctx.applicationContext
-        val boot = if (SessionRecorder.isActive()) buildCaptureBootPayload(appCtx) else ""
         return JSONObject().apply {
-            put("bootPayload", boot)
+            put("bootPayload", "")
         }
     }
 
@@ -158,7 +151,7 @@ internal object UserscriptRegistryBuilder {
         }
 
         val gmDataRoot = loadGmDataForScripts(appCtx, matchedNames)
-        val out = JSONObject().apply {
+        return JSONObject().apply {
             put("packets", packetsArray)
             put("gmData", gmDataRoot)
             put("resources", resourcesRoot)
@@ -166,14 +159,6 @@ internal object UserscriptRegistryBuilder {
             put("pausedBySensitiveShield", sensitiveDecision.isPaused)
             put("securityPolicy", UserscriptSensitiveSiteEngine.buildBridgePolicyJson(globalCfg))
         }
-
-        if (isTopFrame && SessionRecorder.isActive()) {
-            val boot = buildCaptureBootPayload(appCtx)
-            if (boot.isNotBlank()) {
-                out.put("bootPayload", boot)
-            }
-        }
-        return out
     }
 
     private fun resolveNoFrames(script: UserscriptManager.Script, cfg: UserscriptScriptSettings): Boolean =
@@ -270,23 +255,5 @@ internal object UserscriptRegistryBuilder {
             bucket.put(key, rawVal?.toString() ?: "")
         }
         return root
-    }
-
-    private fun buildCaptureBootPayload(ctx: Context): String {
-        val sb = StringBuilder()
-        fun appendAsset(path: String) {
-            runCatching {
-                ctx.assets.open(path).bufferedReader().use { r ->
-                    sb.append(r.readText()).append("\n;\n")
-                }
-            }
-        }
-        appendAsset("hooks/bridge.js")
-        for (cat in SessionRecorder.ALL_CATEGORIES) {
-            if (cat != "header" && SessionRecorder.isEnabled(cat)) {
-                appendAsset("hooks/$cat.js")
-            }
-        }
-        return sb.toString()
     }
 }

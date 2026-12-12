@@ -255,11 +255,7 @@ object AppSleepManager : Application.ActivityLifecycleCallbacks, ComponentCallba
             sleepController.ensureSelectedTabAwake()
         }
     }
-    override fun onActivityPaused(activity: Activity) {
-        if (SessionRecorder.isActive()) {
-            runCatching { SessionRecorder.save(app) }
-        }
-    }
+    override fun onActivityPaused(activity: Activity) {}
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
     override fun onActivityDestroyed(activity: Activity) {}
 }
@@ -324,6 +320,8 @@ internal class SessionSnapshotManager(
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 UHLog.throwable("lifecycle_warn", "Failed restoring session snapshot", e)
             } finally {

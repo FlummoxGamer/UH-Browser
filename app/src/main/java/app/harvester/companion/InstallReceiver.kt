@@ -12,31 +12,44 @@ import app.harvester.companion.update.UhUpdateNotification
 import app.harvester.companion.update.UpdatePrefs
 import app.harvester.companion.update.UpdateRepository
 import app.harvester.companion.utils.CrashChecker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 class InstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            CrashChecker.resetOnPackageUpgrade(context)
-            UpdatePrefs.setLastKnownVersionCode(context, BuildConfig.VERSION_CODE)
-            UpdatePrefs.setLastUpgradeNotifiedCode(context, BuildConfig.VERSION_CODE)
-            UhUpdateNotification.cancelAll(context)
+            val appCtx = context.applicationContext
+            CrashChecker.resetOnPackageUpgrade(appCtx)
+            UpdatePrefs.setLastKnownVersionCode(appCtx, BuildConfig.VERSION_CODE)
+            UpdatePrefs.setLastUpgradeNotifiedCode(appCtx, BuildConfig.VERSION_CODE)
+            UhUpdateNotification.cancelAll(appCtx)
             runCatching {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.cancel(UhUpdateNotification.NOTIFICATION_ID)
                 nm.cancel(UhUpdateNotification.READY_NOTIFICATION_ID)
             }
-            UpdateRepository.clearUpdateCache(context)
+            UpdateRepository.clearUpdateCache(appCtx)
             PackageInstallerStager.clearPending()
-            UpdatePrefs.clearSkippedVersion(context)
-            DebugPrefs.setPendingApk(context, null)
-            cleanLegacyDownloadApks(context)
+            UpdatePrefs.clearSkippedVersion(appCtx)
+            DebugPrefs.setPendingApk(appCtx, null)
 
             UhUpdateNotification.safeNotify(
-                context,
+                appCtx,
                 UhUpdateNotification.UPDATED_NOTIFICATION_ID,
-                UhUpdateNotification.createUpdatedNotification(context, BuildConfig.VERSION_NAME),
+                UhUpdateNotification.createUpdatedNotification(appCtx, BuildConfig.VERSION_NAME),
             )
+
+            val pendingResult = goAsync()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    cleanLegacyDownloadApks(appCtx)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
         }
     }
 

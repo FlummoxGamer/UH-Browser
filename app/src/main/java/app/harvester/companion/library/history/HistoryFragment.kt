@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +69,8 @@ fun HistoryScreen(
                 val visits = components.placesHistoryStorage.getDetailedVisits(0L, System.currentTimeMillis())
                 val filteredVisits = visits.filter { !SearchHistoryUtils.isSearchUrl(context, it.url) }
                 historyItems = filteredVisits.sortedByDescending { it.visitTime }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 UHLog.throwable("history", "Failed to load history", e)
             } finally {
@@ -89,6 +91,8 @@ fun HistoryScreen(
                         try {
                             components.placesHistoryStorage.deleteEverything()
                             historyItems = emptyList()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (e: Exception) {
                             UHLog.throwable("history", "Failed to clear history", e)
                         }
@@ -139,10 +143,10 @@ fun HistoryScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                     ) {
-                        items(
+                        itemsIndexed(
                             items = historyItems,
-                            key = { item -> "${item.visitTime}_${item.url}" }
-                        ) { item ->
+                            key = { idx, item -> "${item.visitTime}_${item.url}_$idx" }
+                        ) { _, item ->
                             HistoryItemRow(
                                 item = item,
                                 dateFormat = dateFormat,

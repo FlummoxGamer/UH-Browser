@@ -120,6 +120,8 @@ internal object TabsTrayBatchOperations {
                         )
                         saved++
                     }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
                     UHLog.w("bookmark", "Batch bookmark skipped: ${e.message}")
                 }

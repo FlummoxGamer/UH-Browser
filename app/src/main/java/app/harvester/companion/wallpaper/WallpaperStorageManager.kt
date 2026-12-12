@@ -218,6 +218,8 @@ internal object WallpaperStorageManager {
             } else {
                 null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             UHLog.e("wallpaper_error", "downloadAndPrepareWallpaper failed: ${e.message}")
             null

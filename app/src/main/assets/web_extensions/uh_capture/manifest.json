@@ -1,0 +1,47 @@
+{
+    "manifest_version": 2,
+    "name": "UH Capture Studio",
+    "version": "2.1.0",
+    "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self';",
+    "browser_specific_settings": {
+        "gecko": {
+            "id": "uh-capture@harvester.app"
+        }
+    },
+    "background": {
+        "scripts": [
+            "code_formatter.js",
+            "deobfuscator_engine.js",
+            "bg_capture.js"
+        ]
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "<all_urls>"
+            ],
+            "js": [
+                "cs_capture_bridge.js"
+            ],
+            "run_at": "document_start",
+            "all_frames": true,
+            "match_about_blank": true
+        }
+    ],
+    "permissions": [
+        "webRequest",
+        "webRequestBlocking",
+        "cookies",
+        "tabs",
+        "webNavigation",
+        "nativeMessaging",
+        "nativeMessagingFromContent",
+        "geckoViewAddons",
+        "<all_urls>"
+    ],
+    "web_accessible_resources": [
+        "page_hooks.js",
+        "page_scanner.js",
+        "page_selector_picker.js"
+    ]
+}

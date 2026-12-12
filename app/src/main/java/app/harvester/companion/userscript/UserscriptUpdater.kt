@@ -157,6 +157,8 @@ object UserscriptUpdater {
                 updated = ok,
                 error = if (ok) null else "Install failed",
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             UHLog.w("userscript", "Update failed for ${script.name}: ${e.message}")
             UserscriptUpdateResult(

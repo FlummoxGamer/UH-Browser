@@ -141,6 +141,7 @@ object ThemePrefs {
     fun syncEngineColorScheme(ctx: Context, mode: Int = getMode(ctx)) {
         try {
             val app = ctx.applicationContext as? UHApp ?: return
+            if (!app.isCoreInitialized() && !app.components.isRuntimeReady()) return
             val dark = isDark(ctx, mode)
             app.components.engine.settings.preferredColorScheme = if (dark) {
                 PreferredColorScheme.Dark

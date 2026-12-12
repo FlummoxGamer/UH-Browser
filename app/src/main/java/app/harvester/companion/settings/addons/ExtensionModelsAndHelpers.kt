@@ -17,6 +17,7 @@ import mozilla.components.concept.engine.webextension.WebExtension
 val BUILTIN_INTERNAL_EXTENSION_IDS: Set<String> = setOf(
     "uh-bridge@harvester.app",
     "header-injector@harvester.app",
+    "uh-capture@harvester.app",
     "uh-web-dark@harvester.app",
 )
 
@@ -369,6 +370,8 @@ internal object UhExtensionUpdater {
                     }
                     onEmitEvent(msg, false)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 UHLog.w("ext", "Update check failed: ${e.message}")
                 if (force) onEmitEvent("Could not check for updates", true)

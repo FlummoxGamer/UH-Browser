@@ -24,7 +24,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.harvester.companion.GeckoWebExtensionBridge
-import app.harvester.companion.SessionRecorder
+import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHApp
 import app.harvester.companion.UserscriptManager
@@ -185,7 +185,8 @@ fun UhGlobalToolbar(
             UserscriptManager.matchingEnabledCount(context, displayUrl)
         } else 0
     }
-    val isCaptureActive = SessionRecorder.isActive()
+    val captureState by CaptureStudioEngine.state.collectAsState()
+    val isCaptureActive = captureState.active
     val readerState by ReaderModeManager.state.collectAsState()
     val isAutoHideEnabled by viewModel.isAutoHideBarEnabled.collectAsState()
     val isSwipeFullscreenEnabled by viewModel.isSwipeFullscreenEnabled.collectAsState()

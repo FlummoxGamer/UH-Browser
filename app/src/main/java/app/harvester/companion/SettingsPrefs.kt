@@ -77,6 +77,11 @@ object SettingsPrefs {
                 editor.putInt(K_ADV_DOH_PROVIDER, 3)
             }
         }
+        if (currentVer < 4) {
+            if (!prefs.getBoolean(K_USER_TOUCHED_WEB_DARK_IMMEDIATE, false)) {
+                editor.putBoolean(K_WEB_DARK_IMMEDIATE_MODIFY, true)
+            }
+        }
         editor.putInt(K_DEFAULTS_MIGRATION_VER, CURRENT_DEFAULTS_MIGRATION_VER)
         editor.apply()
     }
@@ -391,11 +396,16 @@ object SettingsPrefs {
         GeckoWebExtensionBridge.pushWebDarkConfig(ctx)
     }
 
-    fun isWebDarkImmediateModify(ctx: Context): Boolean =
-        getBool(ctx, K_WEB_DARK_IMMEDIATE_MODIFY, false)
+    fun isWebDarkImmediateModify(ctx: Context): Boolean {
+        runDefaultsMigrationIfNeeded(ctx)
+        return getBool(ctx, K_WEB_DARK_IMMEDIATE_MODIFY, true)
+    }
 
     fun setWebDarkImmediateModify(ctx: Context, enabled: Boolean) {
-        p(ctx).edit().putBoolean(K_WEB_DARK_IMMEDIATE_MODIFY, enabled).apply()
+        p(ctx).edit()
+            .putBoolean(K_WEB_DARK_IMMEDIATE_MODIFY, enabled)
+            .putBoolean(K_USER_TOUCHED_WEB_DARK_IMMEDIATE, true)
+            .apply()
         _webDarkTickFlow.value += 1
         GeckoWebExtensionBridge.pushWebDarkConfig(ctx)
     }
@@ -458,7 +468,8 @@ object SettingsPrefs {
             .putString(K_WEB_DARK_FONT_FAMILY, "Open Sans")
             .putInt(K_WEB_DARK_TEXT_STROKE, 0)
             .putBoolean(K_WEB_DARK_ENABLE_PDF, true)
-            .putBoolean(K_WEB_DARK_IMMEDIATE_MODIFY, false)
+            .putBoolean(K_WEB_DARK_IMMEDIATE_MODIFY, true)
+            .putBoolean(K_USER_TOUCHED_WEB_DARK_IMMEDIATE, false)
             .putBoolean(K_WEB_DARK_LIGHT_EYE_COMFORT, false)
             .putString(K_WEB_DARK_SELECTION_COLOR, "auto")
             .putString(K_WEB_DARK_SCROLLBAR_COLOR, "")
@@ -533,10 +544,11 @@ object SettingsPrefs {
     const val K_PULL_TO_REFRESH = "pull_to_refresh"
 
     const val K_DEFAULTS_MIGRATION_VER = "defaults_migration_ver"
-    const val CURRENT_DEFAULTS_MIGRATION_VER = 3
+    const val CURRENT_DEFAULTS_MIGRATION_VER = 4
     private const val K_USER_TOUCHED_AUTO_HIDE = "user_touched_auto_hide_bar"
     private const val K_USER_TOUCHED_SWIPE_FULLSCREEN = "user_touched_swipe_fullscreen"
     private const val K_USER_TOUCHED_DOH = "user_touched_doh"
+    private const val K_USER_TOUCHED_WEB_DARK_IMMEDIATE = "user_touched_web_dark_immediate"
 
     const val K_SEARCH_SUGGESTIONS = "search_suggestions"
     const val K_SEARCH_SUGGESTIONS_PRIVATE = "search_suggestions_private"

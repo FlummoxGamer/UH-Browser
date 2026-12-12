@@ -10,11 +10,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -97,6 +97,17 @@ internal object UpdateRepository {
                 _updateBadgeVisible.value = true
             }
         }
+        if (_manifest.value == null) {
+            val cached = UpdatePrefs.loadCachedManifest(appCtx)
+            if (cached != null && cached.versionCode > BuildConfig.VERSION_CODE) {
+                if (cached.channel == UpdatePrefs.getChannel(appCtx)) {
+                    _manifest.value = evaluateDeltaEligibility(appCtx, cached)
+                    recomputeBadge(appCtx, _manifest.value)
+                }
+            } else if (cached != null) {
+                UpdatePrefs.clearCachedManifest(appCtx)
+            }
+        }
     }
 
     fun needsNotificationPermissionPrompt(context: Context): Boolean {
@@ -105,10 +116,22 @@ internal object UpdateRepository {
             !UpdatePrefs.hasPromptedNotificationPermission(context)
     }
 
+    fun onFreshAppLaunch() {
+        launchSheetPromptedCode = 0
+    }
+
     fun checkForUpdatesOnLaunch(context: Context) {
         val appCtx = context.applicationContext
         init(appCtx)
-        if (!UpdatePrefs.isAutoCheckEnabled(appCtx)) return
+        if (!UpdatePrefs.isAutoCheckEnabled(appCtx)) {
+            _showLaunchSheet.value = false
+            return
+        }
+        val channel = UpdatePrefs.getChannel(appCtx)
+        val cached = _manifest.value
+        if (cached != null && cached.channel == channel && cached.versionCode > BuildConfig.VERSION_CODE) {
+            maybeShowLaunchSheetOnce(appCtx, cached, channel, userInitiated = false)
+        }
         checkForUpdates(appCtx, userInitiated = false)
     }
 
@@ -118,7 +141,16 @@ internal object UpdateRepository {
         channelOverride: UpdateChannel? = null,
     ) {
         val appCtx = context.applicationContext
-        if (!checkInFlight.compareAndSet(false, true)) return
+        if (!checkInFlight.compareAndSet(false, true)) {
+            if (!userInitiated && UpdatePrefs.isAutoCheckEnabled(appCtx)) {
+                val channel = channelOverride ?: UpdatePrefs.getChannel(appCtx)
+                val existing = _manifest.value
+                if (existing != null && existing.channel == channel && existing.versionCode > BuildConfig.VERSION_CODE) {
+                    maybeShowLaunchSheetOnce(appCtx, existing, channel, userInitiated = false)
+                }
+            }
+            return
+        }
 
         val channel = channelOverride ?: UpdatePrefs.getChannel(appCtx)
         if (channelOverride != null) {
@@ -140,38 +172,65 @@ internal object UpdateRepository {
 
         scope.launch {
             try {
-                val (fetchedReleases, rawManifest) = coroutineScope {
-                    val releasesDeferred = async { UpdateManifestClient.fetchReleaseHistory(appCtx) }
-                    val manifestDeferred = async { UpdateManifestClient.fetchManifest(channel) }
-                    releasesDeferred.await() to manifestDeferred.await()
-                }
-                if (fetchedReleases.isNotEmpty()) {
-                    _releaseHistory.value = fetchedReleases
-                }
+                supervisorScope {
+                    val releasesDeferred = async {
+                        runCatching { UpdateManifestClient.fetchReleaseHistory(appCtx) }.getOrDefault(emptyList())
+                    }
+                    val manifestDeferred = async {
+                        runCatching { UpdateManifestClient.fetchManifest(channel) }.getOrNull()
+                    }
 
-                val releaseFallback = UpdateManifestClient.synthesizeManifestFromReleases(channel, fetchedReleases)
-                var fetchedManifest = when {
-                    rawManifest == null -> releaseFallback
-                    releaseFallback != null && releaseFallback.versionCode > rawManifest.versionCode -> releaseFallback
-                    else -> rawManifest
-                }
-                if (fetchedManifest != null) {
-                    fetchedManifest = UpdateManifestClient.enrichManifestFromReleases(fetchedManifest, fetchedReleases)
-                    if (fetchedManifest.apkSizeBytes <= 0L && fetchedManifest.selectedApkUrl.isNotBlank()) {
-                        val probedSize = UpdateManifestClient.probeApkSize(fetchedManifest.selectedApkUrl)
-                        if (probedSize > 0L) {
-                            fetchedManifest = fetchedManifest.copy(apkSizeBytes = probedSize)
+                    // Fast path: emit and trigger launch sheet as soon as the lightweight manifest arrives
+                    // without stalling on GitHub Releases API pagination or HEAD probes.
+                    val rawManifest = manifestDeferred.await()
+                    if (rawManifest != null) {
+                        val quickEvaluated = evaluateDeltaEligibility(appCtx, rawManifest)
+                        _manifest.value = quickEvaluated
+                        if (quickEvaluated.versionCode > BuildConfig.VERSION_CODE) {
+                            UpdatePrefs.saveCachedManifest(appCtx, quickEvaluated)
+                        } else {
+                            UpdatePrefs.clearCachedManifest(appCtx)
+                        }
+                        recomputeBadge(appCtx, quickEvaluated)
+                        if (!userInitiated && quickEvaluated.versionCode > BuildConfig.VERSION_CODE) {
+                            maybeShowLaunchSheetOnce(appCtx, quickEvaluated, channel, userInitiated = false)
                         }
                     }
-                    fetchedManifest = evaluateDeltaEligibility(appCtx, fetchedManifest)
-                    _manifest.value = fetchedManifest
-                    val now = System.currentTimeMillis()
-                    UpdatePrefs.setLastCheckedMs(appCtx, now)
-                    _lastCheckedMs.value = now
-                }
 
-                recomputeBadge(appCtx, fetchedManifest)
-                handlePostCheckState(appCtx, fetchedManifest, channel, userInitiated, isDownloadBusy)
+                    val fetchedReleases = releasesDeferred.await()
+                    if (fetchedReleases.isNotEmpty()) {
+                        _releaseHistory.value = fetchedReleases
+                    }
+
+                    val releaseFallback = UpdateManifestClient.synthesizeManifestFromReleases(channel, fetchedReleases)
+                    var fetchedManifest = when {
+                        rawManifest == null -> releaseFallback
+                        releaseFallback != null && releaseFallback.versionCode > rawManifest.versionCode -> releaseFallback
+                        else -> rawManifest
+                    }
+                    if (fetchedManifest != null) {
+                        fetchedManifest = UpdateManifestClient.enrichManifestFromReleases(fetchedManifest, fetchedReleases)
+                        if (fetchedManifest.apkSizeBytes <= 0L && fetchedManifest.selectedApkUrl.isNotBlank()) {
+                            val probedSize = UpdateManifestClient.probeApkSize(fetchedManifest.selectedApkUrl)
+                            if (probedSize > 0L) {
+                                fetchedManifest = fetchedManifest.copy(apkSizeBytes = probedSize)
+                            }
+                        }
+                        fetchedManifest = evaluateDeltaEligibility(appCtx, fetchedManifest)
+                        _manifest.value = fetchedManifest
+                        if (fetchedManifest.versionCode > BuildConfig.VERSION_CODE) {
+                            UpdatePrefs.saveCachedManifest(appCtx, fetchedManifest)
+                        } else {
+                            UpdatePrefs.clearCachedManifest(appCtx)
+                        }
+                        val now = System.currentTimeMillis()
+                        UpdatePrefs.setLastCheckedMs(appCtx, now)
+                        _lastCheckedMs.value = now
+                    }
+
+                    recomputeBadge(appCtx, fetchedManifest)
+                    handlePostCheckState(appCtx, fetchedManifest, channel, userInitiated, isDownloadBusy)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -214,6 +273,8 @@ internal object UpdateRepository {
         userInitiated: Boolean,
     ) {
         if (userInitiated) return
+        if (!UpdatePrefs.isAutoCheckEnabled(context)) return
+        if (info.versionCode <= BuildConfig.VERSION_CODE) return
         if (UpdatePrefs.isVersionSkipped(context, info.versionCode, channel)) return
         if (launchSheetPromptedCode == info.versionCode) return
         launchSheetPromptedCode = info.versionCode

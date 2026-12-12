@@ -53,7 +53,18 @@ class Components(val context: Context) {
     @Volatile
     private var warmPreloadSession: org.mozilla.geckoview.GeckoSession? = null
 
-    val runtime: GeckoRuntime by lazy {
+    private val runtimeInitLock = Any()
+    @Volatile
+    private var _runtime: GeckoRuntime? = null
+
+    fun isRuntimeReady(): Boolean = _runtime != null
+
+    val runtime: GeckoRuntime
+        get() = _runtime ?: synchronized(runtimeInitLock) {
+            _runtime ?: createOrRecoverRuntime().also { _runtime = it }
+        }
+
+    private fun createOrRecoverRuntime(): GeckoRuntime {
         val appCtx = context.applicationContext
         val colorScheme = if (app.harvester.companion.ThemePrefs.isDark(appCtx)) {
             org.mozilla.geckoview.GeckoRuntimeSettings.COLOR_SCHEME_DARK
@@ -61,16 +72,53 @@ class Components(val context: Context) {
             org.mozilla.geckoview.GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
         }
         val fpEnabled = SettingsPrefs.isAntiFingerprintEnabled(appCtx)
-        val builder = org.mozilla.geckoview.GeckoRuntimeSettings.Builder()
-            .extensionsProcessEnabled(true)
-            .extensionsWebAPIEnabled(true)
-            .preferredColorScheme(colorScheme)
-        app.harvester.companion.privacy.UhAntiFingerprintPolicy.stageModeAwareGeckoConfig(appCtx)?.let { path ->
-            builder.configFilePath(path)
+
+        fun buildSettings(includeConfigFile: Boolean): org.mozilla.geckoview.GeckoRuntimeSettings {
+            val builder = org.mozilla.geckoview.GeckoRuntimeSettings.Builder()
+                .extensionsProcessEnabled(true)
+                .extensionsWebAPIEnabled(true)
+                .preferredColorScheme(colorScheme)
+            if (includeConfigFile) {
+                app.harvester.companion.privacy.UhAntiFingerprintPolicy.stageModeAwareGeckoConfig(appCtx)
+                    ?.takeIf { path ->
+                        val f = java.io.File(path)
+                        f.isFile && f.canRead() && f.length() > 0L
+                    }
+                    ?.let { path -> builder.configFilePath(path) }
+            }
+            return builder.build().also { settings ->
+                app.harvester.companion.privacy.UhAntiFingerprintPolicy.applyOverridesToRuntime(settings, fpEnabled)
+            }
         }
-        val runtimeSettings = builder.build()
-        app.harvester.companion.privacy.UhAntiFingerprintPolicy.applyOverridesToRuntime(runtimeSettings, fpEnabled)
-        GeckoRuntime.create(appCtx, runtimeSettings)
+
+        val primarySettings = buildSettings(includeConfigFile = true)
+        return try {
+            GeckoRuntime.create(appCtx, primarySettings)
+        } catch (firstError: Throwable) {
+            UHLog.throwable("gecko", "GeckoRuntime.create failed with staged config", firstError)
+            val alreadyLockedSingleton = firstError is IllegalStateException &&
+                firstError.message?.contains("Only one GeckoRuntime", ignoreCase = true) == true
+            if (!alreadyLockedSingleton) {
+                try {
+                    val fallbackSettings = buildSettings(includeConfigFile = false)
+                    return GeckoRuntime.create(appCtx, fallbackSettings)
+                } catch (secondError: Throwable) {
+                    UHLog.throwable("gecko", "GeckoRuntime.create fallback without configFilePath failed", secondError)
+                }
+            }
+            try {
+                GeckoRuntime.getDefault(appCtx).also { recovered ->
+                    recovered.settings.preferredColorScheme = colorScheme
+                    app.harvester.companion.privacy.UhAntiFingerprintPolicy.applyOverridesToRuntime(
+                        recovered.settings,
+                        fpEnabled,
+                    )
+                }
+            } catch (recoverError: Throwable) {
+                UHLog.throwable("gecko", "GeckoRuntime.getDefault recovery failed", recoverError)
+                throw firstError
+            }
+        }
     }
 
     val client: Client by lazy {

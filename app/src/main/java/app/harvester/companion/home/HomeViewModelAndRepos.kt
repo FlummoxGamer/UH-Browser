@@ -67,6 +67,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val items = ContinueBrowsingRepository.loadItems(context, uhApp)
                 _recentVisits.value = items
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Keep previous snapshot on transient storage read errors
             }

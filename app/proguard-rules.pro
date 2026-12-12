@@ -38,16 +38,15 @@
     public <init>();
 }
 
-# Room Database, Entities, DAOs, and KSP-generated implementations
--keep class * extends androidx.room.RoomDatabase { *; }
--keep @androidx.room.Entity class * { *; }
--keep @androidx.room.Dao class * { *; }
--keep class app.harvester.companion.data.**_Impl { *; }
+# Room optional paging suppression (Room AAR consumer rules already keep RoomDatabase, DAOs, and *_Impl)
 -dontwarn androidx.room.paging.**
 
-# GeckoView & Mozilla Android Components (targeted JNI, reflection, and JNA keep rules)
+# GeckoView & Mozilla Android Components (targeted JNI, reflection, SnakeYAML config, and JNA keep rules)
 -keep class org.mozilla.geckoview.** { *; }
+-keep class org.mozilla.geckoview.GeckoRuntime$* { *; }
 -keep class org.mozilla.gecko.** { *; }
+-keep class org.mozilla.thirdparty.** { *; }
+-keep class org.yaml.snakeyaml.** { *; }
 -keep class mozilla.components.browser.engine.gecko.** { *; }
 -keep class mozilla.components.feature.addons.** { *; }
 -keep class mozilla.components.support.webextensions.** { *; }
@@ -62,6 +61,8 @@
 }
 -dontwarn org.mozilla.geckoview.**
 -dontwarn org.mozilla.gecko.**
+-dontwarn org.mozilla.thirdparty.**
+-dontwarn org.yaml.snakeyaml.**
 -dontwarn mozilla.components.**
 -dontwarn mozilla.appservices.**
 -dontwarn com.sun.jna.**
@@ -95,17 +96,6 @@
 -keep class androidx.media3.exoplayer.video.** { <init>(...); }
 -keep class androidx.media3.exoplayer.mediacodec.** { <init>(...); }
 -dontwarn androidx.media3.**
-
-# Kotlin coroutines & Parcelables
--keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
--keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
--keepclassmembers class * implements android.os.Parcelable {
-    public static final ** CREATOR;
-}
--keepclassmembers enum * {
-    public static **[] values();
-    public static ** valueOf(java.lang.String);
-}
 
 # LeakCanary & Shark (dev flavor optimized release builds)
 -keep class leakcanary.** { *; }

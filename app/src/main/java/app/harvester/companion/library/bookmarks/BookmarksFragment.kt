@@ -87,6 +87,8 @@ fun BookmarksScreen(
                         .getTree(BookmarkRoot.Mobile.id, recursive = true)
                         .getOrNull()
                     flattenBookmarks(root).sortedByDescending { it.dateAdded }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
                 } catch (e: Exception) {
                     UHLog.w("bookmarks", "Failed loading bookmarks: ${e.message}")
                     emptyList()

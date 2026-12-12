@@ -18,9 +18,10 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentManager
 import app.harvester.companion.BuildConfig
-import app.harvester.companion.R
 import app.harvester.companion.UHLog
 import app.harvester.companion.settings.tools.LogsActivity
+import app.harvester.companion.theme.UhIconId
+import app.harvester.companion.theme.UhSystemIconHelper
 import java.io.File
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
@@ -134,7 +135,7 @@ internal object UhLeakReporter {
             }
 
             val notification = NotificationCompat.Builder(ctx, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(UhSystemIconHelper.notificationSmallIconRes(UhIconId.UH_IC_DOWNLOAD_FAILED_24))
                 .setContentTitle(title)
                 .setContentText(summary.take(160))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(summary.take(400)))
@@ -196,7 +197,7 @@ object UhLeakWatcher {
 
         val fragmentCallbacks = object : FragmentManager.FragmentLifecycleCallbacks() {
             override fun onFragmentDestroyed(fm: FragmentManager, f: Fragment) {
-                if (!f.javaClass.name.startsWith("app.harvester.companion")) return
+                if (!isAppOwnedClass(f.javaClass)) return
                 watch(f, "Fragment")
             }
         }
@@ -214,7 +215,7 @@ object UhLeakWatcher {
             }
 
             override fun onActivityDestroyed(activity: Activity) {
-                if (!activity.javaClass.name.startsWith("app.harvester.companion")) return
+                if (!isAppOwnedClass(activity.javaClass)) return
                 watch(activity, "Activity")
             }
 
@@ -224,6 +225,24 @@ object UhLeakWatcher {
             override fun onActivityStopped(activity: Activity) {}
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
         })
+    }
+
+    private fun isAppOwnedClass(cls: Class<*>): Boolean {
+        val name = cls.name
+        if (name.startsWith("app.harvester.companion.")) return true
+        if (name.startsWith("android.") ||
+            name.startsWith("androidx.") ||
+            name.startsWith("com.google.") ||
+            name.startsWith("org.mozilla.") ||
+            name.startsWith("mozilla.") ||
+            name.startsWith("leakcanary.") ||
+            name.startsWith("kotlin.") ||
+            name.startsWith("java.")
+        ) {
+            return false
+        }
+        // AGP 9.1+ R8 Full Mode repackages non-kept app classes into the default unnamed package.
+        return !name.contains('.')
     }
 
     private fun watch(target: Any, kind: String) {
