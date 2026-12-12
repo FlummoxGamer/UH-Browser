@@ -4,9 +4,15 @@ on:
   push:
     branches: [ main, dev ]
   workflow_dispatch:
+    inputs:
+      enable_r8:
+        description: 'Run full R8 minification & resource shrinking on dev build'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-v2-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -14,46 +20,134 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           path: src
+          fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.13'
+          gradle-version: '9.6.0'
+          cache-cleanup: on-success
 
-      - name: Decode keystore
+      - name: Decode signing keystore
         working-directory: src
+        env:
+          NEW_KEYSTORE_B64: ${{ secrets.NEW_KEYSTORE_BASE64 }}
+          NEW_KEYSTORE_PASSWORD: ${{ secrets.NEW_KEYSTORE_PASSWORD }}
+          NEW_KEY_ALIAS: ${{ secrets.NEW_KEY_ALIAS }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > uh-debug.jks
-          ls -la uh-debug.jks
+          if [ -z "$NEW_KEYSTORE_B64" ] || [ -z "$NEW_KEYSTORE_PASSWORD" ] || [ -z "$NEW_KEY_ALIAS" ]; then
+            echo "::error::NEW_KEYSTORE_BASE64, NEW_KEYSTORE_PASSWORD, or NEW_KEY_ALIAS secret is not set."
+            exit 1
+          fi
+          echo "$NEW_KEYSTORE_B64" | base64 -d > uh-signing.jks
+          if [ ! -s uh-signing.jks ]; then
+            echo "::error::Decoded keystore file is empty or invalid."
+            exit 1
+          fi
+          ls -lh uh-signing.jks
 
       - name: Set Build Variables
         id: vars
+        env:
+          ENABLE_R8: ${{ inputs.enable_r8 || false }}
         run: |
           if [ "${{ github.ref }}" == "refs/heads/dev" ]; then
             echo "FLAVOR=dev" >> $GITHUB_OUTPUT
+            echo "FLAVOR_CAP=Dev" >> $GITHUB_OUTPUT
+            if [ "$ENABLE_R8" == "true" ]; then
+              echo "BUILD_TYPE=Release" >> $GITHUB_OUTPUT
+              echo "APK_SUFFIX=release" >> $GITHUB_OUTPUT
+              echo "RELEASE_NOTES=⚠️ WARNING: This is a DEV TESTING build (full R8 optimized with diagnostics)." >> $GITHUB_OUTPUT
+            else
+              echo "BUILD_TYPE=FastRelease" >> $GITHUB_OUTPUT
+              echo "APK_SUFFIX=fastRelease" >> $GITHUB_OUTPUT
+              echo "RELEASE_NOTES=⚠️ WARNING: This is a DEV TESTING build (fast non-debuggable D8 with diagnostics)." >> $GITHUB_OUTPUT
+            fi
             echo "TARGET_BRANCH=builds-dev" >> $GITHUB_OUTPUT
             echo "VERSION_FILE=version-dev.json" >> $GITHUB_OUTPUT
             echo "RELEASE_PREFIX=[DEV ONLY] " >> $GITHUB_OUTPUT
-            echo "RELEASE_NOTES=⚠️ WARNING: This is a DEV TESTING build. Do not download unless you are testing. It will install as 'UH Dev' next to your main app." >> $GITHUB_OUTPUT
           else
             echo "FLAVOR=stable" >> $GITHUB_OUTPUT
+            echo "FLAVOR_CAP=Stable" >> $GITHUB_OUTPUT
+            echo "BUILD_TYPE=Release" >> $GITHUB_OUTPUT
+            echo "APK_SUFFIX=release" >> $GITHUB_OUTPUT
             echo "TARGET_BRANCH=builds" >> $GITHUB_OUTPUT
             echo "VERSION_FILE=version.json" >> $GITHUB_OUTPUT
             echo "RELEASE_PREFIX=" >> $GITHUB_OUTPUT
-            echo "RELEASE_NOTES=Automated Stable Build" >> $GITHUB_OUTPUT
+            echo "RELEASE_NOTES=Automated Stable Release Build" >> $GITHUB_OUTPUT
           fi
 
-      - name: Build debug APK
+      - name: Build APK
         working-directory: src
-        run: gradle assemble${{ steps.vars.outputs.FLAVOR }}Debug --no-daemon --no-configuration-cache
+        env:
+          NEW_KEYSTORE_PASSWORD: ${{ secrets.NEW_KEYSTORE_PASSWORD }}
+          NEW_KEY_ALIAS: ${{ secrets.NEW_KEY_ALIAS }}
+        run: |
+          set -o pipefail
+          gradle assemble${{ steps.vars.outputs.FLAVOR_CAP }}${{ steps.vars.outputs.BUILD_TYPE }} \
+            --build-cache \
+            --warning-mode=all \
+            -Dorg.gradle.jvmargs="-Xmx6144m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true" \
+            -Pkotlin.daemon.jvm.options=-Xmx3072m | tee build.log
+          echo "=========================================================="
+          echo "CACHE SUMMARY:"
+          echo "Tasks from cache: $(grep -c 'FROM-CACHE' build.log || true)"
+          echo "Tasks up-to-date: $(grep -c 'UP-TO-DATE' build.log || true)"
+          echo "=========================================================="
+
+      - name: Sign and Verify APKs
+        working-directory: src
+        env:
+          NEW_KEYSTORE_PASSWORD: ${{ secrets.NEW_KEYSTORE_PASSWORD }}
+          NEW_KEY_ALIAS: ${{ secrets.NEW_KEY_ALIAS }}
+        run: |
+          set -e
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=""
+          if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/build-tools" ]; then
+            APKSIGNER=$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)
+          fi
+          if [ -z "$APKSIGNER" ] && command -v apksigner >/dev/null 2>&1; then
+            APKSIGNER=$(command -v apksigner)
+          fi
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::Could not locate apksigner in Android SDK build-tools."
+            exit 1
+          fi
+          echo "Using apksigner: $APKSIGNER"
+
+          APK_COUNT=0
+          while IFS= read -r -d '' apk; do
+            APK_COUNT=$((APK_COUNT + 1))
+            echo "Signing APK with release key: $apk"
+            "$APKSIGNER" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --min-sdk-version 26 \
+              --ks uh-signing.jks \
+              --ks-key-alias "$NEW_KEY_ALIAS" \
+              --ks-pass env:NEW_KEYSTORE_PASSWORD \
+              --key-pass env:NEW_KEYSTORE_PASSWORD \
+              "$apk"
+            "$APKSIGNER" verify --verbose --min-sdk-version 26 --print-certs "$apk"
+          done < <(find app/build/outputs/apk -name "*-${{ steps.vars.outputs.APK_SUFFIX }}.apk" -print0)
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::No APKs found to sign."
+            exit 1
+          fi
+
+          rm -f uh-signing.jks
 
       - name: Read version
         id: ver
@@ -68,28 +162,52 @@ jobs:
         id: apks
         working-directory: src
         run: |
-          FLAVOR_DIR="${{ steps.vars.outputs.FLAVOR }}"
-          ARM64=$(find app/build/outputs/apk/$FLAVOR_DIR/debug -name "*-arm64-v8a-debug.apk" | head -1)
-          ARM32=$(find app/build/outputs/apk/$FLAVOR_DIR/debug -name "*-armeabi-v7a-debug.apk" | head -1)
+          ARM64=$(find app/build/outputs/apk -name "*-arm64-v8a-${{ steps.vars.outputs.APK_SUFFIX }}.apk" | head -1)
+          ARM32=$(find app/build/outputs/apk -name "*-armeabi-v7a-${{ steps.vars.outputs.APK_SUFFIX }}.apk" | head -1)
           echo "arm64=$ARM64" >> $GITHUB_OUTPUT
           echo "arm32=$ARM32" >> $GITHUB_OUTPUT
+
+      - name: Print APK Size Breakdown
+        working-directory: src
+        run: |
+          APK="${{ steps.apks.outputs.arm64 }}"
+          if [ -f "$APK" ]; then
+            echo "=========================================================="
+            echo "TOP 50 LARGEST FILES IN APK (Uncompressed Size)"
+            echo "=========================================================="
+            (unzip -v "$APK" | awk 'NR>3 && $1 ~ /^[0-9]+$/ {print $1, $8}' | sort -gr | head -n 50 | awk '
+            function human(x) {
+                s=" B"; if (x>=1024) { x/=1024; s=" KB" } if (x>=1024) { x/=1024; s=" MB" } if (x>=1024) { x/=1024; s=" GB" }
+                return sprintf("%.2f%s", x, s)
+            }
+            { size=$1; $1=""; printf "%-12s %s\n", human(size), substr($0,2) }
+            ') || true
+            echo "=========================================================="
+            echo "TOTAL APK SIZE:"
+            ls -lh "$APK" | awk '{print $5, $9}'
+            echo "=========================================================="
+          else
+            echo "APK not found to analyze."
+          fi
 
       - name: Stage artifacts
         run: |
           mkdir -p out
-          cp "src/${{ steps.apks.outputs.arm64 }}" "out/uh-companion-${{ steps.ver.outputs.name }}-arm64-v8a.apk"
-          if [ -n "${{ steps.apks.outputs.arm32 }}" ]; then
-            cp "src/${{ steps.apks.outputs.arm32 }}" "out/uh-companion-${{ steps.ver.outputs.name }}-armeabi-v7a.apk"
+          if [ -d "src/app/build/outputs/apk" ]; then
+            find src/app/build/outputs/apk -name "*-${{ steps.vars.outputs.APK_SUFFIX }}.apk" -exec cp {} out/ \;
           fi
+          for f in out/*.apk; do
+            if [[ "$f" == *"arm64-v8a"* ]]; then mv "$f" "out/uh-browser-${{ steps.ver.outputs.name }}-arm64-v8a.apk"; fi
+            if [[ "$f" == *"armeabi-v7a"* ]]; then mv "$f" "out/uh-browser-${{ steps.ver.outputs.name }}-armeabi-v7a.apk"; fi
+          done
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: uh-companion-${{ steps.vars.outputs.FLAVOR }}
+          name: uh-browser-${{ steps.vars.outputs.FLAVOR }}
           path: out/*.apk
           if-no-files-found: error
 
-      # NEW STEP: Check if this version is already released
       - name: Check if release exists
         id: check_release
         env:
@@ -98,39 +216,555 @@ jobs:
           TAG="v${{ steps.ver.outputs.name }}-${{ steps.ver.outputs.code }}-${{ steps.vars.outputs.FLAVOR }}"
           if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
             echo "exists=true" >> $GITHUB_OUTPUT
-            echo "Release $TAG already exists. Skipping publish."
           else
             echo "exists=false" >> $GITHUB_OUTPUT
-            echo "Release $TAG does not exist. Will publish."
           fi
 
-      - name: Publish APKs to GitHub Release
-        if: steps.check_release.outputs.exists == 'false' # Only run if release doesn't exist
+      - name: Generate Changelog and Checksums
+        id: changelog
+        if: steps.check_release.outputs.exists == 'false'
+        working-directory: src
+        env:
+          FLAVOR_VAL: ${{ steps.vars.outputs.FLAVOR }}
+          RELEASE_BANNER: ${{ steps.vars.outputs.RELEASE_NOTES }}
+          VERSION_NAME_VAL: ${{ steps.ver.outputs.name }}
+        run: |
+          git fetch --tags --quiet || true
+          python3 - << 'PYEOF'
+          import os, re, subprocess
+
+          flavor = os.environ.get("FLAVOR_VAL", "stable").strip()
+          banner = os.environ.get("RELEASE_BANNER", "").strip()
+          version_name = os.environ.get("VERSION_NAME_VAL", "").strip()
+
+          def extract_changelog_block(content):
+              cleaned = re.sub(r"<!--[\s\S]*?-->", "", content).strip()
+              if not cleaned:
+                  return ""
+              blocks = re.split(r"(?m)^##\s+", cleaned)
+              candidates = [b.strip() for b in blocks[1:] if b.strip()]
+              chosen = ""
+              if version_name and candidates:
+                  ver_norm = version_name.lower().lstrip("v")
+                  for blk in candidates:
+                      header = blk.splitlines()[0].strip().lower()
+                      if ver_norm in header:
+                          chosen = "\n".join(blk.splitlines()[1:]).strip()
+                          break
+              if not chosen and candidates:
+                  chosen = "\n".join(candidates[0].splitlines()[1:]).strip()
+              if not chosen:
+                  lines = [ln for ln in cleaned.splitlines() if not ln.lstrip().startswith("# ")]
+                  chosen = "\n".join(lines).strip()
+              has_items = any(
+                  ln.strip().startswith(("-", "*", "•", "### "))
+                  for ln in chosen.splitlines()
+              )
+              return chosen if (len(chosen) >= 8 and has_items) else ""
+
+          def load_curated_release_notes():
+              candidates = (
+                  ["RELEASE_NOTES.md"]
+                  if flavor == "dev"
+                  else ["STABLE_RELEASE_NOTES.md", "RELEASE_NOTES.md"]
+              )
+              for path in candidates:
+                  if not os.path.isfile(path):
+                      continue
+                  with open(path, "r", encoding="utf-8", errors="replace") as f:
+                      content = f.read()
+                  parsed = extract_changelog_block(content)
+                  if parsed:
+                      return parsed
+              return ""
+
+          curated = load_curated_release_notes()
+          if curated:
+              changelog_text = curated
+          else:
+              def git_out(args):
+                  return subprocess.check_output(["git"] + args, text=True, errors="replace").strip()
+
+              try:
+                  tags = [t.strip() for t in git_out(["tag", "--sort=-creatordate"]).splitlines() if t.strip()]
+                  prev_tag = next((t for t in tags if t.endswith(f"-{flavor}")), "")
+              except Exception:
+                  prev_tag = ""
+
+              log_args = ["log", "--no-merges", "--pretty=format:---UH_COMMIT---%n%B"]
+              if prev_tag:
+                  log_args.append(f"{prev_tag}..HEAD")
+              else:
+                  log_args.extend(["-n", "25"])
+
+              try:
+                  raw_log = git_out(log_args)
+              except Exception:
+                  raw_log = ""
+
+              NOISE_RE = re.compile(
+                  r"^(merge\s+(pull request|branch|tag)|bump\s+version|chore\(release\)|update\s+version(-dev)?\.json|\[skip ci\]|ci:\s*release|release\s+v\d|build\s+\d+\.\d+)",
+                  re.IGNORECASE,
+              )
+              TRAILER_RE = re.compile(
+                  r"^(signed-off-by|co-authored-by|reviewed-by|tested-by|acked-by|change-id):",
+                  re.IGNORECASE,
+              )
+              CONV_RE = re.compile(r"^(feat|feature|fix|bugfix|hotfix|perf|refactor|style|ui|docs|chore|build|ci)(\([^)]+\))?:\s*", re.IGNORECASE)
+              BULLET_RE = re.compile(r"^([•\-\*]|\d+\.)\s*")
+              HEADER_RE = re.compile(r"^(features?(\s*&\s*improvements?)?|bug\s*fixes?|fixes?|performance(\s*&\s*stability)?|improvements?):?$", re.IGNORECASE)
+
+              SEC_FEAT = "Features & Improvements"
+              SEC_FIX = "Bug Fixes"
+              SEC_PERF = "Performance & Stability"
+              buckets = {SEC_FEAT: [], SEC_FIX: [], SEC_PERF: []}
+              seen = set()
+
+              def classify(text, fallback=SEC_FEAT):
+                  low = text.lower()
+                  if any(k in low for k in ("fix", "bug", "crash", "broken", "issue", "resolve", "repair", "prevent", "error", "fail", "stuck", "timeout", "leak", "glitch", "hotfix")):
+                      return SEC_FIX
+                  if any(k in low for k in ("perf", "speed", "faster", "optimiz", "refactor", "memory", "stabil", "cleanup", "clean up", "split", "cache", "prune", "reduce", "debounce")):
+                      return SEC_PERF
+                  if any(k in low for k in ("feat", "add", "new", "improv", "upgrad", "redesign", "support", "ui", "theme", "design", "enable", "allow", "show")):
+                      return SEC_FEAT
+                  return fallback
+
+              def clean_subject(subj):
+                  s = CONV_RE.sub("", subj).strip()
+                  s = re.sub(r"\s*\(#\d+\)\s*$", "", s).strip()
+                  return (s[0].upper() + s[1:]) if len(s) > 1 else s
+
+              def add_entry(section, text):
+                  norm = re.sub(r"\s+", " ", text).strip().rstrip(".")
+                  if len(norm) < 4 or NOISE_RE.search(norm) or "[skip ci]" in norm.lower():
+                      return
+                  key = norm.lower()
+                  if key in seen:
+                      return
+                  seen.add(key)
+                  buckets[section].append(norm)
+
+              commits = [c.strip() for c in raw_log.split("---UH_COMMIT---") if c.strip()]
+              for block in commits:
+                  lines = [ln.rstrip() for ln in block.splitlines()]
+                  non_empty = [ln.strip() for ln in lines if ln.strip()]
+                  if not non_empty:
+                      continue
+                  raw_subj = non_empty[0]
+                  if NOISE_RE.search(raw_subj) or "[skip ci]" in raw_subj.lower():
+                      continue
+
+                  conv_m = CONV_RE.match(raw_subj)
+                  prefix = conv_m.group(1).lower() if conv_m else ""
+                  if prefix in ("fix", "bugfix", "hotfix"):
+                      default_sec = SEC_FIX
+                  elif prefix in ("perf", "refactor"):
+                      default_sec = SEC_PERF
+                  else:
+                      default_sec = classify(raw_subj, SEC_FEAT)
+
+                  subj = clean_subject(raw_subj)
+                  body_lines = []
+                  cur_sub = None
+                  for ln in non_empty[1:]:
+                      if TRAILER_RE.match(ln) or "[skip ci]" in ln.lower() or ln == "---":
+                          continue
+                      cleaned = BULLET_RE.sub("", ln).strip()
+                      if not cleaned:
+                          continue
+                      if HEADER_RE.match(cleaned):
+                          cur_sub = classify(cleaned, default_sec)
+                          continue
+                      body_lines.append((cur_sub, cleaned))
+
+                  if len(body_lines) >= 2:
+                      for explicit_sec, detail in body_lines:
+                          sec = explicit_sec or classify(detail, default_sec)
+                          item = (detail[0].upper() + detail[1:]) if len(detail) > 1 else detail
+                          add_entry(sec, item)
+                  elif len(body_lines) == 1:
+                      explicit_sec, detail = body_lines[0]
+                      combined = f"{subj} — {detail}" if detail.lower() != subj.lower() else subj
+                      add_entry(explicit_sec or default_sec, combined)
+                  else:
+                      add_entry(default_sec, subj)
+
+              sections_out = []
+              for sec_name in (SEC_FEAT, SEC_FIX, SEC_PERF):
+                  items = buckets[sec_name]
+                  if items:
+                      sections_out.append(f"### {sec_name}\n" + "\n".join(f"• {it}" for it in items))
+
+              if not sections_out:
+                  sections_out.append("### Performance & Stability\n• Performance improvements and runtime stability fixes")
+
+              changelog_text = "\n\n".join(sections_out)
+
+          download_guide = (
+              "---\n"
+              "### Download Guide (Which file should I install?)\n"
+              "• **Modern Android phones (Recommended):** Download the **`arm64-v8a.apk`** file.\n"
+              "• **Older 32-bit Android phones:** Download the **`armeabi-v7a.apk`** file."
+          )
+
+          with open("/tmp/changelog_bullets.txt", "w", encoding="utf-8") as f:
+              f.write(changelog_text + "\n")
+          with open("/tmp/release_notes.txt", "w", encoding="utf-8") as f:
+              if banner:
+                  f.write(banner + "\n\n" + changelog_text + "\n\n" + download_guide + "\n")
+              else:
+                  f.write(changelog_text + "\n\n" + download_guide + "\n")
+          PYEOF
+
+          VN="${{ steps.ver.outputs.name }}"
+          ARM64_FILE="${{ github.workspace }}/out/uh-browser-$VN-arm64-v8a.apk"
+          ARM32_FILE="${{ github.workspace }}/out/uh-browser-$VN-armeabi-v7a.apk"
+          if [ -f "$ARM64_FILE" ]; then
+            echo "sha256_arm64=$(sha256sum "$ARM64_FILE" | awk '{print $1}')" >> $GITHUB_OUTPUT
+            echo "size_arm64=$(stat -c%s "$ARM64_FILE")" >> $GITHUB_OUTPUT
+          else
+            echo "sha256_arm64=" >> $GITHUB_OUTPUT
+            echo "size_arm64=0" >> $GITHUB_OUTPUT
+          fi
+          if [ -f "$ARM32_FILE" ]; then
+            echo "sha256_arm32=$(sha256sum "$ARM32_FILE" | awk '{print $1}')" >> $GITHUB_OUTPUT
+            echo "size_arm32=$(stat -c%s "$ARM32_FILE")" >> $GITHUB_OUTPUT
+          else
+            echo "sha256_arm32=" >> $GITHUB_OUTPUT
+            echo "size_arm32=0" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Generate Smart Delta Patches
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          VN: ${{ steps.ver.outputs.name }}
+          VC: ${{ steps.ver.outputs.code }}
+          FLAVOR: ${{ steps.vars.outputs.FLAVOR }}
+        run: |
+          set -e
+          echo '{}' > /tmp/delta_meta.json
+          python3 - << 'PYEOF'
+          import gzip, hashlib, json, os, re, struct, subprocess, sys, zipfile
+
+          repo = os.environ["REPO"]
+          vn = os.environ["VN"]
+          cur_vc = int(os.environ["VC"])
+          flavor = os.environ["FLAVOR"]
+          cur_tag = f"v{vn}-{cur_vc}-{flavor}"
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          # Find the previous 1 release on the same flavor with versionCode < cur_vc
+          try:
+              raw = subprocess.check_output(
+                  ["gh", "release", "list", "--repo", repo, "--limit", "30", "--json", "tagName,isPrerelease,isDraft"],
+                  text=True,
+              )
+              releases = json.loads(raw)
+          except Exception as e:
+              print(f"Skipping Smart Delta: could not list releases ({e})")
+              sys.exit(0)
+
+          tag_re = re.compile(r"^v.+?-(\d+)-" + re.escape(flavor) + r"$")
+          best_prev = None
+          for r in releases:
+              if r.get("isDraft"):
+                  continue
+              tag = r.get("tagName", "")
+              if not tag or tag == cur_tag:
+                  continue
+              m = tag_re.match(tag)
+              if not m:
+                  continue
+              vc = int(m.group(1))
+              if vc < cur_vc:
+                  if best_prev is None or vc > best_prev[0]:
+                      best_prev = (vc, tag)
+
+          if best_prev is None:
+              print(f"Skipping Smart Delta: no previous {flavor} release found below build {cur_vc}")
+              sys.exit(0)
+
+          prev_vc, prev_tag = best_prev
+          print(f"Found previous {flavor} release: {prev_tag} (Build {prev_vc})")
+
+          prev_dir = "/tmp/prev_apks"
+          os.makedirs(prev_dir, exist_ok=True)
+          try:
+              subprocess.check_call(
+                  ["gh", "release", "download", prev_tag, "--repo", repo, "--pattern", "*.apk", "--dir", prev_dir, "--clobber"]
+              )
+          except Exception as e:
+              print(f"Skipping Smart Delta: could not download previous APKs ({e})")
+              sys.exit(0)
+
+          def find_prev_apk(abi):
+              for name in os.listdir(prev_dir):
+                  if name.endswith(".apk") and abi in name:
+                      return os.path.join(prev_dir, name)
+              return None
+
+          def build_uhp1_patch(old_path, new_path, patch_path):
+              with open(old_path, "rb") as f:
+                  old_data = f.read()
+              with open(new_path, "rb") as f:
+                  new_data = f.read()
+
+              old_mv = memoryview(old_data)
+              new_mv = memoryview(new_data)
+              old_len = len(old_data)
+              new_len = len(new_data)
+
+              # 1. Build ZIP entry offset map for instant alignment of shifted unchanged entries
+              old_zip_offsets = {}
+              try:
+                  with zipfile.ZipFile(old_path, "r") as zf:
+                      for zi in zf.infolist():
+                          old_zip_offsets[zi.filename] = zi.header_offset
+              except Exception:
+                  pass
+
+              new_zip_spans = []
+              try:
+                  with zipfile.ZipFile(new_path, "r") as zf:
+                      infos = sorted(zf.infolist(), key=lambda z: z.header_offset)
+                      for idx, zi in enumerate(infos):
+                          start = zi.header_offset
+                          end = infos[idx + 1].header_offset if idx + 1 < len(infos) else new_len
+                          if zi.filename in old_zip_offsets:
+                              new_zip_spans.append((start, end, old_zip_offsets[zi.filename]))
+              except Exception:
+                  pass
+
+              # 2. Build 4KB-strided 32-byte fingerprint index over old_data
+              GRID = 4096
+              FP = 32
+              old_index = {}
+              for off in range(0, max(0, old_len - FP + 1), GRID):
+                  key = old_data[off : off + FP]
+                  lst = old_index.get(key)
+                  if lst is None:
+                      old_index[key] = [off]
+                  elif len(lst) < 4:
+                      lst.append(off)
+
+              def extend_forward(o_pos, n_pos):
+                  chunk = 65536
+                  max_len = min(old_len - o_pos, new_len - n_pos)
+                  matched = 0
+                  while matched + chunk <= max_len and old_mv[o_pos + matched : o_pos + matched + chunk] == new_mv[n_pos + matched : n_pos + matched + chunk]:
+                      matched += chunk
+                  step = 4096
+                  while matched + step <= max_len and old_mv[o_pos + matched : o_pos + matched + step] == new_mv[n_pos + matched : n_pos + matched + step]:
+                      matched += step
+                  step = 256
+                  while matched + step <= max_len and old_mv[o_pos + matched : o_pos + matched + step] == new_mv[n_pos + matched : n_pos + matched + step]:
+                      matched += step
+                  while matched < max_len and old_data[o_pos + matched] == new_data[n_pos + matched]:
+                      matched += 1
+                  return matched
+
+              ops = []
+              lit_buf = bytearray()
+              MAX_LIT_OP = 4 * 1024 * 1024
+
+              def flush_literals():
+                  if not lit_buf:
+                      return
+                  raw_bytes = bytes(lit_buf)
+                  lit_buf.clear()
+                  for i in range(0, len(raw_bytes), MAX_LIT_OP):
+                      part = raw_bytes[i : i + MAX_LIT_OP]
+                      ops.append((2, part))
+
+              def emit_copy(o_off, length):
+                  flush_literals()
+                  if ops and ops[-1][0] == 1 and ops[-1][1] + ops[-1][2] == o_off:
+                      ops[-1] = (1, ops[-1][1], ops[-1][2] + length)
+                  else:
+                      ops.append((1, o_off, length))
+
+              pos = 0
+              span_idx = 0
+              n_spans = len(new_zip_spans)
+              MIN_MATCH = 128
+
+              while pos < new_len:
+                  while span_idx < n_spans and new_zip_spans[span_idx][1] <= pos:
+                      span_idx += 1
+
+                  matched_len = 0
+                  matched_old = -1
+
+                  # Fast path: exact ZIP entry offset hint
+                  if span_idx < n_spans:
+                      s_start, s_end, old_start = new_zip_spans[span_idx]
+                      if s_start <= pos < s_end:
+                          cand = old_start + (pos - s_start)
+                          if 0 <= cand <= old_len - FP and old_mv[cand : cand + FP] == new_mv[pos : pos + FP]:
+                              mlen = extend_forward(cand, pos)
+                              if mlen >= MIN_MATCH:
+                                  matched_len = mlen
+                                  matched_old = cand
+
+                  # Fallback: 4KB grid index lookup
+                  if matched_len == 0 and pos + FP <= new_len:
+                      cands = old_index.get(new_data[pos : pos + FP])
+                      if cands:
+                          best_l = 0
+                          best_o = -1
+                          for cand in cands:
+                              mlen = extend_forward(cand, pos)
+                              if mlen > best_l:
+                                  best_l = mlen
+                                  best_o = cand
+                          if best_l >= MIN_MATCH:
+                              # Extend backward into current literal buffer if possible
+                              back = 0
+                              max_back = min(len(lit_buf), best_o)
+                              while back < max_back and old_data[best_o - 1 - back] == lit_buf[-1 - back]:
+                                  back += 1
+                              if back > 0:
+                                  del lit_buf[-back:]
+                                  best_o -= back
+                                  pos -= back
+                                  best_l += back
+                              matched_len = best_l
+                              matched_old = best_o
+
+                  if matched_len >= MIN_MATCH:
+                      emit_copy(matched_old, matched_len)
+                      pos += matched_len
+                  else:
+                      # Step 256 bytes (or to next span boundary) when unmatched
+                      next_pos = min(pos + 256, new_len)
+                      if span_idx < n_spans:
+                          s_start, s_end, _ = new_zip_spans[span_idx]
+                          if pos < s_start < next_pos:
+                              next_pos = s_start
+                          elif s_start <= pos < s_end < next_pos:
+                              next_pos = s_end
+                      lit_buf.extend(new_mv[pos:next_pos])
+                      pos = next_pos
+
+              flush_literals()
+
+              with open(patch_path, "wb") as out:
+                  out.write(struct.pack(">4sQQ", b"UHP1", new_len, len(ops)))
+                  for op in ops:
+                      if op[0] == 1:
+                          out.write(struct.pack(">BQQ", 1, op[1], op[2]))
+                      else:
+                          raw_part = op[1]
+                          comp = gzip.compress(raw_part, compresslevel=9)
+                          out.write(struct.pack(">BIQ", 2, len(comp), len(raw_part)))
+                          out.write(comp)
+
+              # Strict byte-exact self-verification (mirrors UpdateDeltaPatcher.kt)
+              expected_sha = hashlib.sha256(new_data).hexdigest()
+              verify_h = hashlib.sha256()
+              rebuilt_len = 0
+              with open(patch_path, "rb") as pf:
+                  magic, exp_size, op_count = struct.unpack(">4sQQ", pf.read(20))
+                  assert magic == b"UHP1", "Bad magic"
+                  assert exp_size == new_len, "Size header mismatch"
+                  for _ in range(op_count):
+                      opcode = pf.read(1)[0]
+                      if opcode == 1:
+                          o_off, o_len = struct.unpack(">QQ", pf.read(16))
+                          chunk = old_mv[o_off : o_off + o_len]
+                          verify_h.update(chunk)
+                          rebuilt_len += o_len
+                      elif opcode == 2:
+                          c_len, u_len = struct.unpack(">IQ", pf.read(12))
+                          comp_bytes = pf.read(c_len)
+                          decomp = gzip.decompress(comp_bytes)
+                          assert len(decomp) == u_len, "Literal length mismatch"
+                          verify_h.update(decomp)
+                          rebuilt_len += u_len
+                      else:
+                          raise RuntimeError(f"Unknown op {opcode}")
+              assert rebuilt_len == new_len, f"Rebuilt len {rebuilt_len} != {new_len}"
+              assert verify_h.hexdigest() == expected_sha, "Reconstructed APK SHA-256 mismatch!"
+              return os.path.getsize(patch_path), sha256_file(patch_path)
+
+          delta_meta = {}
+          abi_configs = [
+              ("arm64-v8a", "deltaPatchArm64"),
+              ("armeabi-v7a", "deltaPatchArm32"),
+          ]
+          for abi, meta_key in abi_configs:
+              new_apk = f"out/uh-browser-{vn}-{abi}.apk"
+              prev_apk = find_prev_apk(abi)
+              if not os.path.isfile(new_apk) or not prev_apk:
+                  print(f"Skipping Smart Delta for {abi}: missing base or target APK")
+                  continue
+              patch_name = f"uh-patch-from-b{prev_vc}-{abi}.uhp1"
+              patch_path = os.path.join("out", patch_name)
+              try:
+                  from_sha = sha256_file(prev_apk)
+                  new_size = os.path.getsize(new_apk)
+                  patch_size, patch_sha = build_uhp1_patch(prev_apk, new_apk, patch_path)
+                  ratio = patch_size / float(new_size) if new_size > 0 else 1.0
+                  print(f"Smart Delta [{abi}]: {patch_size / (1024*1024):.2f} MB vs {new_size / (1024*1024):.2f} MB ({ratio * 100:.1f}%) — SHA-256 VERIFIED")
+                  if patch_size < int(new_size * 0.75):
+                      delta_meta[meta_key] = {
+                          "fromVersionCode": prev_vc,
+                          "fromSha256": from_sha,
+                          "patchUrl": f"https://gh-proxy.com/https://github.com/{repo}/releases/download/{cur_tag}/{patch_name}",
+                          "patchSizeBytes": patch_size,
+                          "patchSha256": patch_sha,
+                      }
+                  else:
+                      print(f"Discarding {patch_name}: patch is >= 75% of full APK size")
+                      os.remove(patch_path)
+              except Exception as e:
+                  print(f"Smart Delta generation failed for {abi} ({e}); falling back to full APK")
+                  if os.path.exists(patch_path):
+                      os.remove(patch_path)
+
+          with open("/tmp/delta_meta.json", "w", encoding="utf-8") as f:
+              json.dump(delta_meta, f, indent=2)
+          PYEOF
+
+      - name: Publish Release Assets to GitHub
+        if: steps.check_release.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          shopt -s nullglob
           REPO="${{ github.repository }}"
           VN="${{ steps.ver.outputs.name }}"
           VC="${{ steps.ver.outputs.code }}"
           TAG="v$VN-$VC-${{ steps.vars.outputs.FLAVOR }}"
-          
-          # publishRelease
+
+          git push origin --delete "$TAG" || true
+
           if [ "${{ steps.vars.outputs.FLAVOR }}" == "dev" ]; then
             RELEASE_FLAGS="--prerelease --latest=false"
           else
             RELEASE_FLAGS="--latest=true"
           fi
 
+          ASSETS=(out/*.apk out/*.uhp1)
           gh release create "$TAG" \
             --repo "$REPO" \
             --target "${{ github.sha }}" \
             --title "${{ steps.vars.outputs.RELEASE_PREFIX }}Build $VN ($VC)" \
-            --notes "${{ steps.vars.outputs.RELEASE_NOTES }}" \
+            --notes-file /tmp/release_notes.txt \
             $RELEASE_FLAGS \
-            out/*.apk
+            "${ASSETS[@]}"
 
       - name: Publish version JSON
-        if: steps.check_release.outputs.exists == 'false' # Only run if release doesn't exist
+        if: steps.check_release.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -140,27 +774,47 @@ jobs:
           TAG="v$VN-$VC-${{ steps.vars.outputs.FLAVOR }}"
           TARGET_BRANCH="${{ steps.vars.outputs.TARGET_BRANCH }}"
           VERSION_FILE="${{ steps.vars.outputs.VERSION_FILE }}"
-          
-          ARM64="uh-companion-$VN-arm64-v8a.apk"
-          ARM32="uh-companion-$VN-armeabi-v7a.apk"
-          mkdir -p /tmp/publish
+          SHA256_ARM64="${{ steps.changelog.outputs.sha256_arm64 }}"
+          SIZE_ARM64="${{ steps.changelog.outputs.size_arm64 }}"
+          SHA256_ARM32="${{ steps.changelog.outputs.sha256_arm32 }}"
+          SIZE_ARM32="${{ steps.changelog.outputs.size_arm32 }}"
+          CHANGELOG_TEXT=$(cat /tmp/changelog_bullets.txt)
 
-          ARM32_LINE=""
+          ARM64="uh-browser-$VN-arm64-v8a.apk"
+          ARM32="uh-browser-$VN-armeabi-v7a.apk"
+          ARM64_URL="https://gh-proxy.com/https://github.com/$REPO/releases/download/$TAG/$ARM64"
+          ARM32_URL=""
           if [ -f "out/$ARM32" ]; then
-            ARM32_LINE="\"apkUrlArm32\": \"https://gh-proxy.com/https://github.com/$REPO/releases/download/$TAG/$ARM32\","
+            ARM32_URL="https://gh-proxy.com/https://github.com/$REPO/releases/download/$TAG/$ARM32"
           fi
 
-          cat > /tmp/publish/$VERSION_FILE <<EOF
-          {
-            "versionCode": $VC,
-            "versionName": "$VN",
-            "apkUrlArm64": "https://gh-proxy.com/https://github.com/$REPO/releases/download/$TAG/$ARM64",
-            $ARM32_LINE
-            "apkUrl": "https://gh-proxy.com/https://github.com/$REPO/releases/download/$TAG/$ARM64",
-            "changelog": "",
-            "builtAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          }
-          EOF
+          if [ ! -f /tmp/delta_meta.json ]; then
+            echo '{}' > /tmp/delta_meta.json
+          fi
+
+          mkdir -p /tmp/publish
+          jq -n \
+            --argjson vc "$VC" \
+            --arg vn "$VN" \
+            --arg arm64Url "$ARM64_URL" \
+            --arg arm32Url "$ARM32_URL" \
+            --arg sha256 "$SHA256_ARM64" \
+            --arg sha256Arm32 "$SHA256_ARM32" \
+            --argjson apkSizeBytes "${SIZE_ARM64:-0}" \
+            --argjson apkSizeBytesArm32 "${SIZE_ARM32:-0}" \
+            --arg changelog "$CHANGELOG_TEXT" \
+            --arg builtAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --slurpfile deltaMeta /tmp/delta_meta.json \
+            '{
+              versionCode: $vc,
+              versionName: $vn,
+              apkUrlArm64: $arm64Url,
+              apkUrl: $arm64Url,
+              sha256: $sha256,
+              apkSizeBytes: $apkSizeBytes,
+              changelog: $changelog,
+              builtAt: $builtAt
+            } + (if $arm32Url != "" then { apkUrlArm32: $arm32Url, sha256Arm32: $sha256Arm32, apkSizeBytesArm32: $apkSizeBytesArm32 } else {} end) + ($deltaMeta[0] // {})' > /tmp/publish/$VERSION_FILE
           
           cd /tmp/publish
           git init -q -b $TARGET_BRANCH
@@ -170,3 +824,4 @@ jobs:
           git add -A
           git commit -m "Build $VN ($VC)"
           git push origin $TARGET_BRANCH --force
+

@@ -1,10 +1,13 @@
 package app.harvester.companion
 
 import android.content.Context
+import android.os.Build
 import android.os.Environment
 import androidx.documentfile.provider.DocumentFile
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import app.harvester.companion.update.UpdateCacheManager
+import app.harvester.companion.wallpaper.WallpaperMediaCache
 import java.io.File
 
 class CleanupWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
@@ -13,6 +16,8 @@ class CleanupWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
         return try {
             cleanupPrivateSessions(applicationContext)
             cleanupPublicSessions(applicationContext)
+            runCatching { UpdateCacheManager.cleanStaleApkAfterUpgrade(applicationContext) }
+            runCatching { WallpaperMediaCache.evictStaleCache(applicationContext) }
             Result.success()
         } catch (_: Exception) {
             Result.success()
@@ -56,6 +61,26 @@ class CleanupWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
                         if (tooOld || beyondLimit) {
                             try { f.delete() } catch (_: Exception) {}
                         }
+                    }
+                }
+            } catch (_: Exception) {}
+            return
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            try {
+                @Suppress("DEPRECATION")
+                val harvesterDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "Harvester"
+                )
+                val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                val folders = harvesterDir.listFiles { f -> f.isDirectory && f.name.startsWith("sess_") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?: return
+                folders.forEachIndexed { idx, f ->
+                    if (f.lastModified() < cutoff || idx >= 5) {
+                        runCatching { f.deleteRecursively() }
                     }
                 }
             } catch (_: Exception) {}

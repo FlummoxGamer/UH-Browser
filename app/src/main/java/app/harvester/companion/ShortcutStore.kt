@@ -1,8 +1,20 @@
 package app.harvester.companion
 
 import android.content.Context
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
+
+// --- Section: Shortcut ---
+
+data class Shortcut(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val url: String,
+    val iconUrl: String
+)
+
+// --- Section: ShortcutStore ---
 
 object ShortcutStore {
 
@@ -19,7 +31,7 @@ object ShortcutStore {
             val out = mutableListOf<Shortcut>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                out.add(Shortcut(o.optString("name"), o.optString("url"), o.optString("iconUrl")))
+                out.add(Shortcut(o.optString("id", java.util.UUID.randomUUID().toString()), o.optString("name"), o.optString("url"), o.optString("iconUrl")))
             }
             out
         } catch (_: Exception) { mutableListOf() }
@@ -44,12 +56,14 @@ object ShortcutStore {
 
     fun clear(ctx: Context) {
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit().clear().apply()
+        app.harvester.companion.home.ShortcutIconCache.clearAll(ctx)
     }
 
     fun save(ctx: Context, list: List<Shortcut>) {
         val arr = JSONArray()
         for (s in list) {
             val o = JSONObject()
+            o.put("id", s.id)
             o.put("name", s.name)
             o.put("url", s.url)
             o.put("iconUrl", s.iconUrl)
@@ -59,15 +73,15 @@ object ShortcutStore {
             .edit().putString(KEY, arr.toString()).apply()
     }
     
-    fun shortNameFor(targetUrl: String): String {
-        var clean = targetUrl.trim()
-        clean = clean.removePrefix("https://").removePrefix("http://")
-        clean = clean.removePrefix("www.").removePrefix("m.")
-        clean = clean.substringBefore("/")
-        val dotIndex = clean.lastIndexOf('.')
-        if (dotIndex > 0) clean = clean.substring(0, dotIndex)
-        return clean.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
-    }
+    fun shortNameFor(targetUrl: String, pageTitle: String = ""): String =
+        if (pageTitle.isNotBlank()) {
+            app.harvester.companion.browser.webapp.SiteNameResolver.resolve(
+                url = targetUrl,
+                pageTitle = pageTitle,
+            )
+        } else {
+            app.harvester.companion.browser.webapp.SiteNameResolver.fromUrl(targetUrl)
+        }
 
     fun add(ctx: Context, s: Shortcut) {
         val current = list(ctx)
@@ -79,6 +93,7 @@ object ShortcutStore {
         val current = list(ctx)
         current.removeAll { it.url == url }
         save(ctx, current)
+        app.harvester.companion.home.ShortcutIconCache.invalidate(ctx, url)
     }
 
     fun iconUrlFor(targetUrl: String): String {
@@ -87,13 +102,13 @@ object ShortcutStore {
         } catch (_: Exception) { null }
         if (host.isNullOrBlank()) return ""
         val clean = host.removePrefix("www.")
-        return "https://www.google.com/s2/favicons?domain=$clean&sz=128&v=${app.harvester.companion.BuildConfig.VERSION_CODE}"
+        return "https://www.google.com/s2/favicons?domain=$clean&sz=128"
     }
 
     private fun defaultList(): MutableList<Shortcut> = mutableListOf(
-        Shortcut("Duck AI", "https://duck.ai", iconUrlFor("https://duck.ai")),
-        Shortcut("YouTube", "https://m.youtube.com", iconUrlFor("https://m.youtube.com")),
-        Shortcut("Calmly", "https://www.calmlywriter.com/online/", iconUrlFor("https://www.calmlywriter.com")),
-        Shortcut("Cobalt", "https://cobalt.tools", iconUrlFor("https://cobalt.tools"))
-    )
+        Shortcut(name = "Duck AI", url = "https://duck.ai", iconUrl = iconUrlFor("https://duck.ai")),
+        Shortcut(name = "YouTube", url = "https://m.youtube.com", iconUrl = iconUrlFor("https://m.youtube.com")),
+        Shortcut(name = "Calmly", url = "https://www.calmlywriter.com/online/", iconUrl = iconUrlFor("https://www.calmlywriter.com")),
+        Shortcut(name = "Cobalt", url = "https://cobalt.tools", iconUrl = iconUrlFor("https://cobalt.tools"))
+   )
 }

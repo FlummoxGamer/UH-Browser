@@ -2,8 +2,10 @@ package app.harvester.companion
 
 import android.content.Context
 import android.os.Build
+import android.os.Environment
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.security.MessageDigest
 
 object SessionRecorder {
@@ -52,11 +54,13 @@ object SessionRecorder {
             active = true
             startedAt = System.currentTimeMillis()
         }
+        GeckoWebExtensionBridge.setHeaderCaptureEnabled(true)
         UHLog.d(TAG, "started")
     }
 
     fun stop() {
         synchronized(lock) { active = false }
+        GeckoWebExtensionBridge.setHeaderCaptureEnabled(false)
         UHLog.d(TAG, "stopped events=${events.size}")
     }
 
@@ -102,7 +106,7 @@ object SessionRecorder {
             root.put("events", arr)
         } catch (_: Exception) {}
 
-    val subfolder = "${DownloadHelper.HARVESTER_DIR}/sess_$idSnapshot"
+    val subfolder = "sess_$idSnapshot"
     val filename = nextFilename(ctx, subfolder)
     val ok = DownloadHelper.saveTextToDownloads(ctx, filename, root.toString(2), subfolder)
     UHLog.d(TAG, "saved events=${evs.size} filtered=$filtered duped=$duped file=$filename ok=$ok")
@@ -112,18 +116,27 @@ object SessionRecorder {
 private fun nextFilename(ctx: Context, subfolder: String): String {
     val existing = mutableSetOf<String>()
     try {
-        val resolver = ctx.contentResolver
-        val cursor = resolver.query(
-            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-            arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME),
-            "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-            arrayOf("Download/$subfolder/%"),
-            null
-        )
-        cursor?.use {
-            while (it.moveToNext()) {
-                it.getString(0)?.let { n -> existing.add(n) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = ctx.contentResolver
+            val cursor = resolver.query(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME),
+                "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf("Download/$subfolder/%"),
+                null
+            )
+            cursor?.use {
+                while (it.moveToNext()) {
+                    it.getString(0)?.let { n -> existing.add(n) }
+                }
             }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                subfolder
+            )
+            dir.list()?.forEach { existing.add(it) }
         }
     } catch (_: Exception) {}
     if ("session.json" !in existing) return "session.json"

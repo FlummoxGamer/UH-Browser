@@ -1,98 +1,58 @@
-# Universal Harvester Companion
+<div align="center">
 
-A fast, lightweight Android browser with built-in userscript support and capture tools.
+<img src="./docs/assets/uh-banner.png" alt="UH Browser" width="100%" />
 
-## Overview
+<br />
 
-Universal Harvester is a browser for Android built on the system WebView. It focuses on three things: fast browsing, full userscript compatibility, and the ability to inspect what pages and scripts are doing underneath.
+**A fast, privacy-focused Android browser built for strong protection and practical on-device tools.**
 
-## Features
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#download--install)
+[![License](https://img.shields.io/badge/License-Apache%202.0-2563EB?style=flat-square)](LICENSE)
 
-**Browser**
-- Multi-tab browsing
-- Incognito tabs with isolated session, cleared when closed
-- Tab groups
-- Address bar at top or bottom
-- Search engine picker — Brave, Google, Bing, Yahoo, DuckDuckGo, Yandex, plus custom engines
-- Browsing history with inline suggestions
-- Built-in downloads manager
-- Light and dark theme that follows your device
+[Privacy & Protection](#privacy--protection) · [Power Features](#power-features) · [Reader, Translate & DevTools](#reader-translate--devtools) · [Download & Install](#download--install) · [License](#license)
 
-**Userscripts**
-- Install from URL, local file, or by pasting the script
-- Full userscript API compatibility, including:
-  - Value storage (get / set / delete / list)
-  - Cross-origin HTTP requests
-  - File downloads
-  - Opening tabs
-  - Menu commands (shown in a bottom sheet)
-  - Notifications and clipboard access
-  - Style and element injection
-  - Cross-frame value change events
-  - Cookie access
-  - Access to the page's real window object
-- Support for SystemJS-bundled userscripts
-- Per-script enable / disable
-- Built-in editor for modifying scripts
-- Address bar icon shows the commands of the scripts running on the current page
+</div>
 
-**Capture Tools**
-- Request headers
-- WebAssembly module dumps
-- Crypto calls
-- Base64 and text decoding
-- Session-based recording — all events saved to one JSON per session
-- Automatic filtering of noise (empty payloads, duplicate entries, thumbnail maps)
-- Raw mode available when you need every event
+---
 
-**Logs**
-- Diagnostic log for crashes, navigation, and script errors
-- Network log for API calls, POST data, and third-party domains
-- Verbose logging toggle
-- Save logs to Downloads
+## Privacy & Protection
 
-## Installation
+Strong privacy defaults built right in, without needing complex setup:
 
-1. Download the latest APK from Releases.
-2. Install on your device. You may need to allow installation from unknown sources.
-3. Open the app.
+- **UH Shield & Layered Privacy** — Built-in ad, tracker, popup, and disguised-tracker blocking paired with automatic link cleaning that removes tracking tags, anti-fingerprinting and WebRTC IP leak protection, and strict encrypted DNS with automatic backup failover.
 
-## Updating
+---
 
-Tap **Check for app update** in Settings → About. Updates install in place without losing your data.
+## Power Features
 
-## Usage
+Extend and customize how the web works on your phone:
 
-- **Browse** — type a URL or search term in the address bar.
-- **Install a userscript** — tap the puzzle icon in the address bar, or open Scripts from the menu.
-- **Run a script** — scripts run automatically on the pages they match. If a script registers menu commands, tap the puzzle icon to see them.
-- **Capture data** — open Capture Tools from the menu, choose what to record, start a session, browse, then stop and save.
-- **View logs** — Settings → About → Logs.
+- **Extensions & Userscripts** — Install popular browser extensions alongside built-in support for custom page scripts to personalize how websites look and work.
 
-## Files
+---
 
-Session captures and logs are saved to:
+## Reader, Translate & DevTools
 
-Download/Harvester/sess_<timestamp>/
+Everyday reading and developer utilities built straight into the browser:
 
-├── session.json    (all captured events)
+- **Reader, Voice, Translation & Image OCR** — Clean distraction-free Reader Mode with read-aloud voices, fast online and offline page translation, and on-device text scanning from images.
+- **Built-In Web Inspector (DevTools)** — Live page inspection, Console, Network monitor, cookies and storage viewer, and diagnostic logs directly on your phone without needing a PC.
 
-├── log.txt         (diagnostic log)
+---
 
-└── net.txt         (network log)
+## Download & Install
 
+| Release Channel | Purpose | Install Behavior |
+| :--- | :--- | :--- |
+| **UH** | Main stable releases for everyday browsing | Standard app install |
+| **UH Dev** | Early preview builds with latest fixes and tests | Installs side-by-side alongside UH |
 
-## Requirements
+1. Download the APK for your phone (**`arm64-v8a`** works on almost all modern Android phones; **`armeabi-v7a`** is for older 32-bit phones) from **GitHub Releases** (`Android 8.0+`).
+2. Open the downloaded file to install.
+3. Keep updated anytime inside the app via **Settings → About → System Update** for verified in-place upgrades.
 
-- Android 8.0 or newer
-- Updated Android System WebView (available from Play Store)
-
-## Notes
-
-- Play Protect may warn on first install. This is because the app is signed with a self-generated key. Tap "Install anyway" to proceed.
-- Session files can grow large during heavy capture. Use the built-in filters or stop sessions regularly.
-
+---
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text.
+Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for copyright details and attributions.

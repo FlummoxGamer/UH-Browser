@@ -1,23 +1,55 @@
 const api = typeof browser !== "undefined" ? browser : chrome;
 
-api.webRequest.onBeforeSendHeaders.addListener(
-    function(details) {
-        let headers = details.requestHeaders;
-        let hasSecFetch = headers.some(h => h.name.toLowerCase() === "sec-fetch-mode");
-        
-        if (!hasSecFetch) {
-            headers.push({name: "Sec-Fetch-Dest", value: "document"});
-            headers.push({name: "Sec-Fetch-Mode", value: "navigate"});
-            headers.push({name: "Sec-Fetch-Site", value: "none"});
-            headers.push({name: "Sec-Fetch-User", value: "?1"});
-            headers.push({name: "Upgrade-Insecure-Requests", value: "1"});
-            
-            headers.push({name: "Sec-CH-UA", value: '"Not.A/Brand";v="8", "Chromium";v="126", "Google Chrome";v="126"'});
-            headers.push({name: "Sec-CH-UA-Mobile", value: "?1"});
-            headers.push({name: "Sec-CH-UA-Platform", value: '"Android"'});
-        }
-        return {requestHeaders: headers};
-    },
-    {urls: ["<all_urls>"]},
-    ["blocking", "requestHeaders"]
-);
+// Header capture is dormant by default so we NEVER block network requests or
+// alter genuine GeckoView TLS/HTTP fingerprints (e.g. Cloudflare WAF).
+let captureActive = false;
+let nativePort = null;
+
+function ensurePort() {
+    if (nativePort) return;
+    try {
+        nativePort = api.runtime.connectNative("uhApp");
+        nativePort.onMessage.addListener((msg) => {
+            if (msg && msg.action === "SET_HEADER_CAPTURE") {
+                captureActive = msg.enabled === true;
+            }
+        });
+        nativePort.onDisconnect.addListener(() => {
+            nativePort = null;
+            captureActive = false;
+        });
+    } catch (_e) {
+        nativePort = null;
+    }
+}
+
+ensurePort();
+
+// Passive, non-blocking observer — only forwards headers when SessionRecorder is explicitly active
+if (api.webRequest && api.webRequest.onSendHeaders) {
+    api.webRequest.onSendHeaders.addListener(
+        function (details) {
+            if (!captureActive) return;
+            if (details.type !== "main_frame" && details.type !== "xmlhttprequest" && details.type !== "sub_frame") {
+                return;
+            }
+            const headers = details.requestHeaders || [];
+            try {
+                const headerMap = {};
+                for (let i = 0; i < headers.length; i++) {
+                    const h = headers[i];
+                    if (h && h.name) headerMap[h.name] = h.value || "";
+                }
+                api.runtime.sendNativeMessage("uhApp", {
+                    type: "HEADER_EVENT",
+                    url: details.url,
+                    method: details.method || "GET",
+                    reqType: details.type,
+                    headers: headerMap
+                }).catch(() => {});
+            } catch (_e) {}
+        },
+        { urls: ["http://*/*", "https://*/*"] },
+        ["requestHeaders"]
+    );
+}

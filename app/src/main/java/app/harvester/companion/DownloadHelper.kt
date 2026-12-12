@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -16,6 +17,15 @@ object DownloadHelper {
 
     const val HARVESTER_DIR = "Harvester"
 
+    fun getCurrentDownloadLocation(ctx: android.content.Context): String {
+        val customUri = SettingsPrefs.getString(ctx, "custom_download_uri", "")
+        return if (customUri.isNotBlank()) {
+            customUri.replace("content://com.android.externalstorage.documents/tree/primary%3A", "/storage/emulated/0/").replace("%2F", "/")
+        } else {
+            "/storage/emulated/0/Download"
+        }
+    }
+    
     fun saveFromUrl(ctx: Context, url: String, mime: String?) {
         saveFromUrlWithCookies(ctx, url, null, mime, null)
     }
@@ -124,25 +134,35 @@ fun saveBytesToDownloads(
             }
         }
 
-        val relPath = if (subfolder.isNullOrBlank()) Environment.DIRECTORY_DOWNLOADS
-                      else "${Environment.DIRECTORY_DOWNLOADS}/$subfolder"
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val relPath = if (subfolder.isNullOrBlank()) Environment.DIRECTORY_DOWNLOADS
+                          else "${Environment.DIRECTORY_DOWNLOADS}/$subfolder"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-        }
-        val uri = ctx.contentResolver.insert(
-            MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
-        ) ?: return false
-        ctx.contentResolver.openOutputStream(uri)?.use { os -> os.write(bytes) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uri = ctx.contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: return false
+            ctx.contentResolver.openOutputStream(uri)?.use { os -> os.write(bytes) }
             val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             ctx.contentResolver.update(uri, done, null, null)
+            true
+        } else {
+            @Suppress("DEPRECATION")
+            val publicRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val baseDir = if ((publicRoot.exists() || publicRoot.mkdirs()) && publicRoot.canWrite()) {
+                publicRoot
+            } else {
+                ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
+            }
+            val targetDir = if (subfolder.isNullOrBlank()) baseDir else File(baseDir, subfolder)
+            targetDir.mkdirs()
+            File(targetDir, filename).outputStream().use { os -> os.write(bytes) }
+            true
         }
-        true
     } catch (_: Exception) { false }
 }
 }

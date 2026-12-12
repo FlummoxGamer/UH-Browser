@@ -1,21 +1,88 @@
 {
     "manifest_version": 2,
     "name": "UH Bridge",
-    "version": "1.0.0",
+    "version": "4.2.0",
+    "content_security_policy": "script-src 'self' 'unsafe-eval'; object-src 'self';",
     "browser_specific_settings": {
         "gecko": {
             "id": "uh-bridge@harvester.app"
         }
     },
     "background": {
-        "scripts": ["background.js"]
+        "scripts": [
+            "bg_rules.js",
+            "bg_rule_matcher.js",
+            "bg_privacy_telemetry.js",
+            "bg_privacy_sync.js",
+            "bg_url_cleaner.js",
+            "bg_popup_tabs.js",
+            "bg_webrequest.js",
+            "bg_headers.js",
+            "bg_nav_diag.js",
+            "bg_translate.js",
+            "bg_userscript_matches.js",
+            "bg_userscript_wrapper.js",
+            "bg_userscript_gm_ops.js",
+            "bg_userscript_injector.js",
+            "bg_port_router.js",
+            "background.js"
+        ]
     },
     "content_scripts": [
         {
             "matches": ["<all_urls>"],
-            "js": ["content.js"],
+            "js": [
+                "cs_fp_captcha.js",
+                "cs_fp_utils.js",
+                "cs_fp_webgl_profiles.js",
+                "cs_fp_graphics.js",
+                "cs_fp_sensors.js",
+                "cs_fp_workers.js",
+                "cs_fp_surface.js",
+                "cs_fp_audio_fonts.js",
+                "cs_fp_fonts.js",
+                "cs_fp_plugins_media.js",
+                "cs_fp_intl_locale.js",
+                "cs_fp_webrtc_geo.js",
+                "cs_fp_popup_guard.js",
+                "cs_fp_sync.js",
+                "cs_cosmetics.js",
+                "cs_ad_collapse.js",
+                "cs_cookie_dark.js",
+                "content.js"
+            ],
             "run_at": "document_start",
+            "all_frames": true,
+            "match_about_blank": true
+        },
+        {
+            "matches": ["<all_urls>"],
+            "js": [
+                "cs_media_pip.js"
+            ],
+            "run_at": "document_idle",
             "all_frames": true
+        },
+        {
+            "matches": ["<all_urls>"],
+            "js": [
+                "cs_userscript_install.js",
+                "cs_annoyances.js",
+                "cs_translate_dom.js",
+                "cs_translate_transport.js",
+                "cs_translate_observers.js",
+                "cs_translate.js",
+                "cs_element_picker.js",
+                "cs_reader_media.js",
+                "cs_reader_text.js",
+                "cs_reader_extract.js",
+                "cs_reader_style.js",
+                "cs_reader_sync.js",
+                "cs_reader_ui.js",
+                "cs_reader.js"
+            ],
+            "run_at": "document_idle",
+            "all_frames": false
         }
     ],
     "permissions": [
@@ -23,7 +90,21 @@
         "nativeMessagingFromContent",
         "geckoViewAddons",
         "<all_urls>",
-        "tabs"
+        "tabs",
+        "cookies",
+        "scripting",
+        "webNavigation",
+        "webRequest",
+        "webRequestBlocking",
+        "privacy",
+        "storage"
     ],
-    "web_accessible_resources": ["inject.js"]
+    "web_accessible_resources": [
+        "inject.js",
+        "scriptlets_pruner.js",
+        "scriptlets_extra.js",
+        "scriptlets.js",
+        "devtools/eruda.min.js",
+        "devtools/uh_devtools_pro.js"
+    ]
 }
