@@ -1,0 +1,27 @@
+{
+  "versionCode": 270,
+  "versionName": "3.0.0",
+  "apkUrlArm64": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.0.0-270-dev/uh-browser-3.0.0-arm64-v8a.apk",
+  "apkUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.0.0-270-dev/uh-browser-3.0.0-arm64-v8a.apk",
+  "sha256": "e41c2788d62b5abbe1108866ed458ede8e1954b121a2f9d3da4a4cba6af061cb",
+  "apkSizeBytes": 272542381,
+  "changelog": "### Bug Fixes\n- **Fixed Stable launch crash**: Fixed a startup issue that caused Stable release builds to close immediately on launch.\n- **Stronger startup recovery**: If the browser engine ever runs into a problem while starting up, UH Browser now falls back safely or opens Recovery Mode cleanly instead of getting stuck in a crash loop.\n- **Cleaner alert icons**: Diagnostic and script notifications now use clean monochrome icons that match Android's status bar style.\n\n### Performance & Stability\n- **Smoother background handling**: Moving post-update cleanup and background tasks off the main thread keeps the app feeling snappy and avoids freezes on slower storage.\n- **Better task cancellation & smoother lists**: Background tasks now stop cleanly as soon as you leave a screen, and scrolling through long history and Capture Studio lists stays smooth without hiccups.",
+  "builtAt": "2026-12-12T19:20:55Z",
+  "apkUrlArm32": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.0.0-270-dev/uh-browser-3.0.0-armeabi-v7a.apk",
+  "sha256Arm32": "cc1a0fa45a08933d9e17a3cec1496edff9fecc66ad30265d5c855019bd7cd817",
+  "apkSizeBytesArm32": 207443947,
+  "deltaPatchArm64": {
+    "fromVersionCode": 267,
+    "fromSha256": "efc2d2232b62dfe8ba0b15edad5a16399617d27a75f5bb97cc2fb3737f83328b",
+    "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.0.0-270-dev/uh-patch-from-b267-arm64-v8a.uhp1",
+    "patchSizeBytes": 15793366,
+    "patchSha256": "d1dcf1fd85078882b06511e5d8e028a6b02e47a50f69aad203e9ea3032ada1b1"
+  },
+  "deltaPatchArm32": {
+    "fromVersionCode": 267,
+    "fromSha256": "9a8a2283793368bcd20819d0b42991cb6a165cdbb0f7d7fe6d8a3ce990d2a91a",
+    "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.0.0-270-dev/uh-patch-from-b267-armeabi-v7a.uhp1",
+    "patchSizeBytes": 15792161,
+    "patchSha256": "1d797d55a491f8f0bafa11b8d6479fcf83a064787c8d0faa3209365454715410"
+  }
+}
