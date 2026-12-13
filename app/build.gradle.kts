@@ -51,8 +51,8 @@ android {
     //      android-review-checklist, release-regression-guard, and verification-before-completion
     //      plus fresh JS/XML + out-of-tree /tmp/uh-* Kotlin compile verification on EVERY batch
     //      without waiting for the user to ask.
-    versionCode = 272
-    versionName = "3.1.1"
+    versionCode = 273
+    versionName = "3.1.2"
 
     buildConfigField("String", "AMO_BASE_URL", "\"https://addons.mozilla.org\"")
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")
@@ -98,6 +98,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     if (isGitHubCi) {
@@ -267,6 +271,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("com.google.zxing:core:3.5.3")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
 
 // Serialize KSP variant tasks so parallel builds cannot race on shared Room schema JSON files.

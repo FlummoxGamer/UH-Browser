@@ -85,11 +85,10 @@ fun ScriptDeobfuscateSheet(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cyan.copy(alpha = 0.18f))
-                        .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_UNPACK_24), contentDescription = null, tint = palette.cyan, modifier = Modifier.size(18.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_UNPACK_24), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Script Unpacker & Formatter", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -189,11 +188,10 @@ fun CustomReplayEditorSheet(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.primary.copy(alpha = 0.18f))
-                        .border(1.dp, palette.primary.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_REPLAY_24), contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_REPLAY_24), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
                 }
                 Text("Custom Replay Lab", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             }

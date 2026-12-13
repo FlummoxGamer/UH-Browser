@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.util.Rational
-import androidx.core.content.ContextCompat
 import app.harvester.companion.GeckoWebExtensionBridge
 import app.harvester.companion.UHLog
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +43,7 @@ data class UhMediaSnapshot(
     val isPlaying: Boolean = false,
     val isMuted: Boolean = false,
     val isActive: Boolean = false,
+    val isNativePlayer: Boolean = false,
     val hasVideo: Boolean = false,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
@@ -56,8 +56,18 @@ data class UhMediaSnapshot(
     val updatedAtMs: Long = 0L,
 )
 
+interface UhNativePlayerBridge {
+    fun onNotificationPlay()
+    fun onNotificationPause()
+    fun onNotificationSeekTo(positionMs: Long)
+    fun onNotificationSeekRelative(deltaSec: Long)
+    fun onNotificationStop()
+}
+
 /**
  * Unified Media Playback State & Control Hub for UH Browser.
+ * Coordinates both GeckoView web playback and the native Media3 UH Video Player
+ * with the system MediaSession notification.
  */
 object UhMediaController {
 
@@ -83,6 +93,9 @@ object UhMediaController {
     @Volatile
     private var geckoArtworkKey: String = ""
 
+    @Volatile
+    private var nativeBridge: UhNativePlayerBridge? = null
+
     private val _state = MutableStateFlow(UhMediaSnapshot())
     val state: StateFlow<UhMediaSnapshot> = _state.asStateFlow()
 
@@ -93,6 +106,7 @@ object UhMediaController {
 
         ioScope.launch {
             store.stateFlow.collect { browserState ->
+                if (nativeBridge != null) return@collect
                 val tabs = browserState.tabs
                 val playingTab = tabs.firstOrNull {
                     it.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
@@ -114,7 +128,7 @@ object UhMediaController {
                     if (sel != null && webFresh && (webCache.playing || _state.value.isActive)) {
                         activeTabId = sel.id
                         reconcileFromWebOnly(sel)
-                    } else if (_state.value.isActive) {
+                    } else if (_state.value.isActive && !_state.value.isNativePlayer) {
                         clearMediaState()
                     }
                 }
@@ -122,7 +136,71 @@ object UhMediaController {
         }
     }
 
+    // --- Section: NativePlayerNotificationSync ---
+
+    fun attachNativePlayer(ctx: Context, bridge: UhNativePlayerBridge) {
+        if (appContext == null) appContext = ctx.applicationContext
+        nativeBridge = bridge
+    }
+
+    fun updateNativePlayerState(
+        title: String,
+        streamUrl: String,
+        isPlaying: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        playbackRate: Float,
+        videoWidth: Int,
+        videoHeight: Int,
+        isPrivate: Boolean = false,
+    ) {
+        if (nativeBridge == null) return
+        val cleanTitle = if (isPrivate) "Private Media" else title.ifBlank { "UH Player" }
+        val cleanArtist = if (isPrivate) "Private Browsing" else "UH Native Player"
+        publishSnapshot(
+            UhMediaSnapshot(
+                tabId = activeTabId,
+                title = cleanTitle,
+                artist = cleanArtist,
+                pageUrl = "",
+                streamUrl = if (isPrivate) "" else streamUrl,
+                artworkUrl = "",
+                artworkBitmap = null,
+                isPrivate = isPrivate,
+                isPlaying = isPlaying,
+                isMuted = false,
+                isActive = true,
+                isNativePlayer = true,
+                hasVideo = true,
+                durationMs = durationMs.coerceAtLeast(0L),
+                positionMs = positionMs.coerceAtLeast(0L),
+                playbackRate = playbackRate.coerceIn(0.25f, 4.0f),
+                videoWidth = videoWidth,
+                videoHeight = videoHeight,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    fun detachNativePlayer(bridge: UhNativePlayerBridge, returnPositionMs: Long = -1L, syncBackToWeb: Boolean = false) {
+        if (nativeBridge !== bridge) return
+        nativeBridge = null
+        if (syncBackToWeb && returnPositionMs > 0L) {
+            GeckoWebExtensionBridge.sendMediaControlAction("SEEK_TO", positionSec = returnPositionMs / 1000.0)
+        }
+        val tab = findActiveTab()
+        val geckoPlaying = tab?.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
+        if (tab != null && geckoPlaying) {
+            reconcileFromTab(tab)
+        } else {
+            clearMediaState()
+        }
+    }
+
+    // --- Section: WebMediaIngestion ---
+
     fun onWebMediaState(json: JSONObject) {
+        if (nativeBridge != null) return
         val active = json.optBoolean("active", true)
         if (!active) {
             webCache = webCache.copy(playing = false, hasVideo = false, lastUpdateMs = 0L)
@@ -203,7 +281,7 @@ object UhMediaController {
                 geckoArtworkBitmap = null
             },
             onGeckoArtworkLoaded = { artKey, bmp ->
-                if (geckoArtworkKey == artKey) {
+                if (geckoArtworkKey == artKey && nativeBridge == null) {
                     geckoArtworkBitmap = bmp
                     updateArtworkInState(bmp)
                 }
@@ -249,7 +327,7 @@ object UhMediaController {
 
     private fun updateArtworkInState(bitmap: Bitmap) {
         val cur = _state.value
-        if (!cur.isActive || cur.isPrivate) return
+        if (!cur.isActive || cur.isPrivate || cur.isNativePlayer) return
         _state.update { it.copy(artworkBitmap = bitmap, updatedAtMs = System.currentTimeMillis()) }
         val ctx = appContext ?: return
         try {
@@ -262,7 +340,7 @@ object UhMediaController {
     private fun fetchArtworkAsync(url: String) {
         ioScope.launch {
             val bmp = UhMediaMetadataHelper.fetchArtworkSync(url) ?: return@launch
-            if (_state.value.artworkUrl == url) {
+            if (_state.value.artworkUrl == url && nativeBridge == null) {
                 updateArtworkInState(bmp)
             }
         }
@@ -271,9 +349,11 @@ object UhMediaController {
     private fun clearMediaState() {
         val wasActive = _state.value.isActive
         _state.value = UhMediaSnapshot()
-        activeTabId = ""
-        geckoArtworkBitmap = null
-        geckoArtworkKey = ""
+        if (nativeBridge == null) {
+            activeTabId = ""
+            geckoArtworkBitmap = null
+            geckoArtworkKey = ""
+        }
         if (wasActive) {
             val ctx = appContext ?: return
             try {
@@ -282,13 +362,23 @@ object UhMediaController {
         }
     }
 
+    // --- Section: PlaybackCommands ---
+
     fun play() {
+        nativeBridge?.let { b ->
+            mainHandler.post { b.onNotificationPlay() }
+            return
+        }
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.play() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PLAY")
         _state.update { if (it.isActive) it.copy(isPlaying = true) else it }
     }
 
     fun pause() {
+        nativeBridge?.let { b ->
+            mainHandler.post { b.onNotificationPause() }
+            return
+        }
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.pause() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PAUSE")
         _state.update { if (it.isActive) it.copy(isPlaying = false) else it }
@@ -299,6 +389,10 @@ object UhMediaController {
     }
 
     fun seekRelative(deltaSec: Long) {
+        nativeBridge?.let { b ->
+            mainHandler.post { b.onNotificationSeekRelative(deltaSec) }
+            return
+        }
         val cur = _state.value
         val curSec = (cur.positionMs / 1000.0).coerceAtLeast(0.0)
         val durSec = if (cur.durationMs > 0L) cur.durationMs / 1000.0 else Double.MAX_VALUE
@@ -313,6 +407,10 @@ object UhMediaController {
 
     fun seekTo(positionMs: Long) {
         val safeMs = positionMs.coerceAtLeast(0L)
+        nativeBridge?.let { b ->
+            mainHandler.post { b.onNotificationSeekTo(safeMs) }
+            return
+        }
         val targetSec = safeMs / 1000.0
         mainHandler.post {
             try { findActiveTab()?.mediaSessionState?.controller?.seekTo(targetSec, fast = false) } catch (_: Exception) {}
@@ -322,16 +420,29 @@ object UhMediaController {
     }
 
     fun nextTrack() {
+        if (nativeBridge != null) {
+            seekRelative(30L)
+            return
+        }
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.nextTrack() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("NEXT")
     }
 
     fun previousTrack() {
+        if (nativeBridge != null) {
+            seekRelative(-30L)
+            return
+        }
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.previousTrack() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PREV")
     }
 
     fun stopAndDismiss() {
+        nativeBridge?.let { b ->
+            mainHandler.post { b.onNotificationStop() }
+            clearMediaState()
+            return
+        }
         mainHandler.post {
             try {
                 val ctrl = findActiveTab()?.mediaSessionState?.controller
@@ -341,6 +452,13 @@ object UhMediaController {
         }
         GeckoWebExtensionBridge.sendMediaControlAction("PAUSE")
         clearMediaState()
+    }
+
+    fun exitWebFullscreenAndPause() {
+        GeckoWebExtensionBridge.sendMediaControlAction("EXIT_FULLSCREEN_AND_PAUSE")
+        mainHandler.post {
+            try { findActiveTab()?.mediaSessionState?.controller?.pause() } catch (_: Exception) {}
+        }
     }
 
     fun toggleMute() {

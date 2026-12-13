@@ -79,6 +79,7 @@ fun UhFullscreenVideoOverlay(
 
     val gesturesEnabled = remember { SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURES, true) }
     val defaultAspect = remember { SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit") }
+    val seekStepSec = remember { SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_SEEK_STEP_SEC, 10).coerceIn(5, 30) }
 
     var hudVisible by remember { mutableStateOf(true) }
     var screenLocked by remember { mutableStateOf(false) }
@@ -176,12 +177,12 @@ fun UhFullscreenVideoOverlay(
                         val w = boxSize.width.coerceAtLeast(1)
                         when {
                             offset.x < w * 0.33f -> {
-                                UhMediaController.seekRelative(-10L)
-                                hudBadge = "-10s"
+                                UhMediaController.seekRelative(-seekStepSec.toLong())
+                                hudBadge = "-${seekStepSec}s"
                             }
                             offset.x > w * 0.67f -> {
-                                UhMediaController.seekRelative(10L)
-                                hudBadge = "+10s"
+                                UhMediaController.seekRelative(seekStepSec.toLong())
+                                hudBadge = "+${seekStepSec}s"
                             }
                             else -> UhMediaController.togglePlayPause()
                         }
@@ -266,13 +267,15 @@ fun UhFullscreenVideoOverlay(
                             Icon(uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         IconButton(onClick = { activity?.requestVideoPipNow() }, modifier = Modifier.size(48.dp)) {
-                            Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = {
                                 val (streamUrl, hdrs) = resolvedStream
                                 if (streamUrl.isNotBlank()) {
-                                    UhMediaController.pause()
+                                    val handoffPosMs = displayPosMs.coerceAtLeast(media.positionMs)
+                                    UhMediaController.exitWebFullscreenAndPause()
+                                    onExitFullscreen()
                                     UhVideoPlayerActivity.launch(
                                         context = context,
                                         streamUrl = streamUrl,
@@ -281,9 +284,12 @@ fun UhFullscreenVideoOverlay(
                                             if (tabUrl.startsWith("http")) mapOf("Referer" to tabUrl) else emptyMap()
                                         },
                                         subtitleUrls = capturedSubs,
+                                        startPositionMs = handoffPosMs,
+                                        syncBackOnClose = true,
+                                        isPrivate = media.isPrivate,
                                     )
                                 } else {
-                                    Toast.makeText(context, "Start Capture Studio to hand off MSE/blob streams to UH Player", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Open Capture Studio to hand off protected streams to UH Player", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             modifier = Modifier.size(48.dp),
@@ -316,8 +322,8 @@ fun UhFullscreenVideoOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(shape = CircleShape, color = Color(0x990D111A), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))) {
-                            IconButton(onClick = { UhMediaController.seekRelative(-10L); hudBadge = "-10s" }, modifier = Modifier.size(52.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                            IconButton(onClick = { UhMediaController.seekRelative(-seekStepSec.toLong()); hudBadge = "-${seekStepSec}s" }, modifier = Modifier.size(52.dp)) {
+                                Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-${seekStepSec}s", tint = Color.White, modifier = Modifier.size(26.dp))
                             }
                         }
                         Surface(shape = CircleShape, color = Color(0xCC1E6BFF), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))) {
@@ -331,8 +337,8 @@ fun UhFullscreenVideoOverlay(
                             }
                         }
                         Surface(shape = CircleShape, color = Color(0x990D111A), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))) {
-                            IconButton(onClick = { UhMediaController.seekRelative(10L); hudBadge = "+10s" }, modifier = Modifier.size(52.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(26.dp))
+                            IconButton(onClick = { UhMediaController.seekRelative(seekStepSec.toLong()); hudBadge = "+${seekStepSec}s" }, modifier = Modifier.size(52.dp)) {
+                                Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+${seekStepSec}s", tint = Color.White, modifier = Modifier.size(26.dp))
                             }
                         }
                     }

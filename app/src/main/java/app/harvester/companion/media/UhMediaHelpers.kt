@@ -7,6 +7,7 @@ import android.util.Rational
 import app.harvester.companion.core.network.UhHttpClient
 import java.net.URI
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -150,6 +151,95 @@ internal object UhMediaPipHelper {
     }
 }
 
+// --- Section: UhMediaTimingAndSessionPolicy ---
+
+internal data class ReconciledPlaybackTiming(
+    val durationMs: Long,
+    val positionMs: Long,
+    val playbackRate: Float,
+)
+
+/**
+ * Pure-Kotlin timing reconciliation preventing GeckoView's stale MediaSession.positionState
+ * (often stuck near 0-1s) from overriding fresh DOM video.currentTime reports.
+ */
+internal object UhMediaTimingPolicy {
+
+    const val WEB_FRESH_WINDOW_MS = 8_000L
+    const val SESSION_DRIFT_TOLERANCE_MS = 1_200L
+
+    fun reconcileTiming(
+        geckoPosSec: Double,
+        geckoDurSec: Double,
+        geckoRate: Double,
+        webPosMs: Long,
+        webDurMs: Long,
+        webRate: Float,
+        webFresh: Boolean,
+        isPlaying: Boolean,
+    ): ReconciledPlaybackTiming {
+        val validGeckoDurMs = if (geckoDurSec.isFinite() && geckoDurSec > 0.0) (geckoDurSec * 1000.0).toLong() else 0L
+        val validGeckoPosMs = if (geckoPosSec.isFinite() && geckoPosSec >= 0.0) (geckoPosSec * 1000.0).toLong() else 0L
+
+        val durationMs = when {
+            webFresh && webDurMs > 0L -> webDurMs
+            validGeckoDurMs > 0L -> validGeckoDurMs
+            webDurMs > 0L -> webDurMs
+            else -> 0L
+        }
+
+        val positionMs = when {
+            // Prefer fresh DOM currentTime whenever available; GeckoView's MediaSession position
+            // frequently stalls near 0-1s on sites without explicit MediaSession.setPositionState().
+            webFresh && (webPosMs > 0L || validGeckoPosMs <= 0L) -> webPosMs.coerceAtLeast(0L)
+            validGeckoPosMs > 0L -> validGeckoPosMs
+            webPosMs > 0L -> webPosMs
+            else -> 0L
+        }.let { pos ->
+            if (durationMs > 0L) pos.coerceAtMost(durationMs) else pos
+        }
+
+        val rawRate = when {
+            webFresh && webRate.isFinite() && webRate > 0f -> webRate
+            geckoRate.isFinite() && geckoRate > 0.0 -> geckoRate.toFloat()
+            webRate.isFinite() && webRate > 0f -> webRate
+            else -> 1f
+        }.coerceIn(0.25f, 4.0f)
+
+        return ReconciledPlaybackTiming(
+            durationMs = durationMs,
+            positionMs = positionMs,
+            playbackRate = if (isPlaying) rawRate else rawRate,
+        )
+    }
+
+    /**
+     * Determines whether MediaSessionCompat.setPlaybackState should be pushed again.
+     * Suppresses redundant pushes when Android's local extrapolated clock already matches
+     * within [SESSION_DRIFT_TOLERANCE_MS], eliminating notification progress bar 1s->2s->1s resets.
+     */
+    fun shouldPushPlaybackState(
+        prevIsPlaying: Boolean?,
+        prevPosMs: Long,
+        prevRate: Float,
+        prevPushedElapsedMs: Long,
+        nextIsPlaying: Boolean,
+        nextPosMs: Long,
+        nextRate: Float,
+        nowElapsedMs: Long,
+    ): Boolean {
+        if (prevIsPlaying == null) return true
+        if (prevIsPlaying != nextIsPlaying) return true
+        if (abs(prevRate - nextRate) >= 0.05f) return true
+        if (!nextIsPlaying) {
+            return abs(nextPosMs - prevPosMs) >= 500L
+        }
+        val dtMs = (nowElapsedMs - prevPushedElapsedMs).coerceAtLeast(0L)
+        val predictedPosMs = prevPosMs + (dtMs * prevRate).toLong()
+        return abs(nextPosMs - predictedPosMs) > SESSION_DRIFT_TOLERANCE_MS
+    }
+}
+
 // --- Section: UhMediaStateReconciler ---
 
 internal data class WebMediaCache(
@@ -204,19 +294,18 @@ internal object UhMediaStateReconciler {
             pageUrl,
         )
 
-        val geckoDur = ms.positionState.duration
-        val geckoPos = ms.positionState.position
-        val durationMs = when {
-            geckoDur.isFinite() && geckoDur > 0.0 -> (geckoDur * 1000.0).toLong()
-            web.durationMs > 0L -> web.durationMs
-            else -> 0L
-        }
-        val positionMs = when {
-            geckoPos.isFinite() && geckoPos >= 0.0 -> (geckoPos * 1000.0).toLong()
-            web.positionMs > 0L -> web.positionMs
-            else -> 0L
-        }
-        val rate = ms.positionState.playbackRate.toFloat().coerceIn(0.25f, 4f)
+        val nowMs = System.currentTimeMillis()
+        val webFresh = web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
+        val timing = UhMediaTimingPolicy.reconcileTiming(
+            geckoPosSec = ms.positionState.position,
+            geckoDurSec = ms.positionState.duration,
+            geckoRate = ms.positionState.playbackRate,
+            webPosMs = web.positionMs,
+            webDurMs = web.durationMs,
+            webRate = web.playbackRate,
+            webFresh = webFresh,
+            isPlaying = isPlaying,
+        )
 
         val artKey = "${tab.id}|$rawTitle|$pageUrl"
         if (!isPrivate && geckoArtworkKey != artKey) {
@@ -256,16 +345,17 @@ internal object UhMediaStateReconciler {
             isPlaying = isPlaying,
             isMuted = web.muted,
             isActive = true,
+            isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen || ms.fullscreen,
-            durationMs = durationMs,
-            positionMs = positionMs,
-            playbackRate = if (isPlaying) rate else web.playbackRate,
+            durationMs = timing.durationMs,
+            positionMs = timing.positionMs,
+            playbackRate = timing.playbackRate,
             aspectMode = web.aspectMode,
             videoWidth = web.videoWidth,
             videoHeight = web.videoHeight,
             subtitles = web.subtitles,
             audioTracks = web.audioTracks,
-            updatedAtMs = System.currentTimeMillis(),
+            updatedAtMs = nowMs,
         )
     }
 
@@ -295,6 +385,7 @@ internal object UhMediaStateReconciler {
             isPlaying = web.playing,
             isMuted = web.muted,
             isActive = true,
+            isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen,
             durationMs = web.durationMs,
             positionMs = web.positionMs,

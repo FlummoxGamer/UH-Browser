@@ -237,5 +237,42 @@ internal fun findUhIconSpecPart2(id: Int): UhIconSpec? = when (id) {
         UhIconPathSpec("M4.8,5.5H19.2A2.3,2.3 0,0 1,21.5 7.8V16.2A2.3,2.3 0,0 1,19.2 18.5H4.8A2.3,2.3 0,0 1,2.5 16.2V7.8A2.3,2.3 0,0 1,4.8 5.5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true, roundJoin = true),
         UhIconPathSpec("M6.5,11.5H11.5M14,11.5H17.5M6.5,14.8H14M16.2,14.8H17.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true),
     ))
+    UhIconId.UH_IC_CAPTURE_GUIDE_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M3.2,5.6C5.6,4.8 8.8,5.1 12,6.8C15.2,5.1 18.4,4.8 20.8,5.6V18.4C18.4,17.6 15.2,17.9 12,19.4C8.8,17.9 5.6,17.6 3.2,18.4V5.6Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M12,6.8V19.4", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.7f, roundCap = true),
+        UhIconPathSpec("M6.2,9.8H9.2M6.2,13.2H9.2M14.8,9.8H17.8M14.8,13.2H17.8", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.55f, roundCap = true),
+    ))
+    UhIconId.UH_IC_MINIMIZE_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M5.5,12H18.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.0f, roundCap = true),
+        UhIconPathSpec("M14.5,7.5L19,12L14.5,16.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
+    ))
+    UhIconId.UH_IC_VIDEO_PIP_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.2,5H19.8A2.2,2.2 0,0 1,22 7.2V16.8A2.2,2.2 0,0 1,19.8 19H4.2A2.2,2.2 0,0 1,2 16.8V7.2A2.2,2.2 0,0 1,4.2 5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M12.6,11.2H18.4A1.1,1.1 0,0 1,19.5 12.3V15.5A1.1,1.1 0,0 1,18.4 16.6H12.6A1.1,1.1 0,0 1,11.5 15.5V12.3A1.1,1.1 0,0 1,12.6 11.2Z"),
+    ))
+    UhIconId.UH_IC_VIDEO_SPEED_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.5,16.8A8.5,8.5 0,1 1,19.5 16.8", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+        UhIconPathSpec("M12,14.5L16.2,9.8", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.0f, roundCap = true),
+        UhIconPathSpec("M12,13A1.5,1.5 0,1 0,12 16A1.5,1.5 0,1 0,12 13Z"),
+    ))
+    UhIconId.UH_IC_VIDEO_QUALITY_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4,7H10M14,7H20M4,12H14M18,12H20M4,17H8M12,17H20", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+        UhIconPathSpec("M12,5.2A1.8,1.8 0,1 0,12 8.8A1.8,1.8 0,1 0,12 5.2Z"),
+        UhIconPathSpec("M16,10.2A1.8,1.8 0,1 0,16 13.8A1.8,1.8 0,1 0,16 10.2Z"),
+        UhIconPathSpec("M10,15.2A1.8,1.8 0,1 0,10 18.8A1.8,1.8 0,1 0,10 15.2Z"),
+    ))
+    UhIconId.UH_IC_VIDEO_AUDIO_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4,10V14M8,7.5V16.5M12,5V19M16,8.2V15.8M20,10.5V13.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.0f, roundCap = true),
+    ))
+    UhIconId.UH_IC_VIDEO_LOOP_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.5,11A5.5,5.5 0,0 1,10 5.5H18.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+        UhIconPathSpec("M15.8,2.8L18.8,5.5L15.8,8.2", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M19.5,13A5.5,5.5 0,0 1,14 18.5H5.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+        UhIconPathSpec("M8.2,15.8L5.2,18.5L8.2,21.2", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+    ))
+    UhIconId.UH_IC_VIDEO_BRIGHTNESS_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M12,8A4,4 0,1 0,12 16A4,4 0,1 0,12 8Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f),
+        UhIconPathSpec("M12,2.5V5M12,19V21.5M2.5,12H5M19,12H21.5M5.3,5.3L7.1,7.1M16.9,16.9L18.7,18.7M18.7,5.3L16.9,7.1M7.1,16.9L5.3,18.7", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true),
+    ))
     else -> null
 }

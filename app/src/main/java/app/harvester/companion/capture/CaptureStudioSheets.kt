@@ -103,15 +103,14 @@ fun CaptureExportDialog(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(palette.cyan.copy(alpha = 0.18f))
-                        .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(11.dp)),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_EXPORT_24),
                         contentDescription = null,
-                        tint = palette.cyan,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -167,7 +166,10 @@ fun CaptureExportDialog(
                     Switch(
                         checked = redactSecrets,
                         onCheckedChange = { redactSecrets = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = palette.live),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        ),
                     )
                 }
             }
@@ -594,11 +596,10 @@ fun CaptureCodeViewerSheet(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.cyan.copy(alpha = 0.18f))
-                        .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                        .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_UNPACK_24), contentDescription = null, tint = palette.cyan, modifier = Modifier.size(18.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_UNPACK_24), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -690,9 +691,9 @@ internal fun highlightCaptureCode(
     baseColor: Color,
     addLineNumbers: Boolean = false,
 ): AnnotatedString {
-    val keyColor = palette.cyan
-    val strColor = palette.live
-    val numColor = palette.amber
+    val keyColor = palette.primary
+    val strColor = baseColor.copy(alpha = 0.88f)
+    val numColor = palette.primary.copy(alpha = 0.82f)
     val kwColor = palette.violet
     val commentColor = baseColor.copy(alpha = 0.45f)
     val lineNumColor = baseColor.copy(alpha = 0.34f)

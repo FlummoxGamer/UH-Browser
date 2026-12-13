@@ -471,10 +471,10 @@ jobs:
                       h.update(chunk)
               return h.hexdigest()
 
-          # Find the previous 1 release on the same flavor with versionCode < cur_vc
+          # Find up to the last 3 previous releases on the same flavor with versionCode < cur_vc
           try:
               raw = subprocess.check_output(
-                  ["gh", "release", "list", "--repo", repo, "--limit", "30", "--json", "tagName,isPrerelease,isDraft"],
+                  ["gh", "release", "list", "--repo", repo, "--limit", "40", "--json", "tagName,isPrerelease,isDraft"],
                   text=True,
               )
               releases = json.loads(raw)
@@ -483,7 +483,7 @@ jobs:
               sys.exit(0)
 
           tag_re = re.compile(r"^v.+?-(\d+)-" + re.escape(flavor) + r"$")
-          best_prev = None
+          prev_by_vc = {}
           for r in releases:
               if r.get("isDraft"):
                   continue
@@ -494,31 +494,22 @@ jobs:
               if not m:
                   continue
               vc = int(m.group(1))
-              if vc < cur_vc:
-                  if best_prev is None or vc > best_prev[0]:
-                      best_prev = (vc, tag)
+              if vc < cur_vc and vc not in prev_by_vc:
+                  prev_by_vc[vc] = tag
 
-          if best_prev is None:
+          prev_bases = sorted(prev_by_vc.items(), key=lambda item: item[0], reverse=True)[:3]
+          if not prev_bases:
               print(f"Skipping Smart Delta: no previous {flavor} release found below build {cur_vc}")
               sys.exit(0)
 
-          prev_vc, prev_tag = best_prev
-          print(f"Found previous {flavor} release: {prev_tag} (Build {prev_vc})")
+          print(f"Selected {len(prev_bases)} previous {flavor} base release(s): " + ", ".join(f"{t} (b{v})" for v, t in prev_bases))
 
-          prev_dir = "/tmp/prev_apks"
-          os.makedirs(prev_dir, exist_ok=True)
-          try:
-              subprocess.check_call(
-                  ["gh", "release", "download", prev_tag, "--repo", repo, "--pattern", "*.apk", "--dir", prev_dir, "--clobber"]
-              )
-          except Exception as e:
-              print(f"Skipping Smart Delta: could not download previous APKs ({e})")
-              sys.exit(0)
-
-          def find_prev_apk(abi):
-              for name in os.listdir(prev_dir):
+          def find_apk_in_dir(directory, abi):
+              if not os.path.isdir(directory):
+                  return None
+              for name in os.listdir(directory):
                   if name.endswith(".apk") and abi in name:
-                      return os.path.join(prev_dir, name)
+                      return os.path.join(directory, name)
               return None
 
           def build_uhp1_patch(old_path, new_path, patch_path):
@@ -707,38 +698,61 @@ jobs:
 
           delta_meta = {}
           abi_configs = [
-              ("arm64-v8a", "deltaPatchArm64"),
-              ("armeabi-v7a", "deltaPatchArm32"),
+              ("arm64-v8a", "deltaPatchArm64", "deltaPatchesArm64"),
+              ("armeabi-v7a", "deltaPatchArm32", "deltaPatchesArm32"),
           ]
-          for abi, meta_key in abi_configs:
-              new_apk = f"out/uh-browser-{vn}-{abi}.apk"
-              prev_apk = find_prev_apk(abi)
-              if not os.path.isfile(new_apk) or not prev_apk:
-                  print(f"Skipping Smart Delta for {abi}: missing base or target APK")
-                  continue
-              patch_name = f"uh-patch-from-b{prev_vc}-{abi}.uhp1"
-              patch_path = os.path.join("out", patch_name)
+          patches_by_list_key = {
+              "deltaPatchesArm64": [],
+              "deltaPatchesArm32": [],
+          }
+
+          for prev_vc, prev_tag in prev_bases:
+              base_dir = f"/tmp/prev_apks/b{prev_vc}"
+              os.makedirs(base_dir, exist_ok=True)
               try:
-                  from_sha = sha256_file(prev_apk)
-                  new_size = os.path.getsize(new_apk)
-                  patch_size, patch_sha = build_uhp1_patch(prev_apk, new_apk, patch_path)
-                  ratio = patch_size / float(new_size) if new_size > 0 else 1.0
-                  print(f"Smart Delta [{abi}]: {patch_size / (1024*1024):.2f} MB vs {new_size / (1024*1024):.2f} MB ({ratio * 100:.1f}%) — SHA-256 VERIFIED")
-                  if patch_size < int(new_size * 0.75):
-                      delta_meta[meta_key] = {
-                          "fromVersionCode": prev_vc,
-                          "fromSha256": from_sha,
-                          "patchUrl": f"https://gh-proxy.com/https://github.com/{repo}/releases/download/{cur_tag}/{patch_name}",
-                          "patchSizeBytes": patch_size,
-                          "patchSha256": patch_sha,
-                      }
-                  else:
-                      print(f"Discarding {patch_name}: patch is >= 75% of full APK size")
-                      os.remove(patch_path)
+                  subprocess.check_call(
+                      ["gh", "release", "download", prev_tag, "--repo", repo, "--pattern", "*.apk", "--dir", base_dir, "--clobber"]
+                  )
               except Exception as e:
-                  print(f"Smart Delta generation failed for {abi} ({e}); falling back to full APK")
-                  if os.path.exists(patch_path):
-                      os.remove(patch_path)
+                  print(f"Skipping base {prev_tag}: could not download APKs ({e})")
+                  continue
+
+              for abi, legacy_key, list_key in abi_configs:
+                  new_apk = f"out/uh-browser-{vn}-{abi}.apk"
+                  prev_apk = find_apk_in_dir(base_dir, abi)
+                  if not os.path.isfile(new_apk) or not prev_apk:
+                      print(f"Skipping Smart Delta for {abi} from b{prev_vc}: missing base or target APK")
+                      continue
+                  patch_name = f"uh-patch-from-b{prev_vc}-{abi}.uhp1"
+                  patch_path = os.path.join("out", patch_name)
+                  try:
+                      from_sha = sha256_file(prev_apk)
+                      new_size = os.path.getsize(new_apk)
+                      patch_size, patch_sha = build_uhp1_patch(prev_apk, new_apk, patch_path)
+                      ratio = patch_size / float(new_size) if new_size > 0 else 1.0
+                      print(f"Smart Delta [{abi} b{prev_vc}->b{cur_vc}]: {patch_size / (1024*1024):.2f} MB vs {new_size / (1024*1024):.2f} MB ({ratio * 100:.1f}%) — SHA-256 VERIFIED")
+                      if patch_size < int(new_size * 0.75):
+                          entry = {
+                              "fromVersionCode": prev_vc,
+                              "fromSha256": from_sha,
+                              "patchUrl": f"https://gh-proxy.com/https://github.com/{repo}/releases/download/{cur_tag}/{patch_name}",
+                              "patchSizeBytes": patch_size,
+                              "patchSha256": patch_sha,
+                          }
+                          patches_by_list_key[list_key].append(entry)
+                          if legacy_key not in delta_meta:
+                              delta_meta[legacy_key] = entry
+                      else:
+                          print(f"Discarding {patch_name}: patch is >= 75% of full APK size")
+                          os.remove(patch_path)
+                  except Exception as e:
+                      print(f"Smart Delta generation failed for {abi} from b{prev_vc} ({e}); skipping this base")
+                      if os.path.exists(patch_path):
+                          os.remove(patch_path)
+
+          for list_key, entries in patches_by_list_key.items():
+              if entries:
+                  delta_meta[list_key] = entries
 
           with open("/tmp/delta_meta.json", "w", encoding="utf-8") as f:
               json.dump(delta_meta, f, indent=2)

@@ -231,6 +231,15 @@ object SettingsPrefs {
     const val K_VIDEO_GESTURES = "video_fullscreen_gestures"
     const val K_VIDEO_KEEP_AWAKE = "video_keep_screen_awake"
     const val K_VIDEO_DEFAULT_ASPECT = "video_default_aspect_mode" // "fit" | "fill" | "stretch"
+    const val K_VIDEO_SEEK_STEP_SEC = "video_seek_step_sec" // 5 | 10 | 15 | 30
+    const val K_VIDEO_HOLD_BOOST_SPEED = "video_hold_boost_speed" // "1.5" | "2.0" | "2.5" | "3.0"
+    const val K_VIDEO_RESUME_MEMORY = "video_resume_memory_enabled"
+    const val K_VIDEO_RESUME_MAP_JSON = "video_resume_positions_json"
+    const val K_VIDEO_AUDIO_BOOST_ENABLED = "video_audio_boost_enabled"
+    const val K_VIDEO_SUB_FONT_SCALE = "video_subtitle_font_scale" // 70..180
+    const val K_VIDEO_SUB_BG_STYLE = "video_subtitle_bg_style" // "pill" | "shadow" | "solid" | "none"
+    const val K_VIDEO_PREFER_NATIVE_PIP = "video_prefer_native_pip"
+    const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_TEXT_SCALE = "text_scale"
     const val K_TEXT_SCALE_AUTO = "text_scale_auto"
 

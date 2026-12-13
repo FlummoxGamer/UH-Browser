@@ -158,6 +158,13 @@ internal fun HeroUpdateStatusCard(
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
+            } else if (hasUpdate && manifest.deltaStatusReason.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = manifest.deltaStatusReason,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
+                )
             }
 
             if (isCrossChannel) {

@@ -81,6 +81,7 @@ class HomeActivity : AppCompatActivity() {
     private var pendingStartupIntent by mutableStateOf<Intent?>(null)
     private var isInPipMode by mutableStateOf(false)
     private var launchUpdateChecked = false
+    private var backgroundedAtMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemePrefs.applyNightModeOnly(this)
@@ -119,9 +120,7 @@ class HomeActivity : AppCompatActivity() {
 
         val app = application as? UHApp
         isCoreReady = app?.isCoreInitialized() == true
-        if (effectiveSavedState == null) {
-            UpdateRepository.onFreshAppLaunch()
-        }
+        UpdateRepository.onFreshAppLaunch()
         showComposeSplash = effectiveSavedState == null && HomeStartupController.shouldShowColdSplash(app, intent)
         mountHostLayers = !showComposeSplash
         pendingStartupIntent = intent
@@ -191,9 +190,10 @@ class HomeActivity : AppCompatActivity() {
                 }
             }
 
-            LaunchedEffect(mountHostLayers) {
-                if (mountHostLayers && !launchUpdateChecked) {
+            LaunchedEffect(mountHostLayers, showComposeSplash) {
+                if (mountHostLayers && !showComposeSplash && !launchUpdateChecked) {
                     launchUpdateChecked = true
+                    kotlinx.coroutines.delay(350L)
                     UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
                 }
             }
@@ -375,7 +375,10 @@ class HomeActivity : AppCompatActivity() {
 
     fun requestVideoPipNow() {
         if (::pipController.isInitialized) {
-            pipController.tryEnterPipIfVideoPlaying(isOnBrowserDestination = true)
+            pipController.tryEnterPipIfVideoPlaying(
+                isOnBrowserDestination = true,
+                allowNativeHandoff = true,
+            )
         }
     }
 
@@ -384,6 +387,26 @@ class HomeActivity : AppCompatActivity() {
 
     fun navigateFromMenu(route: UhRoute) {
         HomeIntentRouter.navigateFromMenu(this, appRouter, route)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val bgAt = backgroundedAtMs
+        if (bgAt > 0L) {
+            backgroundedAtMs = 0L
+            val bgDuration = (System.currentTimeMillis() - bgAt).coerceAtLeast(0L)
+            if (bgDuration >= 30_000L && !isInPipMode && !showComposeSplash) {
+                UpdateRepository.onWarmForegroundResume(bgDuration)
+                UpdateRepository.checkForUpdatesOnLaunch(this)
+            }
+        }
+    }
+
+    override fun onStop() {
+        if (!isInPipMode && !isChangingConfigurations) {
+            backgroundedAtMs = System.currentTimeMillis()
+        }
+        super.onStop()
     }
 
     override fun onResume() {

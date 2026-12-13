@@ -1,17 +1,17 @@
-## v3.1.1 (Build 272)
+## v3.1.2 (Build 273)
 
-### Critical Fix
-- **No more black screen after searching or loading pages**: Fixed a display issue where searching or opening a webpage could leave the screen completely black even after the page finished loading. Pages now appear right away and stay visible reliably after searching, switching tabs, or leaving the address bar.
+### Minimalist UH-Themed Capture Studio, Smooth Quick Sheet & Visual Guide
+- **Clean UH Theme across Capture Studio**: Replaced the noisy multi-color look with a crisp, minimalist design that automatically matches your active UH theme (Light, Dark, or AMOLED) and single accent color, keeping only a tiny green pulse dot when recording is live.
+- **Smooth, Jitter-Free Capture Quick Sheet**: Fixed the Capture bottom sheet bouncing and jittering when swiped all the way up.
+- **3-State Floating Live Pill over Webpages**: Fixed the floating live pill so it reliably stays on top of webpages when enabled, with three quick sizes—a tiny docked edge tab, a compact live pill, and an expanded quick control card—plus smooth edge-snapping drag.
+- **Full-Screen Visual Capture Studio Guide**: Added a built-in picture-book guide right from the top bar of Capture Studio and the Quick Sheet. Every feature is explained in short, simple everyday English with live visual previews and 1-tap **Try It Now** buttons.
 
-### Capture Studio Sci-Fi Glass Upgrade & Quick Sheet Rewrite
-- **Adaptive Sci-Fi Glass across every screen**: Upgraded Capture Studio with glowing accent-matched glass cards, subtle top sheen, an animated live telemetry pulse ring, and matching sci-fi dialogs across Light, Dark, and AMOLED themes.
-- **Rewritten Capture Quick Sheet**: Completely rebuilt the Capture bottom sheet with a live Start/Stop header, Smart Site Brain progress and next-step card, 1-tap Snapshot and Target Picker actions, quick Play & Copy cards for detected streams, Privacy Shield and Floating Live Pill toggles, and direct Export and Open Studio buttons.
-- **Custom Capture Studio icons**: Added a brand-new set of custom icons across Capture Studio, the 3-dot menu, Settings, tabs, shields, export actions, and the expandable Floating Live Pill.
-- **Faster Capture workflows**: Added 1-tap action buttons right inside the Smart Site Brain checklist, 1-tap Copy cURL, Play, and Filter Host chips on network cards, and a color-highlighted Code, Headers, and JSON viewer with line numbers and wrap toggle.
-- **Capture Studio in Settings**: Added Capture Studio directly under **Settings > General** with a live status subtitle.
+### Pro Native UH Video Player, Notification Sync & Safe PiP
+- **Upgraded Native UH Video Player**: Rebuilt the built-in UH Player with swipe-to-seek timestamp preview, left/right brightness and volume gauges, hold-anywhere speed boost, video quality picker, multi-audio track switcher, up to 200% audio volume boost, on-screen subtitles with font size, background style, sync delay offset, and local `.srt`/`.vtt` file loading, sleep timer, A-B loop, frame zoom, and automatic resume memory.
+- **Seamless 1-Tap Switch from Website Fullscreen**: Tapping the UH Player button during fullscreen video now cleanly exits the site's fullscreen player and resumes at the exact second in UH Player—and remembers your spot when you close it.
+- **Fixed Media Notification & Safe Picture-in-Picture**: Fixed the media notification progress bar looping between 1s and 2s, synced the notification cleanly with the native UH Player, fixed black-screen PiP glitches on websites, and added working play, pause, and ±10s controls inside native PiP windows.
+- **Organized Video Options in Settings**: Grouped all fullscreen, gesture, native player, subtitle, resume memory, and PiP controls neatly under **Settings > Video Options**.
 
-### Video Player & App Fixes
-- **Working Fit / Fill / Stretch aspect modes**: Fixed fullscreen video aspect mode switching so Fit, Fill, and Stretch apply properly on web videos and stay in sync with the on-screen chip.
-- **Playback speed preserved on pause**: Pausing and resuming a fullscreen video now remembers your chosen playback speed instead of resetting to 1x.
-- **Smooth video scrubbing & subtitle handoff**: Dragging the seek bar in fullscreen or native UH Player now scrubs smoothly without stuttering, and opening a video in UH Player now passes along all detected subtitle tracks.
-- **Smarter screen-awake & dark fallback protection**: Cleaned up screen-awake handling so the screen stays on only while watching video or reading, kept Smart Site Brain progress fresh on every update, and added a safety timer so dark mode never strands a page on a blank dark cover.
+### Reliable Auto-Update Sheet & Smarter Delta Updates
+- **Fixed Auto-Update Launch Bottom Sheet**: The update popup sheet now reliably appears on fresh launches and when returning to UH Browser after leaving it in the background whenever a new version is ready.
+- **3-Build Smart Delta Window & Clear Status**: Smart Delta updates now work even if you skip or delete a release (covering up to the last 3 builds), and the System Update screen now clearly tells you why a full download is used whenever a delta patch doesn't apply.

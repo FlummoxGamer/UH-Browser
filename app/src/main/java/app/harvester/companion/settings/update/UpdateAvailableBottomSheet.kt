@@ -179,6 +179,13 @@ internal fun UpdateAvailableBottomSheet(
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
+            } else if (manifest.deltaStatusReason.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = manifest.deltaStatusReason,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))

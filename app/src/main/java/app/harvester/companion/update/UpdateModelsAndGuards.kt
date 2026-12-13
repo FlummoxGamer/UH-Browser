@@ -65,8 +65,17 @@ data class UpdateManifestInfo(
     val apkSizeBytes: Long,
     val channel: UpdateChannel,
     val deltaPatch: UpdateDeltaPatchInfo? = null,
+    val deltaPatches: List<UpdateDeltaPatchInfo> = emptyList(),
     val deltaEligible: Boolean = false,
+    val deltaStatusReason: String = "",
 ) {
+    fun allDeltaCandidates(): List<UpdateDeltaPatchInfo> = buildList {
+        deltaPatches.forEach { add(it) }
+        if (deltaPatch != null && none { it.fromVersionCode == deltaPatch.fromVersionCode && it.patchUrl == deltaPatch.patchUrl }) {
+            add(deltaPatch)
+        }
+    }
+
     fun hasUsableDelta(): Boolean =
         deltaEligible &&
             deltaPatch != null &&
@@ -90,6 +99,78 @@ data class UpdateManifestInfo(
     }
 }
 
+data class DeltaEvaluationResult(
+    val matchedPatch: UpdateDeltaPatchInfo?,
+    val eligible: Boolean,
+    val reason: String,
+)
+
+/**
+ * Pure-Kotlin multi-base Smart Delta matcher & status-reason generator (supports up to 3-build delta windows).
+ */
+object UpdateDeltaMatcher {
+
+    fun evaluate(
+        manifestVersionCode: Int,
+        manifestChannel: UpdateChannel,
+        defaultChannel: UpdateChannel,
+        installedVersionCode: Int,
+        candidates: List<UpdateDeltaPatchInfo>,
+        baseShaVerifier: (expectedSha256: String) -> Boolean,
+    ): DeltaEvaluationResult {
+        if (manifestVersionCode <= installedVersionCode) {
+            return DeltaEvaluationResult(null, false, "")
+        }
+        if (manifestChannel != defaultChannel) {
+            return DeltaEvaluationResult(
+                matchedPatch = null,
+                eligible = false,
+                reason = "Full APK required when switching between Stable and Dev channels",
+            )
+        }
+        val validCandidates = candidates.filter {
+            it.fromVersionCode > 0 &&
+                it.fromSha256.length == 64 &&
+                it.patchUrl.isNotBlank() &&
+                it.patchSizeBytes > 0L &&
+                it.patchSha256.length == 64
+        }
+        if (validCandidates.isEmpty()) {
+            return DeltaEvaluationResult(
+                matchedPatch = null,
+                eligible = false,
+                reason = "Full APK download: no Smart Delta patch published for this release",
+            )
+        }
+
+        val matchingVersionPatches = validCandidates.filter { it.fromVersionCode == installedVersionCode }
+        if (matchingVersionPatches.isEmpty()) {
+            val covered = validCandidates.map { it.fromVersionCode }.distinct().sortedDescending()
+            val windowText = covered.joinToString(", ") { "b$it" }
+            return DeltaEvaluationResult(
+                matchedPatch = null,
+                eligible = false,
+                reason = "Full APK download: your build (b$installedVersionCode) is outside the Smart Delta window ($windowText)",
+            )
+        }
+
+        val verifiedPatch = matchingVersionPatches.firstOrNull { baseShaVerifier(it.fromSha256) }
+        return if (verifiedPatch != null) {
+            DeltaEvaluationResult(
+                matchedPatch = verifiedPatch,
+                eligible = true,
+                reason = "Smart Delta matched build b$installedVersionCode",
+            )
+        } else {
+            DeltaEvaluationResult(
+                matchedPatch = matchingVersionPatches.first(),
+                eligible = false,
+                reason = "Full APK download: installed app binary differs from the official release build",
+            )
+        }
+    }
+}
+
 data class ReleaseHistoryItem(
     val tagName: String,
     val title: String,
@@ -108,6 +189,7 @@ data class ReleaseHistoryItem(
     val deltaFromVersionCode: Int = 0,
     val deltaSizeBytes: Long = 0L,
     val deltaSha256: String = "",
+    val deltaAssets: List<UpdateDeltaPatchInfo> = emptyList(),
 ) {
     fun hasDownloadableApk(): Boolean =
         apkUrlArm64.isNotBlank() || apkUrlArm32.isNotBlank() || apkUrlUniversal.isNotBlank()

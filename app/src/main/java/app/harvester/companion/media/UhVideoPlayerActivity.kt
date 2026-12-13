@@ -1,81 +1,39 @@
 package app.harvester.companion.media
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.Rect
+import android.graphics.drawable.Icon as AndroidIcon
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.util.Rational
-import android.view.SurfaceView
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -85,46 +43,81 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import app.harvester.companion.R
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.core.network.UhHttpClient
 import app.harvester.companion.theme.UHTheme
-import app.harvester.companion.theme.UhIconId
-import app.harvester.companion.theme.uhIconPainter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
-private data class NativeTrackChoice(
-    val groupIndex: Int,
-    val trackIndex: Int,
-    val label: String,
-    val selected: Boolean,
-)
+// --- Section: NativeVideoPlayerActivity ---
 
 @androidx.annotation.OptIn(UnstableApi::class)
-class UhVideoPlayerActivity : AppCompatActivity() {
+class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     private var exoPlayer: ExoPlayer? = null
+    private val audioBoost = UhAudioBoostController()
+    private var monitorJob: Job? = null
     private var manualOrientationLocked = false
-    private var inPipModeState = mutableStateOf(false)
-    private var videoWidthState = mutableIntStateOf(16)
-    private var videoHeightState = mutableIntStateOf(9)
-    private var isPlayingState = mutableStateOf(true)
-    private var isBufferingState = mutableStateOf(true)
-    private var errorMessageState = mutableStateOf<String?>(null)
-    private var durationMsState = mutableLongStateOf(0L)
-    private var positionMsState = mutableLongStateOf(0L)
-    private var playbackSpeedState = mutableFloatStateOf(1f)
-    private var isMutedState = mutableStateOf(false)
-    private var aspectModeState = mutableStateOf("fit")
-    private var audioChoicesState = mutableStateOf<List<NativeTrackChoice>>(emptyList())
-    private var subtitleChoicesState = mutableStateOf<List<NativeTrackChoice>>(emptyList())
+    private var pipReceiverRegistered = false
+    private var lastVideoSourceRect: Rect? = null
+
     private var currentStreamUrl = ""
     private var currentTitle = "UH Player"
+    private var syncBackOnClose = false
+    private var isPrivateSession = false
+    private var pendingAutoEnterPip = false
+
+    private val inPipModeState = mutableStateOf(false)
+    private val videoWidthState = mutableIntStateOf(16)
+    private val videoHeightState = mutableIntStateOf(9)
+    private val isPlayingState = mutableStateOf(true)
+    private val isBufferingState = mutableStateOf(true)
+    private val errorMessageState = mutableStateOf<String?>(null)
+    private val durationMsState = mutableLongStateOf(0L)
+    private val positionMsState = mutableLongStateOf(0L)
+    private val playbackSpeedState = mutableFloatStateOf(1f)
+    private val isMutedState = mutableStateOf(false)
+    private val aspectModeState = mutableStateOf("fit")
+    private val zoomScaleState = mutableFloatStateOf(1f)
+    private val qualitiesState = mutableStateOf<List<NativeQualityChoice>>(emptyList())
+    private val isAutoQualityState = mutableStateOf(true)
+    private val audioChoicesState = mutableStateOf<List<NativeTrackChoice>>(emptyList())
+    private val subtitleChoicesState = mutableStateOf<List<NativeTrackChoice>>(emptyList())
+    private val embeddedCueTextState = mutableStateOf("")
+    private val localSubCuesState = mutableStateOf<List<SubtitleCueItem>>(emptyList())
+    private val activeSubtitleTextState = mutableStateOf("")
+    private val subtitleConfigState = mutableStateOf(PlayerSubtitleConfig())
+    private val audioBoostPercentState = mutableIntStateOf(100)
+    private val sleepTimerState = mutableStateOf(SleepTimerOption.OFF)
+    private val sleepRemainingSecState = mutableLongStateOf(0L)
+    private val abLoopState = mutableStateOf(AbLoopState())
+
+    private val localSubtitlePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadLocalSubtitleUri(uri)
+    }
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val player = exoPlayer ?: return
+            when (intent?.action) {
+                ACTION_PIP_TOGGLE -> if (player.isPlaying) player.pause() else player.play()
+                ACTION_PIP_REPLAY -> seekRelativeMs(-10_000L)
+                ACTION_PIP_FORWARD -> seekRelativeMs(10_000L)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -137,11 +130,19 @@ class UhVideoPlayerActivity : AppCompatActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         aspectModeState.value = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit")
+        subtitleConfigState.value = PlayerSubtitleConfig(
+            fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(70, 180),
+            bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "pill"),
+        )
 
         currentStreamUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
         currentTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().trim().ifBlank { "UH Player" }
         val headersJson = intent.getStringExtra(EXTRA_HEADERS_JSON).orEmpty()
         val subtitleUrls = intent.getStringArrayListExtra(EXTRA_SUBTITLE_URLS).orEmpty()
+        val requestedStartPosMs = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L)
+        syncBackOnClose = intent.getBooleanExtra(EXTRA_SYNC_BACK_ON_CLOSE, false)
+        isPrivateSession = intent.getBooleanExtra(EXTRA_IS_PRIVATE, false)
+        pendingAutoEnterPip = intent.getBooleanExtra(EXTRA_AUTO_ENTER_PIP, false)
 
         if (currentStreamUrl.isBlank()) {
             Toast.makeText(this, "No playable stream URL", Toast.LENGTH_SHORT).show()
@@ -149,8 +150,23 @@ class UhVideoPlayerActivity : AppCompatActivity() {
             return
         }
 
-        val player = buildPlayer(currentStreamUrl, headersJson, subtitleUrls)
+        val initialPosMs = if (requestedStartPosMs > 0L) {
+            requestedStartPosMs
+        } else if (!isPrivateSession) {
+            UhPlaybackResumeStore.loadPosition(this, currentStreamUrl)
+        } else 0L
+
+        registerPipReceiver()
+        UhMediaController.attachNativePlayer(this, this)
+
+        val player = buildPlayer(currentStreamUrl, headersJson, subtitleUrls, initialPosMs)
         exoPlayer = player
+        startPlaybackMonitor()
+
+        val seekStepSec = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SEEK_STEP_SEC, 10).coerceIn(5, 30)
+        val holdBoostSpeed = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_HOLD_BOOST_SPEED, "2.0")
+            .toFloatOrNull()?.coerceIn(1.25f, 3.0f) ?: 2.0f
+        val boostEnabled = SettingsPrefs.getBool(this, SettingsPrefs.K_VIDEO_AUDIO_BOOST_ENABLED, true)
 
         setContent {
             UHTheme {
@@ -169,27 +185,26 @@ class UhVideoPlayerActivity : AppCompatActivity() {
                     playbackSpeed = playbackSpeedState.floatValue,
                     isMuted = isMutedState.value,
                     aspectMode = aspectModeState.value,
+                    zoomScale = zoomScaleState.floatValue,
+                    qualities = qualitiesState.value,
+                    isAutoQuality = isAutoQualityState.value,
                     audioTracks = audioChoicesState.value,
                     subtitleTracks = subtitleChoicesState.value,
+                    activeSubtitleText = activeSubtitleTextState.value,
+                    subtitleConfig = subtitleConfigState.value,
+                    audioBoostEnabled = boostEnabled,
+                    audioBoostPercent = audioBoostPercentState.intValue,
+                    sleepTimer = sleepTimerState.value,
+                    sleepRemainingSec = sleepRemainingSecState.longValue,
+                    abLoop = abLoopState.value,
                     gesturesEnabled = SettingsPrefs.getBool(this, SettingsPrefs.K_VIDEO_GESTURES, true),
+                    seekStepSec = seekStepSec,
+                    holdBoostSpeed = holdBoostSpeed,
                     onBack = { finish() },
-                    onTogglePlay = {
-                        if (player.isPlaying) player.pause() else player.play()
-                    },
-                    onSeekTo = { ms ->
-                        player.seekTo(ms.coerceAtLeast(0L))
-                        positionMsState.longValue = ms.coerceAtLeast(0L)
-                    },
-                    onSeekRelative = { deltaMs ->
-                        val next = (player.currentPosition + deltaMs).coerceAtLeast(0L)
-                        player.seekTo(next)
-                        positionMsState.longValue = next
-                    },
-                    onSetSpeed = { speed ->
-                        val safe = speed.coerceIn(0.5f, 3.0f)
-                        player.playbackParameters = PlaybackParameters(safe)
-                        playbackSpeedState.floatValue = safe
-                    },
+                    onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
+                    onSeekTo = { ms -> seekAbsoluteMs(ms) },
+                    onSeekRelative = { deltaMs -> seekRelativeMs(deltaMs) },
+                    onSetSpeed = { speed -> applySpeed(player, speed) },
                     onCycleAspect = {
                         aspectModeState.value = when (aspectModeState.value) {
                             "fit" -> "fill"
@@ -197,6 +212,7 @@ class UhVideoPlayerActivity : AppCompatActivity() {
                             else -> "fit"
                         }
                     },
+                    onSetZoomScale = { zoomScaleState.floatValue = it.coerceIn(1.0f, 3.0f) },
                     onToggleMute = {
                         val mute = !isMutedState.value
                         player.volume = if (mute) 0f else 1f
@@ -205,17 +221,62 @@ class UhVideoPlayerActivity : AppCompatActivity() {
                     onToggleRotate = { toggleOrientation() },
                     onEnterPip = { enterNativePip() },
                     onShare = { shareStreamUrl() },
-                    onSelectTrack = { isSubtitle, choice ->
-                        applyTrackSelection(player, isSubtitle, choice)
+                    onSelectQuality = { choice -> applyQualitySelection(player, choice) },
+                    onSelectTrack = { isSub, choice -> applyTrackSelection(player, isSub, choice) },
+                    onLoadLocalSubtitle = {
+                        runCatching { localSubtitlePicker.launch(arrayOf("*/*")) }
                     },
+                    onClearLocalSubtitle = {
+                        localSubCuesState.value = emptyList()
+                        subtitleConfigState.value = subtitleConfigState.value.copy(localLabel = "")
+                        refreshDisplayedSubtitle(player.currentPosition.coerceAtLeast(0L))
+                    },
+                    onUpdateSubtitleConfig = { cfg ->
+                        subtitleConfigState.value = cfg
+                        SettingsPrefs.setInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, cfg.fontScalePercent)
+                        SettingsPrefs.setString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, cfg.bgStyle)
+                        refreshDisplayedSubtitle(player.currentPosition.coerceAtLeast(0L))
+                    },
+                    onSetAudioBoostPercent = { pct ->
+                        audioBoostPercentState.intValue = pct.coerceIn(100, 200)
+                        audioBoost.applyPercent(pct)
+                    },
+                    onSelectSleepTimer = { opt ->
+                        sleepTimerState.value = opt
+                        sleepRemainingSecState.longValue = if (opt.minutes > 0) opt.minutes * 60L else 0L
+                    },
+                    onSetAbPointA = { pos ->
+                        val cur = abLoopState.value
+                        val b = cur.pointBMs?.takeIf { it > pos + 500L }
+                        abLoopState.value = AbLoopState(pointAMs = pos, pointBMs = b)
+                    },
+                    onSetAbPointB = { pos ->
+                        val cur = abLoopState.value
+                        val a = cur.pointAMs ?: 0L
+                        if (pos > a + 500L) {
+                            abLoopState.value = AbLoopState(pointAMs = a, pointBMs = pos)
+                        }
+                    },
+                    onClearAbLoop = { abLoopState.value = AbLoopState() },
                     onAdjustBrightness = { delta -> adjustWindowBrightness(delta) },
                     onAdjustVolume = { delta -> adjustSystemVolume(delta) },
+                    onVideoRectChanged = { rect ->
+                        lastVideoSourceRect = rect
+                        updatePipParamsIfSupported()
+                    },
                 )
             }
         }
     }
 
-    private fun buildPlayer(url: String, headersJson: String, subtitleUrls: List<String>): ExoPlayer {
+    // --- Section: PlayerSetupAndTracks ---
+
+    private fun buildPlayer(
+        url: String,
+        headersJson: String,
+        subtitleUrls: List<String>,
+        initialPosMs: Long,
+    ): ExoPlayer {
         val headers = LinkedHashMap<String, String>()
         if (headersJson.isNotBlank()) {
             runCatching {
@@ -266,6 +327,8 @@ class UhVideoPlayerActivity : AppCompatActivity() {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 isPlayingState.value = isPlaying
+                pushNotificationSnapshot(player)
+                updatePipParamsIfSupported()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -273,14 +336,31 @@ class UhVideoPlayerActivity : AppCompatActivity() {
                 if (playbackState == Player.STATE_READY) {
                     errorMessageState.value = null
                     durationMsState.longValue = player.duration.coerceAtLeast(0L)
+                    audioBoost.attach(player.audioSessionId)
+                    pushNotificationSnapshot(player)
+                    if (pendingAutoEnterPip) {
+                        pendingAutoEnterPip = false
+                        enterNativePip()
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    if (sleepTimerState.value == SleepTimerOption.END_OF_VIDEO) {
+                        sleepTimerState.value = SleepTimerOption.OFF
+                        player.pause()
+                    }
+                    pushNotificationSnapshot(player)
                 }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                audioBoost.attach(audioSessionId)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     videoWidthState.intValue = videoSize.width
                     videoHeightState.intValue = videoSize.height
-                    if (!manualOrientationLocked &&
+                    updatePipParamsIfSupported()
+                    if (!manualOrientationLocked && !inPipModeState.value &&
                         SettingsPrefs.getBool(this@UhVideoPlayerActivity, SettingsPrefs.K_VIDEO_AUTO_ROTATE, true)
                     ) {
                         requestedOrientation = if (videoSize.width > videoSize.height) {
@@ -293,7 +373,20 @@ class UhVideoPlayerActivity : AppCompatActivity() {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                refreshTrackLists(tracks)
+                val extracted = UhPlayerTrackHelper.extract(tracks, isAutoQualityState.value)
+                qualitiesState.value = extracted.qualities
+                audioChoicesState.value = extracted.audioTracks
+                subtitleChoicesState.value = extracted.subtitleTracks
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                val joined = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                embeddedCueTextState.value = joined
+                if (localSubCuesState.value.isEmpty()) {
+                    activeSubtitleTextState.value = joined
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -303,28 +396,103 @@ class UhVideoPlayerActivity : AppCompatActivity() {
         })
 
         player.setMediaItem(itemBuilder.build())
+        if (initialPosMs > 0L) {
+            player.seekTo(initialPosMs)
+            positionMsState.longValue = initialPosMs
+        }
         player.playWhenReady = true
         player.prepare()
         return player
     }
 
-    private fun refreshTrackLists(tracks: Tracks) {
-        val audio = ArrayList<NativeTrackChoice>()
-        val subs = ArrayList<NativeTrackChoice>()
-        tracks.groups.forEachIndexed { gIdx, group ->
-            if (group.type != C.TRACK_TYPE_AUDIO && group.type != C.TRACK_TYPE_TEXT) return@forEachIndexed
-            for (tIdx in 0 until group.length) {
-                if (!group.isTrackSupported(tIdx)) continue
-                val fmt = group.getTrackFormat(tIdx)
-                val lang = fmt.language?.uppercase().orEmpty()
-                val label = fmt.label?.takeIf { it.isNotBlank() }
-                    ?: if (lang.isNotBlank()) lang else "Track ${tIdx + 1}"
-                val item = NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx))
-                if (group.type == C.TRACK_TYPE_AUDIO) audio.add(item) else subs.add(item)
+    private fun startPlaybackMonitor() {
+        monitorJob?.cancel()
+        monitorJob = lifecycleScope.launch {
+            var tickCount = 0
+            while (isActive) {
+                val p = exoPlayer
+                if (p != null) {
+                    val pos = p.currentPosition.coerceAtLeast(0L)
+                    positionMsState.longValue = pos
+                    refreshDisplayedSubtitle(pos)
+
+                    // A-B Loop enforcement
+                    val loop = abLoopState.value
+                    val loopTarget = UhPlayerMathHelper.computeAbLoopSeekTarget(pos, loop.pointAMs, loop.pointBMs)
+                    if (loopTarget != null) {
+                        p.seekTo(loopTarget)
+                        positionMsState.longValue = loopTarget
+                    }
+
+                    // Sleep timer countdown (every ~1s)
+                    if (tickCount % 4 == 0) {
+                        if (sleepTimerState.value.minutes > 0 && p.isPlaying) {
+                            val nextSec = (sleepRemainingSecState.longValue - 1L).coerceAtLeast(0L)
+                            sleepRemainingSecState.longValue = nextSec
+                            if (nextSec == 0L) {
+                                sleepTimerState.value = SleepTimerOption.OFF
+                                p.pause()
+                                Toast.makeText(this@UhVideoPlayerActivity, "Sleep timer paused playback", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        if (tickCount % 8 == 0) {
+                            pushNotificationSnapshot(p)
+                        }
+                    }
+                }
+                tickCount++
+                delay(250L)
             }
         }
-        audioChoicesState.value = audio
-        subtitleChoicesState.value = subs
+    }
+
+    private fun refreshDisplayedSubtitle(positionMs: Long) {
+        val localCues = localSubCuesState.value
+        activeSubtitleTextState.value = if (localCues.isNotEmpty()) {
+            UhSubtitleParser.findActiveCueText(localCues, positionMs, subtitleConfigState.value.offsetMs)
+        } else {
+            embeddedCueTextState.value
+        }
+    }
+
+    private fun loadLocalSubtitleUri(uri: Uri) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } ?: uri.lastPathSegment ?: "Local subtitles"
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val cues = UhSubtitleParser.parseSrtOrVtt(raw)
+                    name to cues
+                }.getOrNull()
+            }
+            if (result != null && result.second.isNotEmpty()) {
+                localSubCuesState.value = result.second
+                subtitleConfigState.value = subtitleConfigState.value.copy(localLabel = result.first)
+                exoPlayer?.let { p ->
+                    applyTrackSelection(p, isSubtitle = true, choice = null)
+                    refreshDisplayedSubtitle(p.currentPosition.coerceAtLeast(0L))
+                }
+                Toast.makeText(this@UhVideoPlayerActivity, "Loaded ${result.second.size} subtitle cues", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this@UhVideoPlayerActivity, "Could not parse subtitle file (use .srt or .vtt)", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun applyQualitySelection(player: ExoPlayer, choice: NativeQualityChoice?) {
+        val builder = player.trackSelectionParameters.buildUpon()
+        if (choice == null) {
+            isAutoQualityState.value = true
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        } else {
+            val group = player.currentTracks.groups.getOrNull(choice.groupIndex) ?: return
+            isAutoQualityState.value = false
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            builder.addOverride(TrackSelectionOverride(group.mediaTrackGroup, choice.trackIndex))
+        }
+        player.trackSelectionParameters = builder.build()
     }
 
     private fun applyTrackSelection(player: ExoPlayer, isSubtitle: Boolean, choice: NativeTrackChoice?) {
@@ -339,6 +507,143 @@ class UhVideoPlayerActivity : AppCompatActivity() {
             builder.addOverride(TrackSelectionOverride(group.mediaTrackGroup, choice.trackIndex))
         }
         player.trackSelectionParameters = builder.build()
+    }
+
+    private fun applySpeed(player: ExoPlayer, speed: Float) {
+        val safe = speed.coerceIn(0.5f, 3.0f)
+        player.playbackParameters = PlaybackParameters(safe)
+        playbackSpeedState.floatValue = safe
+        pushNotificationSnapshot(player)
+    }
+
+    private fun seekAbsoluteMs(ms: Long) {
+        val p = exoPlayer ?: return
+        val safe = ms.coerceAtLeast(0L)
+        p.seekTo(safe)
+        positionMsState.longValue = safe
+        pushNotificationSnapshot(p)
+    }
+
+    private fun seekRelativeMs(deltaMs: Long) {
+        val p = exoPlayer ?: return
+        val dur = p.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val next = (p.currentPosition + deltaMs).coerceIn(0L, dur)
+        p.seekTo(next)
+        positionMsState.longValue = next
+        pushNotificationSnapshot(p)
+    }
+
+    // --- Section: NativeNotificationBridge ---
+
+    private fun pushNotificationSnapshot(player: ExoPlayer) {
+        UhMediaController.updateNativePlayerState(
+            title = currentTitle,
+            streamUrl = currentStreamUrl,
+            isPlaying = player.isPlaying,
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            durationMs = player.duration.coerceAtLeast(0L),
+            playbackRate = playbackSpeedState.floatValue,
+            videoWidth = videoWidthState.intValue,
+            videoHeight = videoHeightState.intValue,
+            isPrivate = isPrivateSession,
+        )
+    }
+
+    override fun onNotificationPlay() {
+        runOnUiThread { exoPlayer?.play() }
+    }
+
+    override fun onNotificationPause() {
+        runOnUiThread { exoPlayer?.pause() }
+    }
+
+    override fun onNotificationSeekTo(positionMs: Long) {
+        runOnUiThread { seekAbsoluteMs(positionMs) }
+    }
+
+    override fun onNotificationSeekRelative(deltaSec: Long) {
+        runOnUiThread { seekRelativeMs(deltaSec * 1000L) }
+    }
+
+    override fun onNotificationStop() {
+        runOnUiThread { finish() }
+    }
+
+    // --- Section: NativePipAndWindowLifecycle ---
+
+    private fun registerPipReceiver() {
+        if (pipReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_TOGGLE)
+            addAction(ACTION_PIP_REPLAY)
+            addAction(ACTION_PIP_FORWARD)
+        }
+        ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        pipReceiverRegistered = true
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val w = videoWidthState.intValue.coerceAtLeast(16)
+        val h = videoHeightState.intValue.coerceAtLeast(9)
+        val clamped = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.35f)
+        val ratio = Rational((clamped * 1000f).roundToInt(), 1000)
+
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val replayPi = PendingIntent.getBroadcast(this, 71, Intent(ACTION_PIP_REPLAY).setPackage(packageName), flags)
+        val togglePi = PendingIntent.getBroadcast(this, 72, Intent(ACTION_PIP_TOGGLE).setPackage(packageName), flags)
+        val forwardPi = PendingIntent.getBroadcast(this, 73, Intent(ACTION_PIP_FORWARD).setPackage(packageName), flags)
+
+        val playing = exoPlayer?.isPlaying == true
+        val actions = listOf(
+            RemoteAction(
+                app.harvester.companion.theme.UhSystemIconHelper.platformIcon(this, app.harvester.companion.theme.UhIconId.UH_IC_MEDIA_REPLAY10_24),
+                "Rewind 10s",
+                "Rewind 10 seconds",
+                replayPi,
+            ),
+            RemoteAction(
+                app.harvester.companion.theme.UhSystemIconHelper.platformIcon(
+                    this,
+                    if (playing) app.harvester.companion.theme.UhIconId.UH_IC_MEDIA_PAUSE_24
+                    else app.harvester.companion.theme.UhIconId.UH_IC_MEDIA_PLAY_24,
+                ),
+                if (playing) "Pause" else "Play",
+                if (playing) "Pause playback" else "Resume playback",
+                togglePi,
+            ),
+            RemoteAction(
+                app.harvester.companion.theme.UhSystemIconHelper.platformIcon(this, app.harvester.companion.theme.UhIconId.UH_IC_MEDIA_FORWARD10_24),
+                "Forward 10s",
+                "Forward 10 seconds",
+                forwardPi,
+            ),
+        )
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(ratio)
+            .setActions(actions)
+        lastVideoSourceRect?.let { rect ->
+            if (rect.width() > 16 && rect.height() > 16) builder.setSourceRectHint(rect)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val allowAuto = playing && SettingsPrefs.getBool(this, SettingsPrefs.K_PIP_ENABLED, true)
+            builder.setAutoEnterEnabled(allowAuto)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParamsIfSupported() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isDestroyed) return
+        val params = buildPipParams() ?: return
+        runCatching { setPictureInPictureParams(params) }
+    }
+
+    private fun enterNativePip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val params = buildPipParams() ?: return
+        runCatching { enterPictureInPictureMode(params) }
     }
 
     private fun applyImmersiveFullscreen() {
@@ -356,17 +661,6 @@ class UhVideoPlayerActivity : AppCompatActivity() {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         } else {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
-    }
-
-    private fun enterNativePip() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val w = videoWidthState.intValue.coerceAtLeast(16)
-        val h = videoHeightState.intValue.coerceAtLeast(9)
-        val clamped = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.35f)
-        val ratio = Rational((clamped * 1000f).roundToInt(), 1000)
-        runCatching {
-            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build())
         }
     }
 
@@ -398,6 +692,17 @@ class UhVideoPlayerActivity : AppCompatActivity() {
         return ((next.toFloat() / max.toFloat()) * 100f).roundToInt()
     }
 
+    private fun persistResumeProgress() {
+        val p = exoPlayer ?: return
+        UhPlaybackResumeStore.savePosition(
+            context = this,
+            streamUrl = currentStreamUrl,
+            positionMs = p.currentPosition.coerceAtLeast(0L),
+            durationMs = p.duration.coerceAtLeast(0L),
+            isPrivate = isPrivateSession,
+        )
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPipModeState.value = isInPictureInPictureMode
@@ -406,7 +711,10 @@ class UhVideoPlayerActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (exoPlayer?.isPlaying == true && SettingsPrefs.getBool(this, SettingsPrefs.K_PIP_ENABLED, true)) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            exoPlayer?.isPlaying == true &&
+            SettingsPrefs.getBool(this, SettingsPrefs.K_PIP_ENABLED, true)
+        ) {
             enterNativePip()
         }
     }
@@ -416,7 +724,13 @@ class UhVideoPlayerActivity : AppCompatActivity() {
         if (hasFocus && !inPipModeState.value) applyImmersiveFullscreen()
     }
 
+    override fun onPause() {
+        persistResumeProgress()
+        super.onPause()
+    }
+
     override fun onStop() {
+        persistResumeProgress()
         super.onStop()
         if (!isInPictureInPictureMode && !SettingsPrefs.getBool(this, SettingsPrefs.K_BACKGROUND_PLAY, true)) {
             exoPlayer?.pause()
@@ -424,6 +738,19 @@ class UhVideoPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        monitorJob?.cancel()
+        val finalPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMsState.longValue
+        persistResumeProgress()
+        UhMediaController.detachNativePlayer(
+            bridge = this,
+            returnPositionMs = finalPos,
+            syncBackToWeb = syncBackOnClose,
+        )
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipActionReceiver) }
+            pipReceiverRegistered = false
+        }
+        audioBoost.release()
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
@@ -434,6 +761,14 @@ class UhVideoPlayerActivity : AppCompatActivity() {
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_HEADERS_JSON = "extra_headers_json"
         private const val EXTRA_SUBTITLE_URLS = "extra_subtitle_urls"
+        private const val EXTRA_START_POS_MS = "extra_start_pos_ms"
+        private const val EXTRA_SYNC_BACK_ON_CLOSE = "extra_sync_back_on_close"
+        private const val EXTRA_AUTO_ENTER_PIP = "extra_auto_enter_pip"
+        private const val EXTRA_IS_PRIVATE = "extra_is_private"
+
+        private const val ACTION_PIP_TOGGLE = "app.harvester.companion.action.NATIVE_PIP_TOGGLE"
+        private const val ACTION_PIP_REPLAY = "app.harvester.companion.action.NATIVE_PIP_REPLAY"
+        private const val ACTION_PIP_FORWARD = "app.harvester.companion.action.NATIVE_PIP_FORWARD"
 
         fun launch(
             context: Context,
@@ -441,6 +776,10 @@ class UhVideoPlayerActivity : AppCompatActivity() {
             title: String = "UH Player",
             headers: Map<String, String> = emptyMap(),
             subtitleUrls: List<String> = emptyList(),
+            startPositionMs: Long = 0L,
+            syncBackOnClose: Boolean = false,
+            autoEnterPip: Boolean = false,
+            isPrivate: Boolean = false,
         ) {
             if (streamUrl.isBlank()) return
             val headersJson = if (headers.isEmpty()) "" else JSONObject().apply {
@@ -451,445 +790,13 @@ class UhVideoPlayerActivity : AppCompatActivity() {
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_HEADERS_JSON, headersJson)
                 putStringArrayListExtra(EXTRA_SUBTITLE_URLS, ArrayList(subtitleUrls.take(12)))
+                putExtra(EXTRA_START_POS_MS, startPositionMs.coerceAtLeast(0L))
+                putExtra(EXTRA_SYNC_BACK_ON_CLOSE, syncBackOnClose)
+                putExtra(EXTRA_AUTO_ENTER_PIP, autoEnterPip)
+                putExtra(EXTRA_IS_PRIVATE, isPrivate)
                 if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
         }
     }
-}
-
-@UnstableApi
-@Composable
-private fun NativePlayerScreen(
-    player: ExoPlayer,
-    title: String,
-    streamUrl: String,
-    inPip: Boolean,
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    errorMessage: String?,
-    durationMs: Long,
-    positionMs: Long,
-    videoWidth: Int,
-    videoHeight: Int,
-    playbackSpeed: Float,
-    isMuted: Boolean,
-    aspectMode: String,
-    audioTracks: List<NativeTrackChoice>,
-    subtitleTracks: List<NativeTrackChoice>,
-    gesturesEnabled: Boolean,
-    onBack: () -> Unit,
-    onTogglePlay: () -> Unit,
-    onSeekTo: (Long) -> Unit,
-    onSeekRelative: (Long) -> Unit,
-    onSetSpeed: (Float) -> Unit,
-    onCycleAspect: () -> Unit,
-    onToggleMute: () -> Unit,
-    onToggleRotate: () -> Unit,
-    onEnterPip: () -> Unit,
-    onShare: () -> Unit,
-    onSelectTrack: (Boolean, NativeTrackChoice?) -> Unit,
-    onAdjustBrightness: (Float) -> Int,
-    onAdjustVolume: (Float) -> Int,
-) {
-    var hudVisible by remember { mutableStateOf(true) }
-    var screenLocked by remember { mutableStateOf(false) }
-    var showSpeedPicker by remember { mutableStateOf(false) }
-    var showTrackPicker by remember { mutableStateOf(false) }
-    var livePosMs by remember { mutableLongStateOf(positionMs) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPosMs by remember { mutableLongStateOf(0L) }
-    var hudBadge by remember { mutableStateOf<String?>(null) }
-    var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
-
-    LaunchedEffect(player, isPlaying, isScrubbing) {
-        while (!isScrubbing) {
-            livePosMs = player.currentPosition.coerceAtLeast(0L)
-            delay(500L)
-        }
-    }
-
-    LaunchedEffect(hudVisible, isPlaying, screenLocked, showSpeedPicker, showTrackPicker, isScrubbing) {
-        if (hudVisible && isPlaying && !screenLocked && !showSpeedPicker && !showTrackPicker && !isScrubbing) {
-            delay(3600L)
-            hudVisible = false
-        }
-    }
-
-    LaunchedEffect(hudBadge) {
-        if (hudBadge != null) {
-            delay(1100L)
-            hudBadge = null
-        }
-    }
-
-    val ratio = (videoWidth.toFloat() / videoHeight.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 3.0f)
-    val surfaceModifier = when (aspectMode) {
-        "stretch" -> Modifier.fillMaxSize()
-        "fill" -> Modifier.fillMaxSize()
-        else -> Modifier.fillMaxWidth().aspectRatio(ratio)
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .onSizeChanged { containerSize = it }
-            .pointerInput(screenLocked, gesturesEnabled) {
-                detectTapGestures(
-                    onTap = { hudVisible = !hudVisible },
-                    onDoubleTap = { offset ->
-                        if (screenLocked || !gesturesEnabled) return@detectTapGestures
-                        val w = containerSize.width.coerceAtLeast(1)
-                        when {
-                            offset.x < w * 0.33f -> {
-                                onSeekRelative(-10_000L)
-                                hudBadge = "-10s"
-                            }
-                            offset.x > w * 0.67f -> {
-                                onSeekRelative(10_000L)
-                                hudBadge = "+10s"
-                            }
-                            else -> onTogglePlay()
-                        }
-                    },
-                )
-            }
-            .pointerInput(screenLocked, gesturesEnabled) {
-                if (screenLocked || !gesturesEnabled) return@pointerInput
-                var dragStartX = 0f
-                var accum = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { pos ->
-                        dragStartX = pos.x
-                        accum = 0f
-                    },
-                    onVerticalDrag = { _, dragAmount ->
-                        val h = containerSize.height.coerceAtLeast(1).toFloat()
-                        accum += -dragAmount / h
-                        if (kotlin.math.abs(accum) >= 0.03f) {
-                            val step = accum
-                            accum = 0f
-                            hudBadge = if (dragStartX < containerSize.width * 0.5f) {
-                                "Brightness ${onAdjustBrightness(step)}%"
-                            } else {
-                                "Volume ${onAdjustVolume(step)}%"
-                            }
-                        }
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        AndroidView(
-            modifier = surfaceModifier,
-            factory = { ctx ->
-                SurfaceView(ctx).also { sv -> player.setVideoSurfaceView(sv) }
-            },
-            update = { sv ->
-                player.videoScalingMode = if (aspectMode == "fill") {
-                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
-                } else {
-                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-                }
-                player.setVideoSurfaceView(sv)
-            },
-        )
-
-        if (isBuffering && errorMessage == null) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(44.dp))
-        }
-
-        if (errorMessage != null && !inPip) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xCC121622),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Playback Error", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(errorMessage, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Text(streamUrl.take(80), color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-
-        if (hudBadge != null && !inPip) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xCC0D111A),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-            ) {
-                Text(
-                    text = hudBadge.orEmpty(),
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                )
-            }
-        }
-
-        if (!inPip) {
-            AnimatedVisibility(visible = hudVisible, enter = fadeIn(), exit = fadeOut()) {
-                if (screenLocked) {
-                    Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.CenterStart) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(0xCC111622),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        ) {
-                            IconButton(onClick = { screenLocked = false }, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_LOCK), contentDescription = "Unlock", tint = Color.White, modifier = Modifier.size(22.dp))
-                            }
-                        }
-                    }
-                } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // Top Frosted Bar
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter)
-                                .background(Brush.verticalGradient(listOf(Color(0xB8000000), Color.Transparent)))
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_BACK_24), contentDescription = "Close", tint = Color.White)
-                            }
-                            Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (videoWidth > 0 && videoHeight > 0) {
-                                    Text("${videoWidth}x${videoHeight} • UH Native Player", color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp)
-                                }
-                            }
-                            IconButton(onClick = onToggleRotate, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                            IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                            IconButton(onClick = onShare, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_SHARE_24), contentDescription = "Share", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                        }
-
-                        // Center Transport Controls
-                        Row(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalArrangement = Arrangement.spacedBy(26.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Surface(shape = CircleShape, color = Color(0x990D111A), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))) {
-                                IconButton(onClick = { onSeekRelative(-10_000L); hudBadge = "-10s" }, modifier = Modifier.size(52.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
-                            }
-                            Surface(shape = CircleShape, color = Color(0xCC1E6BFF), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))) {
-                                IconButton(onClick = onTogglePlay, modifier = Modifier.size(64.dp)) {
-                                    Icon(
-                                        uhIconPainter(if (isPlaying) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24),
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(32.dp),
-                                    )
-                                }
-                            }
-                            Surface(shape = CircleShape, color = Color(0x990D111A), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))) {
-                                IconButton(onClick = { onSeekRelative(10_000L); hudBadge = "+10s" }, modifier = Modifier.size(52.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        }
-
-                        // Bottom Frosted Bar
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.BottomCenter)
-                                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                        ) {
-                            val dur = durationMs.coerceAtLeast(1L)
-                            val shownPosMs = if (isScrubbing) scrubPosMs else livePosMs
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(formatPlayerTime(shownPosMs), color = Color.White, fontSize = 11.sp)
-                                Slider(
-                                    value = (shownPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                                    onValueChange = { frac ->
-                                        isScrubbing = true
-                                        scrubPosMs = (frac * dur).toLong()
-                                    },
-                                    onValueChangeFinished = {
-                                        livePosMs = scrubPosMs
-                                        isScrubbing = false
-                                        onSeekTo(scrubPosMs)
-                                    },
-                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = Color(0xFF4C8DFF),
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                                    ),
-                                )
-                                Text(formatPlayerTime(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    GlassActionChip(label = "${playbackSpeed}x", onClick = { showSpeedPicker = true })
-                                    GlassActionChip(label = aspectMode.replaceFirstChar { it.uppercase() }, onClick = onCycleAspect)
-                                    GlassActionChip(
-                                        label = "Tracks (${subtitleTracks.size + audioTracks.size})",
-                                        onClick = { showTrackPicker = true },
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = onToggleMute, modifier = Modifier.size(48.dp)) {
-                                        Icon(
-                                            uhIconPainter(if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24),
-                                            contentDescription = "Mute",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                    IconButton(onClick = { screenLocked = true; hudVisible = true }, modifier = Modifier.size(48.dp)) {
-                                        Icon(uhIconPainter(UhIconId.UH_IC_LOCK_OPEN), contentDescription = "Lock", tint = Color.White, modifier = Modifier.size(20.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (showSpeedPicker) {
-            PlayerPickerModal(title = "Playback Speed", onDismiss = { showSpeedPicker = false }) {
-                listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f).forEach { speed ->
-                    PickerChoiceRow(
-                        label = "${speed}x",
-                        selected = kotlin.math.abs(playbackSpeed - speed) < 0.05f,
-                        onClick = {
-                            onSetSpeed(speed)
-                            showSpeedPicker = false
-                        },
-                    )
-                }
-            }
-        }
-
-        if (showTrackPicker) {
-            PlayerPickerModal(title = "Subtitles & Audio", onDismiss = { showTrackPicker = false }) {
-                Text("SUBTITLES", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                PickerChoiceRow(
-                    label = "Off",
-                    selected = subtitleTracks.none { it.selected },
-                    onClick = { onSelectTrack(true, null); showTrackPicker = false },
-                )
-                subtitleTracks.forEach { t ->
-                    PickerChoiceRow(label = t.label, selected = t.selected, onClick = { onSelectTrack(true, t); showTrackPicker = false })
-                }
-                Spacer(Modifier.height(12.dp))
-                Text("AUDIO TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                if (audioTracks.isEmpty()) {
-                    Text("Default stream audio", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
-                } else {
-                    audioTracks.forEach { t ->
-                        PickerChoiceRow(label = t.label, selected = t.selected, onClick = { onSelectTrack(false, t); showTrackPicker = false })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun GlassActionChip(label: String, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0x99161D2C),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-        modifier = Modifier
-            .heightIn(min = 38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-    }
-}
-
-@Composable
-internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0x99000000))
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = Color(0xEB101522),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-            modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .clickable(enabled = false) {}
-                .padding(4.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Spacer(Modifier.height(10.dp))
-                content()
-            }
-        }
-    }
-}
-
-@Composable
-internal fun PickerChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Color(0x444C8DFF) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color(0xFF9AC2FF) else Color.White,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 13.sp,
-            modifier = Modifier.weight(1f),
-        )
-        if (selected) {
-            Icon(uhIconPainter(UhIconId.UH_IC_CHECK_24), contentDescription = null, tint = Color(0xFF9AC2FF), modifier = Modifier.size(18.dp))
-        }
-    }
-}
-
-internal fun formatPlayerTime(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val h = totalSec / 3600L
-    val m = (totalSec % 3600L) / 60L
-    val s = totalSec % 60L
-    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

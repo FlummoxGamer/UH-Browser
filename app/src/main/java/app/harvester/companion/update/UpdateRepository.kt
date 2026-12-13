@@ -61,6 +61,9 @@ internal object UpdateRepository {
     @Volatile
     private var launchSheetPromptedCode: Int = 0
 
+    @Volatile
+    private var lastLaunchSheetShownMs: Long = 0L
+
     fun init(context: Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
@@ -118,6 +121,15 @@ internal object UpdateRepository {
 
     fun onFreshAppLaunch() {
         launchSheetPromptedCode = 0
+        lastLaunchSheetShownMs = 0L
+    }
+
+    fun onWarmForegroundResume(backgroundDurationMs: Long) {
+        if (backgroundDurationMs < 30_000L) return
+        val elapsedSincePrompt = System.currentTimeMillis() - lastLaunchSheetShownMs
+        if (elapsedSincePrompt >= 120_000L) {
+            launchSheetPromptedCode = 0
+        }
     }
 
     fun checkForUpdatesOnLaunch(context: Context) {
@@ -252,18 +264,21 @@ internal object UpdateRepository {
         context: Context,
         manifest: UpdateManifestInfo,
     ): UpdateManifestInfo {
-        val delta = manifest.deltaPatch ?: return manifest.copy(deltaEligible = false)
-        if (manifest.versionCode <= BuildConfig.VERSION_CODE) {
-            return manifest.copy(deltaEligible = false)
-        }
-        if (delta.fromVersionCode != BuildConfig.VERSION_CODE) {
-            return manifest.copy(deltaEligible = false)
-        }
-        if (manifest.channel != UpdateMirrorResolver.defaultChannel()) {
-            return manifest.copy(deltaEligible = false)
-        }
-        val matchesInstalled = UpdateDeltaPatcher.verifyBaseApkMatches(context, delta.fromSha256)
-        return manifest.copy(deltaEligible = matchesInstalled)
+        val eval = UpdateDeltaMatcher.evaluate(
+            manifestVersionCode = manifest.versionCode,
+            manifestChannel = manifest.channel,
+            defaultChannel = UpdateMirrorResolver.defaultChannel(),
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            candidates = manifest.allDeltaCandidates(),
+            baseShaVerifier = { expectedSha ->
+                UpdateDeltaPatcher.verifyBaseApkMatches(context, expectedSha)
+            },
+        )
+        return manifest.copy(
+            deltaPatch = eval.matchedPatch ?: manifest.deltaPatch,
+            deltaEligible = eval.eligible,
+            deltaStatusReason = eval.reason,
+        )
     }
 
     private fun maybeShowLaunchSheetOnce(
@@ -278,6 +293,7 @@ internal object UpdateRepository {
         if (UpdatePrefs.isVersionSkipped(context, info.versionCode, channel)) return
         if (launchSheetPromptedCode == info.versionCode) return
         launchSheetPromptedCode = info.versionCode
+        lastLaunchSheetShownMs = System.currentTimeMillis()
         _showLaunchSheet.value = true
     }
 
@@ -372,43 +388,57 @@ internal object UpdateRepository {
             try {
                 val channel = if (item.isPrerelease) UpdateChannel.DEV else UpdateChannel.STABLE
                 val currentManifest = _manifest.value
-                val matchingManifestDelta = if (
+                val manifestCandidates = if (
                     currentManifest != null &&
                     currentManifest.versionCode == item.versionCode &&
-                    currentManifest.channel == channel &&
-                    currentManifest.deltaPatch != null
+                    currentManifest.channel == channel
                 ) {
-                    currentManifest.deltaPatch
+                    currentManifest.allDeltaCandidates()
                 } else {
-                    null
+                    emptyList()
                 }
 
-                val prefersArm64 = UpdateMirrorResolver.primaryAbi().startsWith("arm64", ignoreCase = true)
-                val historyDeltaUrl = if (prefersArm64) item.deltaUrlArm64 else item.deltaUrlArm32
-                val historyDelta = if (
-                    matchingManifestDelta == null &&
-                    item.deltaFromVersionCode == BuildConfig.VERSION_CODE &&
-                    historyDeltaUrl.isNotBlank() &&
-                    item.deltaSha256.length == 64 &&
-                    item.deltaSizeBytes > 0L
-                ) {
-                    val baseRelease = _releaseHistory.value.firstOrNull {
-                        it.versionCode == item.deltaFromVersionCode &&
-                            it.isPrerelease == item.isPrerelease &&
-                            it.sha256.length == 64
+                val historyCandidates = ArrayList<UpdateDeltaPatchInfo>()
+                if (manifestCandidates.isEmpty()) {
+                    item.deltaAssets.forEach { asset ->
+                        val baseRel = _releaseHistory.value.firstOrNull {
+                            it.versionCode == asset.fromVersionCode &&
+                                it.isPrerelease == item.isPrerelease &&
+                                it.sha256.length == 64
+                        }
+                        if (baseRel != null && asset.patchSha256.length == 64 && asset.patchSizeBytes > 0L) {
+                            historyCandidates.add(asset.copy(fromSha256 = baseRel.sha256))
+                        }
                     }
-                    baseRelease?.let { prev ->
-                        UpdateDeltaPatchInfo(
-                            fromVersionCode = item.deltaFromVersionCode,
-                            fromSha256 = prev.sha256,
-                            patchUrl = historyDeltaUrl,
-                            patchSizeBytes = item.deltaSizeBytes,
-                            patchSha256 = item.deltaSha256,
-                        )
+                    if (historyCandidates.isEmpty()) {
+                        val prefersArm64 = UpdateMirrorResolver.primaryAbi().startsWith("arm64", ignoreCase = true)
+                        val historyDeltaUrl = if (prefersArm64) item.deltaUrlArm64 else item.deltaUrlArm32
+                        if (
+                            item.deltaFromVersionCode == BuildConfig.VERSION_CODE &&
+                            historyDeltaUrl.isNotBlank() &&
+                            item.deltaSha256.length == 64 &&
+                            item.deltaSizeBytes > 0L
+                        ) {
+                            val baseRelease = _releaseHistory.value.firstOrNull {
+                                it.versionCode == item.deltaFromVersionCode &&
+                                    it.isPrerelease == item.isPrerelease &&
+                                    it.sha256.length == 64
+                            }
+                            baseRelease?.let { prev ->
+                                historyCandidates.add(
+                                    UpdateDeltaPatchInfo(
+                                        fromVersionCode = item.deltaFromVersionCode,
+                                        fromSha256 = prev.sha256,
+                                        patchUrl = historyDeltaUrl,
+                                        patchSizeBytes = item.deltaSizeBytes,
+                                        patchSha256 = item.deltaSha256,
+                                    ),
+                                )
+                            }
+                        }
                     }
-                } else {
-                    null
                 }
+                val combinedDeltas = manifestCandidates.ifEmpty { historyCandidates }
 
                 val rawInfo = UpdateManifestInfo(
                     versionCode = item.versionCode,
@@ -422,7 +452,8 @@ internal object UpdateRepository {
                     builtAt = item.publishedAt,
                     apkSizeBytes = item.apkSizeBytes,
                     channel = channel,
-                    deltaPatch = matchingManifestDelta ?: historyDelta,
+                    deltaPatch = combinedDeltas.firstOrNull(),
+                    deltaPatches = combinedDeltas,
                 )
                 val evaluated = evaluateDeltaEligibility(appCtx, rawInfo)
                 startDownload(

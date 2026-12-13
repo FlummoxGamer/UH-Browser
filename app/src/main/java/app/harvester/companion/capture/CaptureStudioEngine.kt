@@ -50,16 +50,26 @@ object CaptureStudioEngine {
     val state: StateFlow<CaptureSessionState> = _state.asStateFlow()
 
     fun init(ctx: Context) {
-        val app = ctx.applicationContext
-        appContext = app
+        val appCtx = ctx.applicationContext
+        appContext = appCtx
+        val pillPref = app.harvester.companion.SettingsPrefs.getBool(
+            appCtx,
+            app.harvester.companion.SettingsPrefs.K_CAPTURE_FLOATING_PILL,
+            true,
+        )
         val cur = _state.value
         if (cur.sessionId.isBlank()) {
             val sid = UHLog.sessionId.ifBlank { "cap_${System.currentTimeMillis()}" }
-            spool = CaptureDiskSpool(app, sid)
-            _state.update { it.copy(sessionId = sid) }
-            refreshSavedSessions(app)
-        } else if (spool == null) {
-            spool = CaptureDiskSpool(app, cur.sessionId)
+            spool = CaptureDiskSpool(appCtx, sid)
+            _state.update { it.copy(sessionId = sid, floatingPillEnabled = pillPref) }
+            refreshSavedSessions(appCtx)
+        } else {
+            if (spool == null) {
+                spool = CaptureDiskSpool(appCtx, cur.sessionId)
+            }
+            if (cur.floatingPillEnabled != pillPref) {
+                _state.update { it.copy(floatingPillEnabled = pillPref) }
+            }
         }
     }
 
@@ -120,6 +130,13 @@ object CaptureStudioEngine {
     }
 
     fun setFloatingPillEnabled(enabled: Boolean) {
+        appContext?.let { ctx ->
+            app.harvester.companion.SettingsPrefs.setBool(
+                ctx,
+                app.harvester.companion.SettingsPrefs.K_CAPTURE_FLOATING_PILL,
+                enabled,
+            )
+        }
         _state.update { it.copy(floatingPillEnabled = enabled) }
     }
 

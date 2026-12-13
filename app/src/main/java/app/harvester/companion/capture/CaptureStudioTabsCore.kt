@@ -178,14 +178,13 @@ fun CaptureBrainTab(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(palette.cyan.copy(alpha = 0.18f))
-                            .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                            .background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_BRAIN_24),
                             contentDescription = null,
-                            tint = palette.cyan,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -349,14 +348,17 @@ fun CaptureBrainTab(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = if (item.collected) palette.live.copy(alpha = 0.20f) else palette.amber.copy(alpha = 0.20f),
-                            border = BorderStroke(1.dp, (if (item.collected) palette.live else palette.amber).copy(alpha = 0.45f)),
+                            color = if (item.collected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (item.collected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline,
+                            ),
                             modifier = Modifier.size(22.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = if (item.collected) "✓" else "→",
-                                    color = if (item.collected) palette.live else palette.amber,
+                                    color = if (item.collected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -500,24 +502,23 @@ fun CaptureBrainTab(
 
 @Composable
 private fun BrainMetricTile(label: String, value: String, tint: Color, modifier: Modifier, onClick: () -> Unit) {
-    val dark = isCaptureDarkSurface()
-    val shape = RoundedCornerShape(14.dp)
-    Box(
+    val scheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(12.dp)
+    val nonZero = value != "0"
+    Surface(
+        shape = shape,
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, scheme.outline),
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(tint.copy(alpha = if (dark) 0.22f else 0.13f), tint.copy(alpha = if (dark) 0.09f else 0.05f)),
-                ),
-            )
-            .border(1.dp, tint.copy(alpha = if (dark) 0.42f else 0.28f), shape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 9.dp, horizontal = 6.dp),
-        contentAlignment = Alignment.Center,
+            .clickable(onClick = onClick),
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(value, color = tint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1)
+        Column(
+            modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(value, color = if (nonZero) scheme.primary else scheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = scheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1)
         }
     }
 }

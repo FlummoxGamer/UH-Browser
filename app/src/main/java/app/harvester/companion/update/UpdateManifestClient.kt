@@ -82,7 +82,11 @@ internal object UpdateManifestClient {
         return result
     }
 
-    private fun parseManifestJson(body: String, channel: UpdateChannel): UpdateManifestInfo? {
+    internal fun parseManifestJson(
+        body: String,
+        channel: UpdateChannel,
+        preferArm32Override: Boolean? = null,
+    ): UpdateManifestInfo? {
         return runCatching {
             val o = JSONObject(body)
             val vc = o.optInt("versionCode", 0)
@@ -90,7 +94,11 @@ internal object UpdateManifestClient {
             val arm64 = o.optString("apkUrlArm64", "")
             val arm32 = o.optString("apkUrlArm32", "")
             val fallback = o.optString("apkUrl", "")
-            val selected = UpdateMirrorResolver.selectAbiApkUrl(arm64, arm32, fallback)
+            val selected = if (preferArm32Override != null) {
+                if (preferArm32Override && arm32.isNotBlank()) arm32 else arm64.ifBlank { arm32.ifBlank { fallback } }
+            } else {
+                UpdateMirrorResolver.selectAbiApkUrl(arm64, arm32, fallback)
+            }
             val isArm32Selected = arm32.isNotBlank() && selected == arm32
             val selectedSha256 = if (isArm32Selected) {
                 o.optString("sha256Arm32", "")
@@ -102,12 +110,27 @@ internal object UpdateManifestClient {
             } else {
                 o.optLong("apkSizeBytes", 0L)
             }
-            val deltaObj = if (isArm32Selected) {
+            val patchesArray = if (isArm32Selected) {
+                o.optJSONArray("deltaPatchesArm32")
+            } else {
+                o.optJSONArray("deltaPatchesArm64")
+            }
+            val parsedList = ArrayList<UpdateDeltaPatchInfo>()
+            if (patchesArray != null) {
+                for (i in 0 until patchesArray.length()) {
+                    parseDeltaPatch(patchesArray.optJSONObject(i))?.let { parsedList.add(it) }
+                }
+            }
+            val legacyDeltaObj = if (isArm32Selected) {
                 o.optJSONObject("deltaPatchArm32")
             } else {
                 o.optJSONObject("deltaPatchArm64")
             }
-            val deltaInfo = parseDeltaPatch(deltaObj)
+            val legacyDelta = parseDeltaPatch(legacyDeltaObj)
+            if (legacyDelta != null && parsedList.none { it.fromVersionCode == legacyDelta.fromVersionCode && it.patchUrl == legacyDelta.patchUrl }) {
+                parsedList.add(0, legacyDelta)
+            }
+            val primaryDelta = parsedList.maxByOrNull { it.fromVersionCode } ?: legacyDelta
             if (vc > 0 && selected.isNotBlank()) {
                 UpdateManifestInfo(
                     versionCode = vc,
@@ -121,7 +144,8 @@ internal object UpdateManifestClient {
                     builtAt = o.optString("builtAt", ""),
                     apkSizeBytes = selectedSize,
                     channel = channel,
-                    deltaPatch = deltaInfo,
+                    deltaPatch = primaryDelta,
+                    deltaPatches = parsedList,
                 )
             } else {
                 null
@@ -209,31 +233,37 @@ internal object UpdateManifestClient {
         if (selected.isBlank()) return null
 
         val prefersArm64 = UpdateMirrorResolver.primaryAbi().startsWith("arm64", ignoreCase = true)
-        val deltaUrl = if (prefersArm64) newest.deltaUrlArm64 else newest.deltaUrlArm32
-        val baseRelease = if (newest.deltaFromVersionCode > 0 && deltaUrl.isNotBlank()) {
-            releases.firstOrNull {
-                it.versionCode == newest.deltaFromVersionCode &&
+        val synthesizedDeltas = ArrayList<UpdateDeltaPatchInfo>()
+        newest.deltaAssets.forEach { asset ->
+            val baseRel = releases.firstOrNull {
+                it.versionCode == asset.fromVersionCode &&
                     it.isPrerelease == wantPrerelease &&
                     it.sha256.length == 64
             }
-        } else {
-            null
+            if (baseRel != null && asset.patchUrl.isNotBlank() && asset.patchSha256.length == 64 && asset.patchSizeBytes > 0L) {
+                synthesizedDeltas.add(asset.copy(fromSha256 = baseRel.sha256))
+            }
         }
-        val synthesizedDelta = if (
-            baseRelease != null &&
-            deltaUrl.isNotBlank() &&
-            newest.deltaSha256.length == 64 &&
-            newest.deltaSizeBytes > 0L
-        ) {
-            UpdateDeltaPatchInfo(
-                fromVersionCode = newest.deltaFromVersionCode,
-                fromSha256 = baseRelease.sha256,
-                patchUrl = deltaUrl,
-                patchSizeBytes = newest.deltaSizeBytes,
-                patchSha256 = newest.deltaSha256,
-            )
-        } else {
-            null
+        if (synthesizedDeltas.isEmpty()) {
+            val deltaUrl = if (prefersArm64) newest.deltaUrlArm64 else newest.deltaUrlArm32
+            val baseRelease = if (newest.deltaFromVersionCode > 0 && deltaUrl.isNotBlank()) {
+                releases.firstOrNull {
+                    it.versionCode == newest.deltaFromVersionCode &&
+                        it.isPrerelease == wantPrerelease &&
+                        it.sha256.length == 64
+                }
+            } else null
+            if (baseRelease != null && deltaUrl.isNotBlank() && newest.deltaSha256.length == 64 && newest.deltaSizeBytes > 0L) {
+                synthesizedDeltas.add(
+                    UpdateDeltaPatchInfo(
+                        fromVersionCode = newest.deltaFromVersionCode,
+                        fromSha256 = baseRelease.sha256,
+                        patchUrl = deltaUrl,
+                        patchSizeBytes = newest.deltaSizeBytes,
+                        patchSha256 = newest.deltaSha256,
+                    ),
+                )
+            }
         }
 
         return UpdateManifestInfo(
@@ -248,7 +278,8 @@ internal object UpdateManifestClient {
             builtAt = newest.publishedAt,
             apkSizeBytes = newest.apkSizeBytes,
             channel = channel,
-            deltaPatch = synthesizedDelta,
+            deltaPatch = synthesizedDeltas.maxByOrNull { it.fromVersionCode },
+            deltaPatches = synthesizedDeltas,
         )
     }
 
@@ -403,6 +434,7 @@ internal object UpdateManifestClient {
         var deltaFromVc = 0
         var deltaSize = 0L
         var deltaSha = ""
+        val parsedDeltaAssets = ArrayList<UpdateDeltaPatchInfo>()
         val prefersArm64 = UpdateMirrorResolver.primaryAbi().startsWith("arm64", ignoreCase = true)
 
         if (assets != null) {
@@ -418,19 +450,35 @@ internal object UpdateManifestClient {
                     if (m != null) {
                         val fromCode = m.groupValues[1].toIntOrNull() ?: 0
                         val abi = m.groupValues[2].lowercase()
+                        val matchesAbi = (prefersArm64 && abi == "arm64-v8a") || (!prefersArm64 && abi == "armeabi-v7a")
+                        if (matchesAbi && fromCode > 0 && dlUrl.isNotBlank() && sz > 0L) {
+                            parsedDeltaAssets.add(
+                                UpdateDeltaPatchInfo(
+                                    fromVersionCode = fromCode,
+                                    fromSha256 = "",
+                                    patchUrl = dlUrl,
+                                    patchSizeBytes = sz,
+                                    patchSha256 = if (digest.length == 64) digest else "",
+                                ),
+                            )
+                        }
                         if (abi == "arm64-v8a") {
-                            deltaArm64Url = dlUrl
-                            if (prefersArm64) {
-                                deltaFromVc = fromCode
-                                deltaSize = sz
-                                if (digest.length == 64) deltaSha = digest
+                            if (fromCode >= deltaFromVc || deltaArm64Url.isBlank()) {
+                                deltaArm64Url = dlUrl
+                                if (prefersArm64) {
+                                    deltaFromVc = fromCode
+                                    deltaSize = sz
+                                    if (digest.length == 64) deltaSha = digest
+                                }
                             }
                         } else if (abi == "armeabi-v7a") {
-                            deltaArm32Url = dlUrl
-                            if (!prefersArm64) {
-                                deltaFromVc = fromCode
-                                deltaSize = sz
-                                if (digest.length == 64) deltaSha = digest
+                            if (fromCode >= deltaFromVc || deltaArm32Url.isBlank()) {
+                                deltaArm32Url = dlUrl
+                                if (!prefersArm64) {
+                                    deltaFromVc = fromCode
+                                    deltaSize = sz
+                                    if (digest.length == 64) deltaSha = digest
+                                }
                             }
                         }
                     }
@@ -481,6 +529,7 @@ internal object UpdateManifestClient {
             deltaFromVersionCode = deltaFromVc,
             deltaSizeBytes = deltaSize,
             deltaSha256 = deltaSha,
+            deltaAssets = parsedDeltaAssets,
         )
     }
 

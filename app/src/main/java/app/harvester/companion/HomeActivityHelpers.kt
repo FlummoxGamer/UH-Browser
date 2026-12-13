@@ -7,15 +7,23 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.view.View
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.LifecycleCoroutineScope
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.tabs.HomeTabLauncher
+import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.home.host.UhAppRouter
+import app.harvester.companion.home.host.UhHostViewIds
 import app.harvester.companion.home.host.UhRoute
 import app.harvester.companion.media.UhMediaController
+import app.harvester.companion.media.UhVideoPlayerActivity
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.UhSystemIconHelper
 import java.util.UUID
@@ -183,33 +191,86 @@ class HomePipController(
         }
     }
 
-    fun tryEnterPipIfVideoPlaying(isOnBrowserDestination: Boolean) {
+    fun tryEnterPipIfVideoPlaying(isOnBrowserDestination: Boolean, allowNativeHandoff: Boolean = false) {
         if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)) return
         if (!isOnBrowserDestination) return
+        if (activity.isFinishing || activity.isDestroyed || activity.isInPictureInPictureMode) return
         val tab = (activity.application as? UHApp)?.components?.store?.state?.selectedTab ?: return
 
-        if (UhMediaController.hasActivePlayingVideo(tab)) {
-            try {
-                GeckoWebExtensionBridge.setPipVideoIsolation(true)
-                browserViewModel.setPipMode(true)
-                val params = buildPipParams(isPlaying = true)
-                val entered = activity.enterPictureInPictureMode(params)
-                if (!entered) {
-                    GeckoWebExtensionBridge.setPipVideoIsolation(false)
-                    browserViewModel.setPipMode(false)
-                }
-            } catch (e: Exception) {
-                GeckoWebExtensionBridge.setPipVideoIsolation(false)
-                browserViewModel.setPipMode(false)
-                UHLog.w("media", "PiP entry skipped: ${e.message}")
+        if (!UhMediaController.hasActivePlayingVideo(tab)) return
+
+        val snap = UhMediaController.state.value
+        val preferNative = allowNativeHandoff &&
+            SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_PREFER_NATIVE_PIP, true)
+        if (preferNative && !tab.content.private) {
+            val streamCandidate = resolvePlayableStreamForPip(snap, tab.content.url)
+            if (streamCandidate != null) {
+                UhMediaController.exitWebFullscreenAndPause()
+                (activity.application as? UHApp)?.components?.useCases?.sessionUseCases?.exitFullscreen?.invoke(tab.id)
+                UhVideoPlayerActivity.launch(
+                    context = activity,
+                    streamUrl = streamCandidate.first,
+                    title = snap.title.ifBlank { tab.content.title }.ifBlank { "UH Player" },
+                    headers = streamCandidate.second,
+                    subtitleUrls = CaptureStudioEngine.state.value.subtitleTracks.map { it.url }.take(12),
+                    startPositionMs = snap.positionMs,
+                    syncBackOnClose = true,
+                    autoEnterPip = true,
+                )
+                return
             }
         }
+
+        try {
+            // Release forced landscape fullscreen & hidden system bars BEFORE entering PiP
+            // so Android SystemUI / launcher never glitches or freezes during PiP transition.
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity.window?.let { win ->
+                WindowInsetsControllerCompat(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
+            }
+            GeckoWebExtensionBridge.setPipVideoIsolation(true)
+            browserViewModel.setPipMode(true)
+            val params = buildPipParams(isPlaying = true)
+            val entered = activity.enterPictureInPictureMode(params)
+            if (!entered) {
+                GeckoWebExtensionBridge.setPipVideoIsolation(false)
+                browserViewModel.setPipMode(false)
+            }
+        } catch (e: Exception) {
+            GeckoWebExtensionBridge.setPipVideoIsolation(false)
+            browserViewModel.setPipMode(false)
+            UHLog.w("media", "PiP entry skipped: ${e.message}")
+        }
+    }
+
+    private fun resolvePlayableStreamForPip(
+        snap: app.harvester.companion.media.UhMediaSnapshot,
+        tabUrl: String,
+    ): Pair<String, Map<String, String>>? {
+        if (snap.streamUrl.startsWith("http://", true) || snap.streamUrl.startsWith("https://", true)) {
+            val hdrs = if (tabUrl.startsWith("http", true)) mapOf("Referer" to tabUrl) else emptyMap()
+            return snap.streamUrl to hdrs
+        }
+        val cap = CaptureStudioEngine.state.value
+        val direct = cap.mediaItems.lastOrNull { it.url.startsWith("http://", true) || it.url.startsWith("https://", true) }
+        if (direct != null) {
+            val hdrs = buildMap {
+                if (direct.referer.isNotBlank()) put("Referer", direct.referer)
+                else if (tabUrl.startsWith("http", true)) put("Referer", tabUrl)
+                if (direct.origin.isNotBlank()) put("Origin", direct.origin)
+            }
+            return direct.url to hdrs
+        }
+        return null
     }
 
     fun onPipModeChanged(active: Boolean) {
         isInPipMode = active
         browserViewModel.setPipMode(active)
         GeckoWebExtensionBridge.setPipVideoIsolation(active)
+        if (!active) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
 
     private fun buildPipParams(isPlaying: Boolean): PictureInPictureParams {
@@ -238,6 +299,15 @@ class HomePipController(
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(UhMediaController.resolveActiveVideoAspectRatio())
             .setActions(listOf(replayAction, playPauseAction, forwardAction))
+
+        val hostView = activity.findViewById<View>(UhHostViewIds.PERSISTENT_BROWSER_CONTAINER)
+        if (hostView != null && hostView.width > 0 && hostView.height > 0) {
+            val rect = Rect()
+            hostView.getGlobalVisibleRect(rect)
+            if (!rect.isEmpty) {
+                builder.setSourceRectHint(rect)
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setSeamlessResizeEnabled(true)

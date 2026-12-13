@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -61,6 +62,13 @@ class UhMediaSessionService : Service() {
     private lateinit var mediaSession: MediaSessionCompat
     private var noisyReceiverRegistered = false
     private var isForeground = false
+
+    private var lastMetadataKey: String = ""
+    private var lastNotificationKey: String = ""
+    private var lastStatePlaying: Boolean? = null
+    private var lastStatePosMs: Long = 0L
+    private var lastStateRate: Float = 1f
+    private var lastStateElapsedMs: Long = 0L
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -166,6 +174,14 @@ class UhMediaSessionService : Service() {
 
     private fun renderSnapshot(snapshot: UhMediaSnapshot) {
         updateMediaSession(snapshot)
+        val artHash = if (!snapshot.isPrivate && snapshot.artworkBitmap != null) System.identityHashCode(snapshot.artworkBitmap) else 0
+        val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
+        val fgMismatch = (snapshot.isPlaying && !isForeground) || (!snapshot.isPlaying && isForeground)
+        if (notifKey == lastNotificationKey && !fgMismatch) {
+            return
+        }
+        lastNotificationKey = notifKey
+
         val notification = buildNotification(snapshot)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
@@ -207,6 +223,9 @@ class UhMediaSessionService : Service() {
 
     private fun teardownNotificationAndStop() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        lastMetadataKey = ""
+        lastNotificationKey = ""
+        lastStatePlaying = null
         try {
             if (isForeground) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -218,21 +237,50 @@ class UhMediaSessionService : Service() {
     }
 
     private fun updateMediaSession(snapshot: UhMediaSnapshot) {
-        val metadataBuilder = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, snapshot.title.ifBlank { "Playing Media" })
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, snapshot.artist.ifBlank { "UH Browser" })
-            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, snapshot.title.ifBlank { "Playing Media" })
-            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, snapshot.artist.ifBlank { "UH Browser" })
-
-        if (snapshot.durationMs > 0L) {
-            metadataBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, snapshot.durationMs)
-        }
+        val title = snapshot.title.ifBlank { "Playing Media" }
+        val artist = snapshot.artist.ifBlank { "UH Browser" }
         val art = snapshot.artworkBitmap
-        if (!snapshot.isPrivate && art != null && !art.isRecycled) {
-            metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
-            metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, art)
+        val artHash = if (!snapshot.isPrivate && art != null && !art.isRecycled) System.identityHashCode(art) else 0
+        val metaKey = "$title|$artist|${snapshot.durationMs}|${snapshot.isPrivate}|$artHash"
+        if (metaKey != lastMetadataKey) {
+            lastMetadataKey = metaKey
+            val metadataBuilder = MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
+
+            if (snapshot.durationMs > 0L) {
+                metadataBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, snapshot.durationMs)
+            }
+            if (!snapshot.isPrivate && art != null && !art.isRecycled) {
+                metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art)
+                metadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, art)
+            }
+            mediaSession.setMetadata(metadataBuilder.build())
         }
-        mediaSession.setMetadata(metadataBuilder.build())
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val safePos = snapshot.positionMs.coerceAtLeast(0L)
+        val safeRate = if (snapshot.isPlaying) snapshot.playbackRate.coerceIn(0.25f, 4.0f) else 0f
+        if (!UhMediaTimingPolicy.shouldPushPlaybackState(
+                prevIsPlaying = lastStatePlaying,
+                prevPosMs = lastStatePosMs,
+                prevRate = lastStateRate,
+                prevPushedElapsedMs = lastStateElapsedMs,
+                nextIsPlaying = snapshot.isPlaying,
+                nextPosMs = safePos,
+                nextRate = safeRate,
+                nowElapsedMs = nowElapsed,
+            )
+        ) {
+            return
+        }
+
+        lastStatePlaying = snapshot.isPlaying
+        lastStatePosMs = safePos
+        lastStateRate = safeRate
+        lastStateElapsedMs = nowElapsed
 
         val supportedActions = PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
@@ -248,24 +296,31 @@ class UhMediaSessionService : Service() {
             .setActions(supportedActions)
             .setState(
                 if (snapshot.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                snapshot.positionMs.coerceAtLeast(0L),
-                if (snapshot.isPlaying) snapshot.playbackRate.coerceAtLeast(0.5f) else 0f,
+                safePos,
+                safeRate,
+                nowElapsed,
             )
             .build()
         mediaSession.setPlaybackState(playbackState)
     }
 
     private fun buildNotification(snapshot: UhMediaSnapshot): Notification {
-        val openTabIntent = Intent(this, HomeActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (snapshot.tabId.isNotBlank()) {
-                putExtra(HomeActivity.EXTRA_SELECT_TAB_ID, snapshot.tabId)
+        val openIntent = if (snapshot.isNativePlayer) {
+            Intent(this, UhVideoPlayerActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            }
+        } else {
+            Intent(this, HomeActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (snapshot.tabId.isNotBlank()) {
+                    putExtra(HomeActivity.EXTRA_SELECT_TAB_ID, snapshot.tabId)
+                }
             }
         }
         val contentPendingIntent = PendingIntent.getActivity(
             this,
-            100,
-            openTabIntent,
+            if (snapshot.isNativePlayer) 109 else 100,
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 

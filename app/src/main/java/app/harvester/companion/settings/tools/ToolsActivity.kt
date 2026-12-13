@@ -9,7 +9,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -53,9 +51,11 @@ import app.harvester.companion.capture.CaptureBrainTab
 import app.harvester.companion.capture.CaptureCodeViewerSheet
 import app.harvester.companion.capture.CaptureExplorerTab
 import app.harvester.companion.capture.CaptureExportDialog
+import app.harvester.companion.capture.CaptureGuideAction
 import app.harvester.companion.capture.CaptureLabTab
 import app.harvester.companion.capture.CaptureNetworkTab
 import app.harvester.companion.capture.CaptureStudioEngine
+import app.harvester.companion.capture.CaptureStudioGuideDialog
 import app.harvester.companion.capture.CapturedNetworkEntry
 import app.harvester.companion.capture.CapturedSourceMap
 import app.harvester.companion.capture.CustomReplayEditorSheet
@@ -69,13 +69,16 @@ import app.harvester.companion.capture.SessionCompareSheet
 import app.harvester.companion.capture.SessionDiffSummary
 import app.harvester.companion.capture.SessionSaveDialog
 import app.harvester.companion.capture.SourceMapViewerSheet
-import app.harvester.companion.capture.captureStudioBackdropBrush
 import app.harvester.companion.capture.rememberCapturePalette
 import app.harvester.companion.theme.UHTheme
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 
 class ToolsActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_INITIAL_TAB = "uh_capture_initial_tab"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,15 +88,18 @@ class ToolsActivity : AppCompatActivity() {
         )
         CaptureStudioEngine.init(this)
         CaptureStudioEngine.refreshSavedSessions(this)
+        val startTab = intent.getIntExtra(EXTRA_INITIAL_TAB, 0).coerceIn(0, 3)
 
         setContent {
             UHTheme {
                 val context = LocalContext.current
+                val scheme = MaterialTheme.colorScheme
                 val palette = rememberCapturePalette()
                 val state by CaptureStudioEngine.state.collectAsState()
-                var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+                var selectedTab by rememberSaveable { mutableIntStateOf(startTab) }
                 var explorerCategory by rememberSaveable { mutableStateOf("All") }
                 var showExportDialog by remember { mutableStateOf(false) }
+                var showGuideDialog by remember { mutableStateOf(false) }
                 var showSaveSessionDialog by remember { mutableStateOf(false) }
                 var showResetConfirm by remember { mutableStateOf(false) }
                 var inspectedEntry by remember { mutableStateOf<CapturedNetworkEntry?>(null) }
@@ -114,6 +120,33 @@ class ToolsActivity : AppCompatActivity() {
                     CaptureExportDialog(onDismiss = { showExportDialog = false })
                 }
 
+                if (showGuideDialog) {
+                    CaptureStudioGuideDialog(
+                        onDismiss = { showGuideDialog = false },
+                        onAction = { action ->
+                            when (action) {
+                                CaptureGuideAction.START_RECORDING -> {
+                                    CaptureStudioEngine.start(context)
+                                    selectedTab = 0
+                                }
+                                CaptureGuideAction.TOGGLE_PILL -> {
+                                    CaptureStudioEngine.setFloatingPillEnabled(true)
+                                    if (!state.active) CaptureStudioEngine.start(context)
+                                    Toast.makeText(context, "Floating Live Pill enabled", Toast.LENGTH_SHORT).show()
+                                }
+                                CaptureGuideAction.OPEN_BRAIN -> selectedTab = 0
+                                CaptureGuideAction.OPEN_EXPLORER -> selectedTab = 1
+                                CaptureGuideAction.OPEN_NETWORK -> selectedTab = 2
+                                CaptureGuideAction.OPEN_LAB -> selectedTab = 3
+                                CaptureGuideAction.OPEN_EXPORT -> {
+                                    if (state.totalCapturedCount > 0) showExportDialog = true
+                                    else Toast.makeText(context, "Start recording first to export data", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                    )
+                }
+
                 if (showSaveSessionDialog) {
                     val defaultHost = state.networkEntries.firstOrNull { it.host.isNotBlank() }?.host ?: state.sessionId
                     SessionSaveDialog(
@@ -127,12 +160,12 @@ class ToolsActivity : AppCompatActivity() {
                         title = "Clear capture session?",
                         subtitle = "Active telemetry & temporary disk spool",
                         iconId = UhIconId.UH_IC_DELETE_24,
-                        accent = palette.error,
+                        accent = scheme.error,
                         onDismiss = { showResetConfirm = false },
                         body = {
                             Text(
                                 text = "Clears captured requests, streams, subtitles, scripts, selectors, cookies, and temporary spool data for the current session.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = scheme.onSurfaceVariant,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
                             )
@@ -144,14 +177,13 @@ class ToolsActivity : AppCompatActivity() {
                             ) {
                                 GlassActionButton(
                                     label = "Cancel",
-                                    tint = palette.primary,
                                     modifier = Modifier.weight(1f),
                                     onClick = { showResetConfirm = false },
                                 )
                                 GlassActionButton(
                                     label = "Clear",
                                     iconId = UhIconId.UH_IC_DELETE_24,
-                                    tint = palette.error,
+                                    tint = scheme.error,
                                     filled = true,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
@@ -216,48 +248,36 @@ class ToolsActivity : AppCompatActivity() {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(captureStudioBackdropBrush(palette))
+                        .background(scheme.background)
                         .statusBarsPadding()
                         .navigationBarsPadding(),
                 ) {
-                    // Adaptive Sci-Fi Live Telemetry Header
+                    // Minimalist UH Top Header with Guide, Export, Clear
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = { finish() }, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = { finish() }, modifier = Modifier.size(42.dp)) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_BACK_24),
                                 contentDescription = "Back",
-                                tint = MaterialTheme.colorScheme.onSurface,
+                                tint = scheme.onSurface,
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            (if (state.active) palette.live else palette.primary).copy(alpha = 0.24f),
-                                            palette.cyan.copy(alpha = 0.14f),
-                                        ),
-                                    ),
-                                )
-                                .border(
-                                    1.dp,
-                                    (if (state.active) palette.live else palette.primary).copy(alpha = 0.55f),
-                                    RoundedCornerShape(11.dp),
-                                ),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (state.active) scheme.primaryContainer else scheme.surfaceContainerHigh),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_STUDIO_24),
                                 contentDescription = null,
-                                tint = if (state.active) palette.live else palette.primary,
-                                modifier = Modifier.size(19.dp),
+                                tint = if (state.active) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                         Spacer(Modifier.width(9.dp))
@@ -268,7 +288,7 @@ class ToolsActivity : AppCompatActivity() {
                             ) {
                                 Text(
                                     text = "Capture Studio",
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = scheme.onSurface,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -276,43 +296,53 @@ class ToolsActivity : AppCompatActivity() {
                                 )
                                 SciFiSignalRing(
                                     active = state.active,
-                                    accent = palette.live,
-                                    size = 16.dp,
+                                    accent = palette.liveDot,
+                                    size = 14.dp,
                                 )
                             }
                             Text(
                                 text = if (state.active) {
-                                    "LIVE • ${state.networkEntries.size} req · ${state.mediaItems.size} streams · ${state.subtitleTracks.size} subs"
+                                    "Live · ${state.networkEntries.size} req · ${state.mediaItems.size} streams · ${state.subtitleTracks.size} subs"
                                 } else if (state.totalCapturedCount > 0) {
-                                    "STANDBY • ${state.networkEntries.size} req · ${state.mediaItems.size} streams captured"
+                                    "Standby · ${state.networkEntries.size} req · ${state.mediaItems.size} streams captured"
                                 } else {
                                     "Smart Site Inspector"
                                 },
-                                color = if (state.active) palette.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = scheme.onSurfaceVariant,
                                 fontSize = 11.sp,
-                                fontWeight = if (state.active) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         IconButton(
+                            onClick = { showGuideDialog = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_GUIDE_24),
+                                contentDescription = "Visual Guide",
+                                tint = scheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
                             onClick = { showExportDialog = true },
                             enabled = state.totalCapturedCount > 0,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_EXPORT_24),
                                 contentDescription = "Export",
-                                tint = if (state.totalCapturedCount > 0) palette.cyan else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                modifier = Modifier.size(21.dp),
+                                tint = if (state.totalCapturedCount > 0) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                        IconButton(onClick = { showResetConfirm = true }, modifier = Modifier.size(44.dp)) {
+                        IconButton(onClick = { showResetConfirm = true }, modifier = Modifier.size(40.dp)) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_DELETE_24),
                                 contentDescription = "Clear Session",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
@@ -321,12 +351,12 @@ class ToolsActivity : AppCompatActivity() {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                                color = palette.cyan,
-                                trackColor = palette.primary.copy(alpha = 0.16f),
+                                color = scheme.primary,
+                                trackColor = scheme.surfaceContainerHigh,
                             )
                             Text(
                                 text = label,
-                                color = palette.cyan,
+                                color = scheme.primary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -334,16 +364,11 @@ class ToolsActivity : AppCompatActivity() {
                         }
                     }
 
-                    // Glowing 4-Tab Adaptive Sci-Fi Navigation Rail
+                    // Minimalist UH 4-Tab Navigation Rail (same layout)
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = palette.cardFill,
-                        border = BorderStroke(
-                            1.dp,
-                            Brush.horizontalGradient(
-                                listOf(palette.primary.copy(alpha = 0.42f), palette.cyan.copy(alpha = 0.25f), palette.primary.copy(alpha = 0.35f)),
-                            ),
-                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        color = scheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, scheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -355,20 +380,12 @@ class ToolsActivity : AppCompatActivity() {
                             studioTabs.forEachIndexed { idx, (label, iconId) ->
                                 val selected = selectedTab == idx
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) palette.primary.copy(alpha = if (palette.isDark) 0.26f else 0.16f) else ComposeColor.Transparent,
-                                    border = if (selected) {
-                                        BorderStroke(
-                                            1.dp,
-                                            Brush.horizontalGradient(listOf(palette.primary.copy(alpha = 0.80f), palette.cyan.copy(alpha = 0.65f))),
-                                        )
-                                    } else {
-                                        null
-                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) scheme.primaryContainer else ComposeColor.Transparent,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .heightIn(min = 40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable { selectedTab = idx },
                                 ) {
                                     Row(
@@ -379,13 +396,13 @@ class ToolsActivity : AppCompatActivity() {
                                         Icon(
                                             painter = uhIconPainter(iconId),
                                             contentDescription = null,
-                                            tint = if (selected) palette.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
                                             modifier = Modifier.size(15.dp),
                                         )
                                         Spacer(Modifier.width(4.dp))
                                         Text(
                                             text = label,
-                                            color = if (selected) palette.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
                                             fontSize = 11.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1,

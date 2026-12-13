@@ -247,21 +247,39 @@ internal object UpdatePrefs {
                 put("apkSizeBytes", info.apkSizeBytes)
                 put("channel", info.channel.id)
                 put("deltaEligible", info.deltaEligible)
+                put("deltaStatusReason", info.deltaStatusReason)
                 info.deltaPatch?.let { d ->
-                    put(
-                        "deltaPatch",
-                        JSONObject().apply {
-                            put("fromVersionCode", d.fromVersionCode)
-                            put("fromSha256", d.fromSha256)
-                            put("patchUrl", d.patchUrl)
-                            put("patchSizeBytes", d.patchSizeBytes)
-                            put("patchSha256", d.patchSha256)
-                        },
-                    )
+                    put("deltaPatch", deltaToJson(d))
+                }
+                val patches = info.allDeltaCandidates()
+                if (patches.isNotEmpty()) {
+                    val arr = org.json.JSONArray()
+                    patches.forEach { arr.put(deltaToJson(it)) }
+                    put("deltaPatches", arr)
                 }
             }
             SettingsPrefs.setString(ctx, K_CACHED_MANIFEST_JSON, obj.toString())
         }
+    }
+
+    private fun deltaToJson(d: UpdateDeltaPatchInfo): JSONObject = JSONObject().apply {
+        put("fromVersionCode", d.fromVersionCode)
+        put("fromSha256", d.fromSha256)
+        put("patchUrl", d.patchUrl)
+        put("patchSizeBytes", d.patchSizeBytes)
+        put("patchSha256", d.patchSha256)
+    }
+
+    private fun jsonToDelta(d: JSONObject?): UpdateDeltaPatchInfo? {
+        if (d == null) return null
+        val fromVc = d.optInt("fromVersionCode", 0)
+        val fromSha = d.optString("fromSha256", "")
+        val patchUrl = d.optString("patchUrl", "")
+        val patchSize = d.optLong("patchSizeBytes", 0L)
+        val patchSha = d.optString("patchSha256", "")
+        return if (fromVc > 0 && fromSha.length == 64 && patchUrl.isNotBlank() && patchSize > 0L && patchSha.length == 64) {
+            UpdateDeltaPatchInfo(fromVc, fromSha, patchUrl, patchSize, patchSha)
+        } else null
     }
 
     fun loadCachedManifest(ctx: Context): UpdateManifestInfo? {
@@ -272,18 +290,16 @@ internal object UpdatePrefs {
             val vc = obj.optInt("versionCode", 0)
             val selected = obj.optString("selectedApkUrl", "")
             if (vc <= 0 || selected.isBlank()) return@runCatching null
-            val deltaObj = obj.optJSONObject("deltaPatch")
-            val delta = deltaObj?.let { d ->
-                val fromVc = d.optInt("fromVersionCode", 0)
-                val fromSha = d.optString("fromSha256", "")
-                val patchUrl = d.optString("patchUrl", "")
-                val patchSize = d.optLong("patchSizeBytes", 0L)
-                val patchSha = d.optString("patchSha256", "")
-                if (fromVc > 0 && fromSha.length == 64 && patchUrl.isNotBlank() && patchSize > 0L && patchSha.length == 64) {
-                    UpdateDeltaPatchInfo(fromVc, fromSha, patchUrl, patchSize, patchSha)
-                } else {
-                    null
+            val delta = jsonToDelta(obj.optJSONObject("deltaPatch"))
+            val deltaList = ArrayList<UpdateDeltaPatchInfo>()
+            val arr = obj.optJSONArray("deltaPatches")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    jsonToDelta(arr.optJSONObject(i))?.let { deltaList.add(it) }
                 }
+            }
+            if (delta != null && deltaList.none { it.fromVersionCode == delta.fromVersionCode && it.patchUrl == delta.patchUrl }) {
+                deltaList.add(0, delta)
             }
             UpdateManifestInfo(
                 versionCode = vc,
@@ -297,8 +313,10 @@ internal object UpdatePrefs {
                 builtAt = obj.optString("builtAt", ""),
                 apkSizeBytes = obj.optLong("apkSizeBytes", 0L),
                 channel = UpdateChannel.fromId(obj.optString("channel", "")),
-                deltaPatch = delta,
+                deltaPatch = delta ?: deltaList.firstOrNull(),
+                deltaPatches = deltaList,
                 deltaEligible = obj.optBoolean("deltaEligible", false),
+                deltaStatusReason = obj.optString("deltaStatusReason", ""),
             )
         }.getOrNull()
     }

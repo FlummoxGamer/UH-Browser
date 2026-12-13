@@ -336,6 +336,14 @@
                     }
                     break;
                 }
+                case "EXIT_FULLSCREEN_AND_PAUSE":
+                    try { el.pause(); } catch (_e) {}
+                    try {
+                        if (document.fullscreenElement && document.exitFullscreen) {
+                            document.exitFullscreen().catch(() => {});
+                        }
+                    } catch (_e) {}
+                    break;
                 case "REQUEST_MEDIA_SNAPSHOT":
                     reportMediaStateNow();
                     return;
@@ -344,8 +352,8 @@
         } catch (_e) {}
     }
 
-    // Non-destructive CSS PiP isolation: keeps <video> in place inside its SPA/player DOM
-    // so MediaSource, React/Vue bindings, and controls never break on enter/exit.
+    // Safe non-destructive PiP framing: brings <video> cleanly above page chrome without
+    // hiding body * (which breaks Shadow DOM & iframe-hosted video elements and causes black PiP).
     function setPipVideoIsolation(enable) {
         const styleId = "__uh_pip_isolation_style";
         if (enable) {
@@ -365,18 +373,21 @@
                 styleEl.id = styleId;
                 styleEl.textContent = [
                     "html.__uh_pip_active, html.__uh_pip_active body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: #000000 !important; }",
-                    "html.__uh_pip_active body * { visibility: hidden !important; }",
-                    "html.__uh_pip_active .__uh_pip_ancestor { visibility: visible !important; transform: none !important; filter: none !important; clip-path: none !important; contain: none !important; overflow: visible !important; z-index: 2147483646 !important; }",
+                    "html.__uh_pip_active .__uh_pip_ancestor { transform: none !important; filter: none !important; clip-path: none !important; contain: none !important; overflow: visible !important; z-index: 2147483646 !important; }",
                     ".__uh_pip_video_only { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; background: #000000 !important; margin: 0 !important; padding: 0 !important; transform: none !important; visibility: visible !important; opacity: 1 !important; z-index: 2147483647 !important; }"
                 ].join("\n");
                 (document.head || document.documentElement).appendChild(styleEl);
             }
 
-            let cur = video.parentElement;
-            while (cur && cur !== document.documentElement) {
-                cur.classList.add("__uh_pip_ancestor");
-                pipSavedAncestors.push(cur);
-                cur = cur.parentElement;
+            let cur = video.parentElement || (video.getRootNode && video.getRootNode().host) || null;
+            let guard = 0;
+            while (cur && cur !== document.documentElement && guard < 40) {
+                guard++;
+                if (cur.classList) {
+                    cur.classList.add("__uh_pip_ancestor");
+                    pipSavedAncestors.push(cur);
+                }
+                cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
             }
             document.documentElement.classList.add("__uh_pip_active");
             video.classList.add("__uh_pip_video_only");
