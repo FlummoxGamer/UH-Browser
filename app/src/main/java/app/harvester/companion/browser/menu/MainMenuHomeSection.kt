@@ -74,7 +74,7 @@ internal fun MainMenuHomeContent(
                     onClick = onScripts
                 )
                 MenuCompactGridTile(
-                    iconRes = UhIconId.IC_TOOLS,
+                    iconRes = UhIconId.UH_IC_CAPTURE_STUDIO_24,
                     label = "Capture",
                     isActive = isCaptureActive,
                     isErrorTint = isCaptureActive,

@@ -27,8 +27,10 @@ import app.harvester.companion.settings.components.UhSettingsCardGroup
 import app.harvester.companion.settings.components.UhSettingsDivider
 import app.harvester.companion.settings.components.UhSettingsScaffold
 import app.harvester.companion.settings.data.ManageDataActivity
+import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.settings.privacy.PrivacyGuardActivity
 import app.harvester.companion.settings.tools.LogsActivity
+import app.harvester.companion.settings.tools.ToolsActivity
 import app.harvester.companion.settings.update.SystemUpdateActivity
 import app.harvester.companion.settings.video.VideoOptionsActivity
 import app.harvester.companion.theme.UHTheme
@@ -46,6 +48,7 @@ class SettingsActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         UpdateRepository.init(this)
+        CaptureStudioEngine.init(this)
 
         setContent {
             UHTheme {
@@ -54,6 +57,7 @@ class SettingsActivity : AppCompatActivity() {
                 val updateBadgeVisible by UpdateRepository.updateBadgeVisible.collectAsState()
                 val updateManifest by UpdateRepository.manifest.collectAsState()
                 val downloadState by UpdateRepository.downloadState.collectAsState()
+                val captureState by CaptureStudioEngine.state.collectAsState()
 
                 if (showDownloadSettings) {
                     UhDownloadSettingsScreen(onBack = { showDownloadSettings = false })
@@ -102,6 +106,23 @@ class SettingsActivity : AppCompatActivity() {
                                 insideCard = true,
                                 onClick = {
                                     context.startActivity(Intent(context, ExtensionsActivity::class.java))
+                                }
+                            )
+                            UhSettingsDivider()
+                            val captureSubtitle = when {
+                                captureState.active -> "Live • ${captureState.networkEntries.size} requests · ${captureState.mediaItems.size} streams"
+                                captureState.totalCapturedCount > 0 -> "${captureState.networkEntries.size} requests · ${captureState.mediaItems.size} streams captured"
+                                else -> "Inspect streams, links & site structure"
+                            }
+                            SettingsRow(
+                                title = "Capture Studio",
+                                subtitle = captureSubtitle,
+                                iconRes = UhIconId.UH_IC_CAPTURE_STUDIO_24,
+                                showChevron = true,
+                                showBadgeDot = captureState.active,
+                                insideCard = true,
+                                onClick = {
+                                    context.startActivity(Intent(context, ToolsActivity::class.java))
                                 }
                             )
                             UhSettingsDivider()

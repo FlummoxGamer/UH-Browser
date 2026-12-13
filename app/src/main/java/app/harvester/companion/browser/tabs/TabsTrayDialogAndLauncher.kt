@@ -61,6 +61,10 @@ object HomeTabLauncher {
         val effectivePrivate = isPrivate ?: (currentTab?.content?.private == true)
 
         viewModel.setPendingUrl(url)
+        val shouldHoldHome = router.currentRoute is UhRoute.Home
+        if (shouldHoldHome) {
+            viewModel.setHoldingHomeForFirstPaint(true)
+        }
 
         val canReuseBlankTab = currentTab != null &&
             currentTab.content.private == effectivePrivate &&
@@ -98,7 +102,6 @@ object HomeTabLauncher {
             components.releaseWarmPreloadSession()
         }, 1_500L)
 
-        val shouldHoldHome = router.currentRoute is UhRoute.Home
         router.navigateToBrowser(
             deferRevealUntilFirstPaint = shouldHoldHome,
             targetTabId = launchedTabId,

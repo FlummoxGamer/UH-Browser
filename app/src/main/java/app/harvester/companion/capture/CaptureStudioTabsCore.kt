@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +32,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -66,8 +67,10 @@ fun CaptureBrainTab(
     onJumpToExplorer: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = rememberCapturePalette()
     val scope = rememberCoroutineScope()
     val brain = remember(
+        state.sessionId,
         state.active,
         state.networkEntries.size,
         state.mediaItems.size,
@@ -75,48 +78,41 @@ fun CaptureBrainTab(
         state.domSnapshots.size,
         state.cookiesByHost.size,
         state.journeyNodes.size,
+        state.hookEvents.size,
+        state.pickedSelectors.size,
     ) {
         CaptureSiteBrain.analyze(context, state)
     }
 
-    val liveGreen = Color(0xFF34D399)
-    val accentCyan = Color(0xFF38BDF8)
-    val amber = Color(0xFFF59E0B)
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 1. Live Session Control Deck
         item(key = "control_deck") {
             GlassCard(
-                accentColor = if (state.active) liveGreen else MaterialTheme.colorScheme.primary,
-                highlighted = state.active,
+                accentColor = if (state.active) palette.live else palette.primary,
+                highlighted = true,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    SciFiSignalRing(
+                        active = state.active,
+                        accent = palette.live,
+                        size = 28.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(if (state.active) liveGreen else MaterialTheme.colorScheme.onSurfaceVariant),
-                            )
-                            Text(
-                                text = if (state.active) "Recording Live" else "Standby",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = if (state.active) "Recording Live" else "Standby Mode",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = if (brain.primaryHost.isNotBlank()) brain.primaryHost else "Start capture, then browse or play media",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (state.active) palette.live else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -124,8 +120,8 @@ fun CaptureBrainTab(
                     }
                     GlassActionButton(
                         label = if (state.active) "Stop" else "Start",
-                        iconId = if (state.active) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
-                        tint = if (state.active) MaterialTheme.colorScheme.error else liveGreen,
+                        iconId = if (state.active) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_CAPTURE_RADAR_24,
+                        tint = if (state.active) palette.error else palette.live,
                         filled = true,
                         onClick = {
                             if (state.active) CaptureStudioEngine.stop()
@@ -136,17 +132,18 @@ fun CaptureBrainTab(
 
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    BrainMetricTile("Requests", "${state.networkEntries.size}", MaterialTheme.colorScheme.primary, Modifier.weight(1f)) { onJumpToExplorer("API") }
-                    BrainMetricTile("Streams", "${state.mediaItems.size}", liveGreen, Modifier.weight(1f)) { onJumpToExplorer("Streams") }
-                    BrainMetricTile("Subtitles", "${state.subtitleTracks.size}", accentCyan, Modifier.weight(1f)) { onJumpToExplorer("Subtitles") }
-                    BrainMetricTile("Downloads", "${brain.downloadLinksCount}", amber, Modifier.weight(1f)) { onJumpToExplorer("Downloads") }
+                    BrainMetricTile("Requests", "${state.networkEntries.size}", palette.primary, Modifier.weight(1f)) { onJumpToExplorer("API") }
+                    BrainMetricTile("Streams", "${state.mediaItems.size}", palette.live, Modifier.weight(1f)) { onJumpToExplorer("Streams") }
+                    BrainMetricTile("Subtitles", "${state.subtitleTracks.size}", palette.cyan, Modifier.weight(1f)) { onJumpToExplorer("Subtitles") }
+                    BrainMetricTile("Downloads", "${brain.downloadLinksCount}", palette.amber, Modifier.weight(1f)) { onJumpToExplorer("Downloads") }
                 }
 
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     GlassActionButton(
                         label = "Snapshot",
-                        iconId = UhIconId.UH_IC_CAMERA_24,
+                        iconId = UhIconId.UH_IC_CAPTURE_SNAPSHOT_24,
+                        tint = palette.primary,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             CaptureStudioEngine.triggerActiveTabSnapshot()
@@ -155,15 +152,16 @@ fun CaptureBrainTab(
                     )
                     GlassActionButton(
                         label = "Save",
-                        iconId = UhIconId.UH_IC_STORAGE_24,
+                        iconId = UhIconId.UH_IC_CAPTURE_SAVE_24,
+                        tint = palette.violet,
                         enabled = state.totalCapturedCount > 0,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenSaveSession,
                     )
                     GlassActionButton(
                         label = "Export",
-                        iconId = UhIconId.UH_IC_DOWNLOADS_24,
-                        tint = accentCyan,
+                        iconId = UhIconId.UH_IC_CAPTURE_EXPORT_24,
+                        tint = palette.cyan,
                         enabled = state.totalCapturedCount > 0,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenExport,
@@ -172,53 +170,85 @@ fun CaptureBrainTab(
             }
         }
 
-        // 2. Smart Site Brain Intelligence Card
+        // 2. Smart Site Brain Intelligence Card with Interactive Checklist
         item(key = "smart_brain") {
-            GlassCard(accentColor = accentCyan, highlighted = true) {
+            GlassCard(accentColor = palette.cyan, highlighted = true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.cyan.copy(alpha = 0.18f))
+                            .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_BRAIN_24),
+                            contentDescription = null,
+                            tint = palette.cyan,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "SMART SITE BRAIN",
-                            color = accentCyan,
+                            color = palette.cyan,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.sp,
                         )
-                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = brain.archetypeLabel,
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    GlassBadge("${brain.progressPercent}% Ready", if (brain.progressPercent >= 80) liveGreen else accentCyan)
+                    GlassBadge("${brain.progressPercent}% Ready", if (brain.progressPercent >= 80) palette.live else palette.cyan)
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 LinearProgressIndicator(
                     progress = { brain.progressPercent / 100f },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                    color = if (brain.progressPercent >= 80) liveGreen else accentCyan,
-                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f),
+                    color = if (brain.progressPercent >= 80) palette.live else palette.cyan,
+                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Next Step: ${brain.nextStepHint}",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Next: ${brain.nextStepHint}",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (brain.progressPercent >= 80 && state.totalCapturedCount > 0) {
+                        GlassMicroChip(
+                            label = "Export",
+                            iconId = UhIconId.UH_IC_CAPTURE_EXPORT_24,
+                            tint = palette.live,
+                            filled = true,
+                            onClick = onOpenExport,
+                        )
+                    }
+                }
 
-                // Detected Stack Chips
+                // Detected Stack Badges
                 val stackTags = buildList {
-                    brain.detectedPlayers.forEach { add("Player: $it" to liveGreen) }
-                    brain.detectedCdns.forEach { add("CDN: $it" to accentCyan) }
-                    brain.detectedHosters.forEach { add("Hoster: $it" to amber) }
-                    brain.detectedWafs.forEach { add("WAF: $it" to MaterialTheme.colorScheme.error) }
-                    if (brain.serverMirrors.size >= 2) add("${brain.serverMirrors.size} Mirrors" to MaterialTheme.colorScheme.primary)
-                    if (brain.audioStreamsCount > 0) add("${brain.audioStreamsCount} Audio" to liveGreen)
-                    if (brain.subtitleLanguages.isNotEmpty()) add("Subs: ${brain.subtitleLanguages.take(3).joinToString(",")}" to accentCyan)
+                    brain.detectedPlayers.forEach { add("Player: $it" to palette.live) }
+                    brain.detectedCdns.forEach { add("CDN: $it" to palette.cyan) }
+                    brain.detectedHosters.forEach { add("Hoster: $it" to palette.amber) }
+                    brain.detectedWafs.forEach { add("WAF: $it" to palette.error) }
+                    if (brain.serverMirrors.size >= 2) add("${brain.serverMirrors.size} Mirrors" to palette.primary)
+                    if (brain.audioStreamsCount > 0) add("${brain.audioStreamsCount} Audio" to palette.live)
+                    if (brain.subtitleLanguages.isNotEmpty()) add("Subs: ${brain.subtitleLanguages.take(3).joinToString(",")}" to palette.cyan)
                 }
                 if (stackTags.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
@@ -230,80 +260,179 @@ fun CaptureBrainTab(
                     }
                 }
 
+                // Interactive Checklist with 1-Tap Action Triggers
                 Spacer(Modifier.height(12.dp))
                 brain.checklist.forEach { item ->
+                    val actionSpec: Triple<String, Int, () -> Unit> = when (item.id) {
+                        "streams" -> if (item.collected && state.mediaItems.isNotEmpty()) {
+                            val first = state.mediaItems.first()
+                            Triple("Play", UhIconId.UH_IC_PLAY_24) {
+                                val hdrs = buildMap {
+                                    if (first.referer.isNotBlank()) put("Referer", first.referer)
+                                    if (first.origin.isNotBlank()) put("Origin", first.origin)
+                                }
+                                UhVideoPlayerActivity.launch(
+                                    context = context,
+                                    streamUrl = first.url,
+                                    title = first.host,
+                                    headers = hdrs,
+                                    subtitleUrls = state.subtitleTracks.map { it.url }.take(8),
+                                )
+                            }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                                Toast.makeText(context, "DOM snapshot requested", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "subtitles" -> if (item.collected) {
+                            Triple("View", UhIconId.UH_IC_CAPTURE_SUBTITLES_24) { onJumpToExplorer("Subtitles") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                                Toast.makeText(context, "Scanning page for subtitle tracks", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "downloads" -> if (item.collected) {
+                            Triple("Links", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("Downloads") }
+                        } else {
+                            Triple("Target", UhIconId.UH_IC_CAPTURE_PICKER_24) {
+                                CaptureStudioEngine.startSelectorPicker()
+                                Toast.makeText(context, "Switch to tab and tap download button", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "servers", "audio" -> if (item.collected) {
+                            Triple("Explore", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("Streams") }
+                        } else {
+                            Triple("Target", UhIconId.UH_IC_CAPTURE_PICKER_24) {
+                                CaptureStudioEngine.startSelectorPicker()
+                                Toast.makeText(context, "Tap server or mirror switcher on page", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "apis" -> if (item.collected) {
+                            Triple("APIs", UhIconId.UH_IC_CAPTURE_NETWORK_24) { onJumpToExplorer("API") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                                Toast.makeText(context, "DOM snapshot requested", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "redirects" -> if (item.collected) {
+                            Triple("Journey", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("Journey") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                            }
+                        }
+                        "auth_waf" -> if (item.collected) {
+                            Triple("Storage", UhIconId.UH_IC_CAPTURE_PRIVACY_24) { onJumpToExplorer("Storage") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                            }
+                        }
+                        else -> if (item.collected) {
+                            Triple("DOM", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("DOM") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                                Toast.makeText(context, "DOM snapshot requested", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 5.dp),
-                        verticalAlignment = Alignment.Top,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = if (item.collected) liveGreen.copy(alpha = 0.18f) else amber.copy(alpha = 0.18f),
+                            color = if (item.collected) palette.live.copy(alpha = 0.20f) else palette.amber.copy(alpha = 0.20f),
+                            border = BorderStroke(1.dp, (if (item.collected) palette.live else palette.amber).copy(alpha = 0.45f)),
                             modifier = Modifier.size(22.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = if (item.collected) "✓" else "→",
-                                    color = if (item.collected) liveGreen else amber,
-                                    fontSize = 12.sp,
+                                    color = if (item.collected) palette.live else palette.amber,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(9.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(
                                     text = item.title,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
                                 if (item.count > 0) {
-                                    Text("${item.count}", color = liveGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("${item.count}", color = palette.live, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                             Text(
                                 text = if (item.collected) item.detail else item.nextStep,
-                                color = if (item.collected) MaterialTheme.colorScheme.onSurfaceVariant else amber,
+                                color = if (item.collected) MaterialTheme.colorScheme.onSurfaceVariant else palette.amber,
                                 fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
+                        GlassMicroChip(
+                            label = actionSpec.first,
+                            iconId = actionSpec.second,
+                            tint = if (item.collected) palette.live else palette.primary,
+                            onClick = actionSpec.third,
+                        )
                     }
                 }
             }
         }
 
-        // 3. Controls & Privacy Shield Card
+        // 3. Controls & Shields Card
         item(key = "controls_card") {
-            GlassCard {
-                GlassSectionLabel("Capture Controls & Privacy")
-                BrainToggleRow(
+            GlassCard(accentColor = palette.primary) {
+                GlassSectionLabel("Capture Controls & Shields")
+                GlassSwitchRow(
                     title = "Floating Live Pill",
-                    subtitle = "Show draggable HUD pill with live count & next-step hint while browsing",
+                    subtitle = "Draggable mini-HUD with live telemetry & next-step hint",
+                    iconId = UhIconId.UH_IC_CAPTURE_PILL_24,
+                    accent = palette.cyan,
                     checked = state.floatingPillEnabled,
                     onCheckedChange = { CaptureStudioEngine.setFloatingPillEnabled(it) },
                 )
-                BrainToggleRow(
-                    title = "Privacy Shield (Default ON)",
-                    subtitle = "Mask passwords, emails, login tokens & personal cookies in capture and exports",
+                GlassSwitchRow(
+                    title = "Privacy Shield",
+                    subtitle = "Mask passwords, emails, login tokens & personal cookies",
+                    iconId = UhIconId.UH_IC_CAPTURE_PRIVACY_24,
+                    accent = palette.live,
                     checked = state.privacyShieldEnabled,
                     onCheckedChange = { CaptureStudioEngine.setPrivacyShieldEnabled(it) },
                 )
                 if (state.privacyShieldEnabled) {
-                    BrainToggleRow(
+                    GlassSwitchRow(
                         title = "Strict Privacy Mode",
-                        subtitle = "Also mask challenge cookies & storage values for maximum sanitization",
+                        subtitle = "Also mask challenge cookies & storage values",
+                        iconId = UhIconId.UH_IC_SHIELD_LOCK_24,
+                        accent = palette.amber,
                         checked = state.strictPrivacyMode,
                         onCheckedChange = { CaptureStudioEngine.setStrictPrivacyMode(it) },
                     )
                 }
-                BrainToggleRow(
+                GlassSwitchRow(
                     title = "Anti-Trap Shield",
-                    subtitle = "Neutralize debugger loops and anti-inspection traps on pages",
+                    subtitle = "Neutralize debugger loops and anti-inspection traps",
+                    iconId = UhIconId.UH_IC_CAPTURE_ANTITRAP_24,
+                    accent = palette.violet,
                     checked = state.antiTrapShieldEnabled,
                     onCheckedChange = { CaptureStudioEngine.setAntiTrapShieldEnabled(it) },
                 )
@@ -328,15 +457,17 @@ fun CaptureBrainTab(
                 GlassSectionLabel("Saved Sessions", "${state.savedSessions.size} archived")
             }
             items(state.savedSessions, key = { it.id }) { saved ->
-                GlassCard {
+                GlassCard(accentColor = palette.violet) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(saved.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${saved.requestCount} req · ${saved.mediaCount} streams · ${saved.selectorCount} selectors", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                         }
-                        GlassFilterChip(
+                        GlassMicroChip(
                             label = "Open",
-                            selected = true,
+                            iconId = UhIconId.UH_IC_CAPTURE_SAVE_24,
+                            tint = palette.primary,
+                            filled = true,
                             onClick = {
                                 scope.launch {
                                     val ok = CaptureStudioEngine.loadSavedSession(context, saved.id)
@@ -345,9 +476,9 @@ fun CaptureBrainTab(
                             },
                         )
                         Spacer(Modifier.width(6.dp))
-                        GlassFilterChip(
+                        GlassMicroChip(
                             label = "Diff",
-                            selected = false,
+                            tint = palette.cyan,
                             onClick = {
                                 scope.launch {
                                     CaptureStudioEngine.compareWithSavedSession(context, saved.id, saved.title)?.let(onCompareResult)
@@ -356,9 +487,9 @@ fun CaptureBrainTab(
                         )
                         IconButton(
                             onClick = { scope.launch { CaptureStudioEngine.deleteSavedSession(context, saved.id) } },
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = palette.error, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -369,39 +500,25 @@ fun CaptureBrainTab(
 
 @Composable
 private fun BrainMetricTile(label: String, value: String, tint: Color, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = tint.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.28f)),
-        modifier = modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick),
+    val dark = isCaptureDarkSurface()
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(tint.copy(alpha = if (dark) 0.22f else 0.13f), tint.copy(alpha = if (dark) 0.09f else 0.05f)),
+                ),
+            )
+            .border(1.dp, tint.copy(alpha = if (dark) 0.42f else 0.28f), shape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp, horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(value, color = tint, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1)
         }
-    }
-}
-
-@Composable
-private fun BrainToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
-        }
-        Spacer(Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -415,6 +532,7 @@ fun CaptureExplorerTab(
     onOpenCodeViewer: (title: String, subtitle: String, content: String) -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = rememberCapturePalette()
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var category by remember(initialCategory) { mutableStateOf(initialCategory.ifBlank { "All" }) }
@@ -466,7 +584,7 @@ fun CaptureExplorerTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Instant Global Search + Deep Body Trace Bar
+        // Instant Global Search + Deep Body Scan Bar
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -475,14 +593,15 @@ fun CaptureExplorerTab(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it; if (it.isBlank()) deepHits = emptyList() },
-                placeholder = { Text("Search streams, APIs, tokens, headers…", fontSize = 12.sp) },
+                placeholder = { Text("Search streams, APIs, tokens, hosts…", fontSize = 12.sp) },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f),
             )
             GlassActionButton(
                 label = if (searchingDeep) "…" else "Deep",
-                iconId = UhIconId.UH_IC_SEARCH_24,
+                iconId = UhIconId.UH_IC_CAPTURE_DEEP_SCAN_24,
+                tint = palette.cyan,
                 enabled = query.trim().length >= 3 && !searchingDeep,
                 onClick = {
                     searchingDeep = true
@@ -516,10 +635,10 @@ fun CaptureExplorerTab(
             if (deepHits.isNotEmpty()) {
                 item(key = "deep_hits_hdr") { GlassSectionLabel("Deep Body & JSON Matches", "${deepHits.size} hits") }
                 items(deepHits.take(20), key = { "${it.sourceKind}_${it.location}_${it.jsonPath}_${it.snippet.hashCode()}" }) { hit ->
-                    GlassCard(accentColor = Color(0xFF38BDF8), highlighted = true) {
+                    GlassCard(accentColor = palette.cyan, highlighted = true) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            GlassBadge(hit.sourceKind, Color(0xFF38BDF8))
-                            if (hit.jsonPath.isNotBlank()) GlassBadge(hit.jsonPath, Color(0xFF34D399))
+                            GlassBadge(hit.sourceKind, palette.cyan)
+                            if (hit.jsonPath.isNotBlank()) GlassBadge(hit.jsonPath, palette.live)
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(hit.location, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -532,20 +651,20 @@ fun CaptureExplorerTab(
                 if (filteredMedia.isNotEmpty()) {
                     item(key = "sec_streams") { GlassSectionLabel("Video & Audio Streams", "${filteredMedia.size}") }
                     items(filteredMedia, key = { "stream_${it.id}_${it.url}" }) { media ->
-                        GlassCard(accentColor = Color(0xFF34D399)) {
+                        GlassCard(accentColor = palette.live, highlighted = true) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                GlassBadge(media.kind, Color(0xFF34D399))
+                                GlassBadge(media.kind, palette.live)
                                 Text(media.host, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (media.variants.isNotEmpty()) GlassBadge("${media.variants.size} qualities", Color(0xFF38BDF8))
+                                if (media.variants.isNotEmpty()) GlassBadge("${media.variants.size} qualities", palette.cyan)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(CapturePrivacyShield.sanitizeUrl(media.url, redact, strict), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassActionButton(
+                                GlassMicroChip(
                                     label = "Play",
                                     iconId = UhIconId.UH_IC_PLAY_24,
-                                    tint = Color(0xFF34D399),
+                                    tint = palette.live,
                                     filled = true,
                                     onClick = {
                                         val hdrs = buildMap {
@@ -561,11 +680,12 @@ fun CaptureExplorerTab(
                                         )
                                     },
                                 )
-                                GlassActionButton(label = "Copy", iconId = UhIconId.UH_IC_COPY_24, onClick = { copyCaptureText(context, "Stream URL", media.url) })
+                                GlassMicroChip(label = "Copy", iconId = UhIconId.UH_IC_COPY_24, tint = palette.primary, onClick = { copyCaptureText(context, "Stream URL", media.url) })
                                 if (!media.manifestBlobId.isNullOrBlank()) {
-                                    GlassActionButton(
+                                    GlassMicroChip(
                                         label = "Manifest",
-                                        iconId = UhIconId.IC_CODE,
+                                        iconId = UhIconId.UH_IC_CAPTURE_UNPACK_24,
+                                        tint = palette.cyan,
                                         onClick = {
                                             scope.launch {
                                                 val txt = CaptureStudioEngine.readBlobUtf8Async(media.manifestBlobId, 80_000)
@@ -584,21 +704,23 @@ fun CaptureExplorerTab(
                 if (filteredSubs.isNotEmpty()) {
                     item(key = "sec_subs") { GlassSectionLabel("Subtitle Tracks", "${filteredSubs.size}") }
                     items(filteredSubs, key = { "sub_${it.id}_${it.url}" }) { sub ->
-                        GlassCard(accentColor = Color(0xFF38BDF8)) {
+                        GlassCard(accentColor = palette.cyan) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                GlassBadge(sub.format, Color(0xFF38BDF8))
-                                GlassBadge(sub.normalizedLang.ifBlank { sub.language }.ifBlank { "auto" }, MaterialTheme.colorScheme.primary)
+                                Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_SUBTITLES_24), contentDescription = null, tint = palette.cyan, modifier = Modifier.size(16.dp))
+                                GlassBadge(sub.format, palette.cyan)
+                                GlassBadge(sub.normalizedLang.ifBlank { sub.language }.ifBlank { "auto" }, palette.primary)
                                 Text(sub.label.ifBlank { sub.source }, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(CapturePrivacyShield.sanitizeUrl(sub.url, redact, strict), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassActionButton(label = "Copy URL", iconId = UhIconId.UH_IC_COPY_24, onClick = { copyCaptureText(context, "Subtitle URL", sub.url) })
+                                GlassMicroChip(label = "Copy URL", iconId = UhIconId.UH_IC_COPY_24, tint = palette.primary, onClick = { copyCaptureText(context, "Subtitle URL", sub.url) })
                                 if (!sub.blobId.isNullOrBlank()) {
-                                    GlassActionButton(
+                                    GlassMicroChip(
                                         label = "View Text",
-                                        iconId = UhIconId.IC_CODE,
+                                        iconId = UhIconId.UH_IC_CAPTURE_UNPACK_24,
+                                        tint = palette.cyan,
                                         onClick = {
                                             scope.launch {
                                                 val txt = CaptureStudioEngine.readBlobUtf8Async(sub.blobId, 80_000)
@@ -617,19 +739,20 @@ fun CaptureExplorerTab(
                 if (filteredDownloads.isNotEmpty()) {
                     item(key = "sec_dl") { GlassSectionLabel("Download & Hoster Links", "${filteredDownloads.size}") }
                     items(filteredDownloads, key = { "dl_${it.third}" }) { (cat, label, url) ->
-                        GlassCard(accentColor = Color(0xFFF59E0B)) {
+                        GlassCard(accentColor = palette.amber) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassBadge(cat, Color(0xFFF59E0B))
+                                GlassBadge(cat, palette.amber)
                                 Text(label, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(CapturePrivacyShield.sanitizeUrl(url, redact, strict), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassActionButton(label = "Copy", iconId = UhIconId.UH_IC_COPY_24, onClick = { copyCaptureText(context, "Download Link", url) })
-                                GlassActionButton(
+                                GlassMicroChip(label = "Copy", iconId = UhIconId.UH_IC_COPY_24, tint = palette.primary, onClick = { copyCaptureText(context, "Download Link", url) })
+                                GlassMicroChip(
                                     label = "Share",
                                     iconId = UhIconId.UH_IC_SHARE_24,
+                                    tint = palette.amber,
                                     onClick = {
                                         runCatching {
                                             context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
@@ -649,7 +772,13 @@ fun CaptureExplorerTab(
                 if (filteredApis.isNotEmpty()) {
                     item(key = "sec_api") { GlassSectionLabel("API Endpoints", "${filteredApis.size}") }
                     items(filteredApis.take(if (category == "All") 12 else 60), key = { "api_${it.id}" }) { entry ->
-                        CompactEntryCard(entry, redact, strict, onClick = { onSelectEntry(entry) })
+                        CompactEntryCard(
+                            entry = entry,
+                            redact = redact,
+                            strict = strict,
+                            onFilterHost = { host -> query = host },
+                            onClick = { onSelectEntry(entry) },
+                        )
                     }
                 }
             }
@@ -657,14 +786,26 @@ fun CaptureExplorerTab(
             if (category == "CDN") {
                 item(key = "sec_cdn") { GlassSectionLabel("CDN & Edge Requests", "${filteredCdn.size}") }
                 items(filteredCdn.take(60), key = { "cdn_${it.id}" }) { entry ->
-                    CompactEntryCard(entry, redact, strict, onClick = { onSelectEntry(entry) })
+                    CompactEntryCard(
+                        entry = entry,
+                        redact = redact,
+                        strict = strict,
+                        onFilterHost = { host -> query = host },
+                        onClick = { onSelectEntry(entry) },
+                    )
                 }
             }
 
             if (category == "Scripts") {
                 item(key = "sec_scripts") { GlassSectionLabel("Captured Scripts", "${filteredScripts.size}") }
                 items(filteredScripts.take(50), key = { "js_${it.id}" }) { entry ->
-                    CompactEntryCard(entry, redact, strict, onClick = { onSelectEntry(entry) })
+                    CompactEntryCard(
+                        entry = entry,
+                        redact = redact,
+                        strict = strict,
+                        onFilterHost = { host -> query = host },
+                        onClick = { onSelectEntry(entry) },
+                    )
                 }
             }
 
@@ -675,8 +816,8 @@ fun CaptureExplorerTab(
                     GlassCard(onClick = { copyCaptureText(context, ck.name, masked) }) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(ck.name, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (CapturePrivacyShield.isChallengeCookie(ck.name)) GlassBadge("Challenge", Color(0xFF34D399))
-                            else if (CapturePrivacyShield.isPersonalCookie(ck.name)) GlassBadge("Masked", Color(0xFFF59E0B))
+                            if (CapturePrivacyShield.isChallengeCookie(ck.name)) GlassBadge("Challenge", palette.live)
+                            else if (CapturePrivacyShield.isPersonalCookie(ck.name)) GlassBadge("Masked", palette.amber)
                         }
                         Text("${ck.domain} • ${masked.take(64)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -686,13 +827,13 @@ fun CaptureExplorerTab(
             if (category == "DOM") {
                 item(key = "sec_dom") { GlassSectionLabel("DOM Snapshots", "${state.domSnapshots.size}") }
                 items(state.domSnapshots, key = { it.id }) { snap ->
-                    GlassCard {
+                    GlassCard(accentColor = palette.cyan) {
                         Text(snap.title.ifBlank { snap.url }, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${snap.iframeUrls.size} iframes · ${snap.forms.size} forms · ${snap.localStorage.size} localStorage keys", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                         if (snap.iframeUrls.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
                             snap.iframeUrls.take(4).forEach { ifr ->
-                                Text("iframe -> $ifr", color = Color(0xFF38BDF8), fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("iframe -> $ifr", color = palette.cyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -702,9 +843,9 @@ fun CaptureExplorerTab(
             if (category == "Journey") {
                 item(key = "sec_journey") { GlassSectionLabel("Navigation Journey", "${state.journeyNodes.size} hops") }
                 items(state.journeyNodes.reversed().take(60), key = { it.id }) { node ->
-                    GlassCard {
+                    GlassCard(accentColor = palette.primary) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GlassBadge(node.kind, MaterialTheme.colorScheme.primary)
+                            GlassBadge(node.kind, palette.primary)
                             Text(node.detail.ifBlank { "HTTP ${node.statusCode}" }, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                         }
                         Spacer(Modifier.height(4.dp))
@@ -731,20 +872,29 @@ internal fun CompactEntryCard(
     entry: CapturedNetworkEntry,
     redact: Boolean,
     strict: Boolean,
+    onFilterHost: ((String) -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val palette = rememberCapturePalette()
     val statusColor = when {
-        entry.statusCode in 200..299 -> Color(0xFF34D399)
-        entry.statusCode in 300..399 -> Color(0xFF38BDF8)
-        entry.statusCode >= 400 -> MaterialTheme.colorScheme.error
+        entry.statusCode in 200..299 -> palette.live
+        entry.statusCode in 300..399 -> palette.cyan
+        entry.statusCode >= 400 -> palette.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    GlassCard(onClick = onClick) {
+    val isPlayable = "HLS" in entry.tags || "DASH" in entry.tags || "Media" in entry.tags
+
+    GlassCard(
+        accentColor = if (isPlayable) palette.live else palette.primary,
+        highlighted = isPlayable,
+        onClick = onClick,
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            GlassBadge(entry.method, MaterialTheme.colorScheme.primary)
+            GlassBadge(entry.method, palette.primary)
             GlassBadge(if (entry.statusCode > 0) "${entry.statusCode}" else "…", statusColor)
             Text(entry.host, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (entry.hitCount > 1) GlassBadge("${entry.hitCount}x", Color(0xFF38BDF8))
+            if (entry.hitCount > 1) GlassBadge("${entry.hitCount}x", palette.cyan)
             Text("${entry.durationMs}ms", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
         }
         Spacer(Modifier.height(4.dp))
@@ -759,7 +909,47 @@ internal fun CompactEntryCard(
         if (entry.tags.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                entry.tags.take(4).forEach { tag -> GlassBadge(tag, MaterialTheme.colorScheme.secondary) }
+                entry.tags.take(4).forEach { tag -> GlassBadge(tag, palette.violet) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassMicroChip(
+                label = "Copy cURL",
+                iconId = UhIconId.UH_IC_COPY_24,
+                tint = palette.cyan,
+                onClick = { copyCaptureText(context, "cURL", buildCurlCommand(entry, redact, strict)) },
+            )
+            if (isPlayable) {
+                GlassMicroChip(
+                    label = "Play",
+                    iconId = UhIconId.UH_IC_PLAY_24,
+                    tint = palette.live,
+                    filled = true,
+                    onClick = {
+                        UhVideoPlayerActivity.launch(
+                            context = context,
+                            streamUrl = entry.url,
+                            title = entry.host,
+                            headers = entry.reqHeaders.filterKeys {
+                                it.equals("Referer", true) || it.equals("Origin", true) ||
+                                    it.equals("User-Agent", true) || it.equals("Cookie", true)
+                            },
+                        )
+                    },
+                )
+            }
+            if (onFilterHost != null && entry.host.isNotBlank()) {
+                GlassMicroChip(
+                    label = "Filter Host",
+                    iconId = UhIconId.UH_IC_CAPTURE_DEEP_SCAN_24,
+                    tint = palette.primary,
+                    onClick = { onFilterHost(entry.host) },
+                )
             }
         }
     }

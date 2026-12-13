@@ -71,6 +71,13 @@
             });
             observer.observe(root, {childList: true});
         }
+        // Safety guard: never strand a page under the solid fallback stylesheet if
+        // the dynamic dark engine is disabled for this host or fails to attach.
+        setTimeout(() => {
+            if (fallback.isConnected) {
+                fallback.remove();
+            }
+        }, 4000);
     }
     if (
         location.host === "teams.live.com" ||

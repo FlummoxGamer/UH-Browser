@@ -497,18 +497,20 @@ private fun NativePlayerScreen(
     var showSpeedPicker by remember { mutableStateOf(false) }
     var showTrackPicker by remember { mutableStateOf(false) }
     var livePosMs by remember { mutableLongStateOf(positionMs) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosMs by remember { mutableLongStateOf(0L) }
     var hudBadge by remember { mutableStateOf<String?>(null) }
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    LaunchedEffect(player, isPlaying) {
-        while (true) {
+    LaunchedEffect(player, isPlaying, isScrubbing) {
+        while (!isScrubbing) {
             livePosMs = player.currentPosition.coerceAtLeast(0L)
             delay(500L)
         }
     }
 
-    LaunchedEffect(hudVisible, isPlaying, screenLocked, showSpeedPicker, showTrackPicker) {
-        if (hudVisible && isPlaying && !screenLocked && !showSpeedPicker && !showTrackPicker) {
+    LaunchedEffect(hudVisible, isPlaying, screenLocked, showSpeedPicker, showTrackPicker, isScrubbing) {
+        if (hudVisible && isPlaying && !screenLocked && !showSpeedPicker && !showTrackPicker && !isScrubbing) {
             delay(3600L)
             hudVisible = false
         }
@@ -713,14 +715,19 @@ private fun NativePlayerScreen(
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
                             val dur = durationMs.coerceAtLeast(1L)
+                            val shownPosMs = if (isScrubbing) scrubPosMs else livePosMs
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(formatPlayerTime(livePosMs), color = Color.White, fontSize = 11.sp)
+                                Text(formatPlayerTime(shownPosMs), color = Color.White, fontSize = 11.sp)
                                 Slider(
-                                    value = (livePosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                    value = (shownPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
                                     onValueChange = { frac ->
-                                        val target = (frac * dur).toLong()
-                                        livePosMs = target
-                                        onSeekTo(target)
+                                        isScrubbing = true
+                                        scrubPosMs = (frac * dur).toLong()
+                                    },
+                                    onValueChangeFinished = {
+                                        livePosMs = scrubPosMs
+                                        isScrubbing = false
+                                        onSeekTo(scrubPosMs)
                                     },
                                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                                     colors = SliderDefaults.colors(

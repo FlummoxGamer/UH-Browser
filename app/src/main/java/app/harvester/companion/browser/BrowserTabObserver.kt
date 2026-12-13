@@ -236,17 +236,18 @@ internal object BrowserTabObserver {
                                         isPrivate = tab.content.private,
                                     )
                                     if (!ReaderModeManager.state.value.isActive) {
-                                        val bg = ThemePrefs.resolveBackgroundColorInt(ctx)
+                                        val bg = ThemePrefs.resolveWebCoverColorInt(ctx)
                                         compositorHelper.applyClearColor(tab, bg)
-                                        if (tabChanged && content.loading && content.progress < 15) {
-                                            compositorHelper.applyCoverColor(engineViewProvider()?.asView(), bg)
-                                        }
+                                        compositorHelper.clearCover(engineViewProvider())
                                     }
                                 }
                                 if (tabChanged) {
-                                    val visibleNow = isHostVisibleProvider() && !fragment.isHidden && !viewModel.isEditing.value
-                                    compositorHelper.setSessionActive(currentSession, visibleNow)
-                                    if (isSwitchBetweenTabs && visibleNow) {
+                                    val visibleNow = isHostVisibleProvider() && !fragment.isHidden
+                                    val keepAwakeForLaunch = visibleNow ||
+                                        viewModel.isHoldingHomeForFirstPaint.value ||
+                                        content.loading
+                                    compositorHelper.setSessionActive(currentSession, keepAwakeForLaunch)
+                                    if (isSwitchBetweenTabs && visibleNow && !viewModel.isEditing.value) {
                                         snapshotController?.releaseAfterFirstPaint(
                                             overlay = previewOverlayProvider(),
                                             engineView = engineViewProvider(),

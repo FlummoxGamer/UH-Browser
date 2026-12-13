@@ -1,22 +1,17 @@
-## v3.1.0 (Build 271)
+## v3.1.1 (Build 272)
 
-### Capture Studio Redesign & Smart Site Brain
-- **Fresh frosted-glass look**: Rebuilt Capture Studio from the ground up with clean frosted cards that match your Light, Dark, and AMOLED themes, organized into 4 simple tabs: **Brain**, **Explorer**, **Network**, and **Lab**.
-- **Smart Site Brain**: Automatically recognizes what kind of website you are visiting (streaming portals, multi-server hubs, download hosters, or web apps), detects video players, CDNs, mirrors, subtitles, and protections, and shows clearly what has been collected and what step to take next.
-- **Toggleable Floating Live Pill**: A compact draggable pill shows live capture progress and your next step right over the page, with an easy ON/OFF switch inside Capture Studio.
-- **In-App Data Explorer & Viewer**: Browse captured streams, subtitles, downloads, APIs, cookies, and pages by category, search across all captured data instantly, view formatted code and JSON right inside the app, and launch captured streams directly in UH Player.
-- **Cleaner, Bloat-Free Exports**: Export to a clean zero-noise Summary, a single-file Full Report with numbered headers, a compact 6-file Smart ZIP (no more hundreds of scattered files), or Structured JSON — plus optional raw HAR and cURL files in an Advanced drawer, all saved neatly to `Downloads/UH/CaptureStudio/`.
-- **Privacy Shield ON by default**: Automatically hides passwords, emails, personal login tokens, and account cookies during capture and export while keeping site playback and access headers intact.
+### Critical Fix
+- **No more black screen after searching or loading pages**: Fixed a display issue where searching or opening a webpage could leave the screen completely black even after the page finished loading. Pages now appear right away and stay visible reliably after searching, switching tabs, or leaving the address bar.
 
-### Fullscreen Video & Native UH Player
-- **Enhanced Fullscreen Video Overlay**: Swipe the left edge for brightness, swipe the right edge for volume, double-tap edges to skip ±10 seconds, change playback speed (`0.5x`–`3x`), switch Fit/Fill/Stretch aspect modes, lock the screen, switch subtitles and audio tracks, jump into Picture-in-Picture, or share links.
-- **Native UH Player Handoff**: Open playing videos or captured streams with one tap in the built-in native player with full HLS/DASH/MP4 playback, track switching, gestures, and Picture-in-Picture.
-- **Smart Auto-Rotation & Manual Rotate**: Wide videos automatically rotate to landscape while vertical shorts stay in portrait, plus a manual Portrait/Landscape button right on the player.
-- **More Video Options**: Customize Fullscreen Overlay, Auto-Rotate, Touch Gestures, Keep Screen Awake, and Default Aspect Mode in Settings > Video Options.
+### Capture Studio Sci-Fi Glass Upgrade & Quick Sheet Rewrite
+- **Adaptive Sci-Fi Glass across every screen**: Upgraded Capture Studio with glowing accent-matched glass cards, subtle top sheen, an animated live telemetry pulse ring, and matching sci-fi dialogs across Light, Dark, and AMOLED themes.
+- **Rewritten Capture Quick Sheet**: Completely rebuilt the Capture bottom sheet with a live Start/Stop header, Smart Site Brain progress and next-step card, 1-tap Snapshot and Target Picker actions, quick Play & Copy cards for detected streams, Privacy Shield and Floating Live Pill toggles, and direct Export and Open Studio buttons.
+- **Custom Capture Studio icons**: Added a brand-new set of custom icons across Capture Studio, the 3-dot menu, Settings, tabs, shields, export actions, and the expandable Floating Live Pill.
+- **Faster Capture workflows**: Added 1-tap action buttons right inside the Smart Site Brain checklist, 1-tap Copy cURL, Play, and Filter Host chips on network cards, and a color-highlighted Code, Headers, and JSON viewer with line numbers and wrap toggle.
+- **Capture Studio in Settings**: Added Capture Studio directly under **Settings > General** with a live status subtitle.
 
-### Bug Fixes
-- **True fullscreen video**: The status bar now hides properly in fullscreen video, pressing Back exits fullscreen instead of leaving the page, pull-to-refresh and toolbar gestures stay out of the way, and the screen stays awake while watching.
-- **Installed web apps (PWAs) fullscreen**: Fullscreen videos inside installed web apps now hide system bars, auto-rotate, and exit cleanly on Back.
-- **Cleaner Picture-in-Picture**: Videos inside modern custom players enter Picture-in-Picture more reliably without breaking the webpage layout.
-- **No more duplicate tabs**: Opening items from History or Bookmarks now loads once cleanly instead of opening twice.
-- **Reliable downloads & saved sessions**: Fixed a rare crash when clearing Private download notifications, fixed duplicate capture entries during heavy traffic, and made reopened Capture Studio sessions restore all page details cleanly.
+### Video Player & App Fixes
+- **Working Fit / Fill / Stretch aspect modes**: Fixed fullscreen video aspect mode switching so Fit, Fill, and Stretch apply properly on web videos and stay in sync with the on-screen chip.
+- **Playback speed preserved on pause**: Pausing and resuming a fullscreen video now remembers your chosen playback speed instead of resetting to 1x.
+- **Smooth video scrubbing & subtitle handoff**: Dragging the seek bar in fullscreen or native UH Player now scrubs smoothly without stuttering, and opening a video in UH Player now passes along all detected subtitle tracks.
+- **Smarter screen-awake & dark fallback protection**: Cleaned up screen-awake handling so the screen stays on only while watching video or reading, kept Smart Site Brain progress fresh on every update, and added a safety timer so dark mode never strands a page on a blank dark cover.

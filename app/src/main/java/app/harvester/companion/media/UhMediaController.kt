@@ -149,7 +149,7 @@ object UhMediaController {
             playing = json.optBoolean("playing", false),
             muted = json.optBoolean("muted", false),
             playbackRate = rate,
-            aspectMode = json.optString("aspectMode", "fit").ifBlank { "fit" },
+            aspectMode = normalizeAspectMode(json.optString("aspectMode", "fit")),
             hasVideo = json.optBoolean("hasVideo", false),
             durationMs = if (durSec.isFinite() && durSec > 0.0) (durSec * 1000.0).toLong() else 0L,
             positionMs = if (posSec.isFinite() && posSec >= 0.0) (posSec * 1000.0).toLong() else 0L,
@@ -285,13 +285,13 @@ object UhMediaController {
     fun play() {
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.play() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PLAY")
-        _state.update { if (it.isActive) it.copy(isPlaying = true, playbackRate = 1f) else it }
+        _state.update { if (it.isActive) it.copy(isPlaying = true) else it }
     }
 
     fun pause() {
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.pause() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PAUSE")
-        _state.update { if (it.isActive) it.copy(isPlaying = false, playbackRate = 0f) else it }
+        _state.update { if (it.isActive) it.copy(isPlaying = false) else it }
     }
 
     fun togglePlayPause() {
@@ -355,12 +355,15 @@ object UhMediaController {
     }
 
     fun setAspectMode(mode: String) {
-        val safe = when (mode.lowercase()) {
-            "fill", "stretch" -> mode.lowercase()
-            else -> "fit"
-        }
+        val safe = normalizeAspectMode(mode)
         GeckoWebExtensionBridge.sendMediaControlAction("SET_ASPECT", aspectMode = safe)
         _state.update { it.copy(aspectMode = safe, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    private fun normalizeAspectMode(raw: String): String = when (raw.trim().lowercase()) {
+        "fill", "cover" -> "fill"
+        "stretch" -> "stretch"
+        else -> "fit"
     }
 
     fun selectSubtitleTrack(trackIndex: Int) {

@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,24 +45,28 @@ fun CaptureNetworkTab(
     state: CaptureSessionState,
     onSelectEntry: (CapturedNetworkEntry) -> Unit,
 ) {
+    val palette = rememberCapturePalette()
     var search by remember { mutableStateOf("") }
     var selectedTag by remember { mutableStateOf("All") }
+    var hostFilter by remember { mutableStateOf("") }
     var clusterMode by remember { mutableStateOf(false) }
 
     val filters = listOf("All", "API", "HLS", "DASH", "Media", "Subtitle", "Download", "Script", "Anti-Bot", "Errors")
     val q = search.trim().lowercase()
+    val hf = hostFilter.trim().lowercase()
     val redact = state.privacyShieldEnabled
     val strict = state.strictPrivacyMode
 
-    val filteredEntries = remember(state.networkEntries, q, selectedTag) {
+    val filteredEntries = remember(state.networkEntries, q, selectedTag, hf) {
         state.networkEntries.filter { e ->
             val tagOk = when (selectedTag) {
                 "All" -> true
                 "Errors" -> e.statusCode >= 400 || e.error.isNotBlank()
                 else -> selectedTag in e.tags
             }
+            val hostOk = hf.isEmpty() || e.host.lowercase() == hf
             val qOk = q.isEmpty() || e.url.lowercase().contains(q) || e.host.lowercase().contains(q) || e.method.lowercase().contains(q)
-            tagOk && qOk
+            tagOk && hostOk && qOk
         }
     }
 
@@ -92,6 +95,22 @@ fun CaptureNetworkTab(
             )
         }
 
+        if (hostFilter.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassBadge("Host: $hostFilter", palette.cyan)
+                GlassMicroChip(
+                    label = "Clear Host",
+                    iconId = UhIconId.UH_IC_CLOSE_24,
+                    tint = palette.error,
+                    onClick = { hostFilter = "" },
+                )
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -112,18 +131,29 @@ fun CaptureNetworkTab(
             if (clusterMode) {
                 items(clusters, key = { "${it.method}_${it.host}_${it.templatePath}" }) { c ->
                     GlassCard(
+                        accentColor = palette.cyan,
                         onClick = {
                             state.networkEntries.firstOrNull { it.id == c.sampleEntryId }?.let(onSelectEntry)
                         },
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            GlassBadge(c.method, MaterialTheme.colorScheme.primary)
-                            GlassBadge("${c.hitCount}x", Color(0xFF38BDF8))
+                            GlassBadge(c.method, palette.primary)
+                            GlassBadge("${c.hitCount}x", palette.cyan)
                             Text(c.host, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("HTTP ${c.statuses.joinToString("/")}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(c.templatePath, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(6.dp))
+                        GlassMicroChip(
+                            label = "Filter Host",
+                            iconId = UhIconId.UH_IC_CAPTURE_DEEP_SCAN_24,
+                            tint = palette.primary,
+                            onClick = {
+                                hostFilter = c.host
+                                clusterMode = false
+                            },
+                        )
                     }
                 }
             } else if (filteredEntries.isEmpty()) {
@@ -136,7 +166,13 @@ fun CaptureNetworkTab(
                 }
             } else {
                 items(filteredEntries, key = { it.id }) { entry ->
-                    CompactEntryCard(entry = entry, redact = redact, strict = strict, onClick = { onSelectEntry(entry) })
+                    CompactEntryCard(
+                        entry = entry,
+                        redact = redact,
+                        strict = strict,
+                        onFilterHost = { host -> hostFilter = host },
+                        onClick = { onSelectEntry(entry) },
+                    )
                 }
             }
         }
@@ -153,6 +189,7 @@ fun CaptureLabTab(
     onOpenCustomReplay: (CustomReplayRequest) -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = rememberCapturePalette()
     var subTool by remember { mutableIntStateOf(0) }
     val subTools = listOf("Replay", "Unpacker", "Selectors", "Probes & Hooks")
 
@@ -177,14 +214,15 @@ fun CaptureLabTab(
             when (subTool) {
                 0 -> {
                     item(key = "lab_custom_replay") {
-                        GlassCard(highlighted = true) {
+                        GlassCard(accentColor = palette.primary, highlighted = true) {
                             Text("Editable Request Replay", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             Text("Edit method, headers, or body and test directly with OkHttp to verify if requests work outside the browser.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             Spacer(Modifier.height(10.dp))
                             GlassActionButton(
                                 label = "New Custom Request",
-                                iconId = UhIconId.UH_IC_RETRY_24,
+                                iconId = UhIconId.UH_IC_CAPTURE_REPLAY_24,
+                                tint = palette.primary,
                                 filled = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { onOpenCustomReplay(CustomReplayRequest()) },
@@ -196,26 +234,30 @@ fun CaptureLabTab(
                         item(key = "lab_replay_hdr") { GlassSectionLabel("Quick Replay Diagnostics", "${replayCandidates.size} targets") }
                         items(replayCandidates, key = { "rep_${it.id}" }) { entry ->
                             val diag = state.replayResults[entry.id]
-                            GlassCard {
+                            GlassCard(accentColor = palette.cyan) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    GlassBadge(entry.method, MaterialTheme.colorScheme.primary)
+                                    GlassBadge(entry.method, palette.primary)
                                     Text(entry.host, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(entry.url, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (diag != null) {
                                     Spacer(Modifier.height(6.dp))
-                                    Text("Verdict: ${diag.verdict} (Browser ${diag.browserStatus} vs OkHttp ${diag.okHttpStatus})", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("Verdict: ${diag.verdict} (Browser ${diag.browserStatus} vs OkHttp ${diag.okHttpStatus})", color = palette.live, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GlassActionButton(
                                         label = "Test Replay",
+                                        iconId = UhIconId.UH_IC_CAPTURE_REPLAY_24,
+                                        tint = palette.cyan,
                                         modifier = Modifier.weight(1f),
                                         onClick = { CaptureStudioEngine.runReplayComparison(entry.id, detectMinimalHeaders = false) },
                                     )
                                     GlassActionButton(
                                         label = "Edit",
+                                        iconId = UhIconId.UH_IC_CAPTURE_LAB_24,
+                                        tint = palette.primary,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             onOpenCustomReplay(
@@ -243,14 +285,14 @@ fun CaptureLabTab(
                     } else {
                         items(scripts.take(30), key = { "unp_${it.id}" }) { script ->
                             val unpacked = script.bodyBlobId?.let { state.deobfuscatedByBlob[it] }
-                            GlassCard {
+                            GlassCard(accentColor = palette.cyan) {
                                 Text(script.url.substringBefore('?').substringAfterLast('/').ifBlank { script.host }, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${script.host} · ${script.bodySizeBytes}B" + if (unpacked != null) " · Unpacked (${unpacked.stages.size} stages)" else "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                 Spacer(Modifier.height(8.dp))
                                 GlassActionButton(
                                     label = if (unpacked != null) "View Unpacked Code" else "Unpack & Format",
-                                    iconId = UhIconId.IC_CODE,
-                                    tint = Color(0xFF38BDF8),
+                                    iconId = UhIconId.UH_IC_CAPTURE_UNPACK_24,
+                                    tint = palette.cyan,
                                     onClick = {
                                         script.bodyBlobId?.let { bid ->
                                             onOpenUnpacker(bid, script.url.substringBefore('?').substringAfterLast('/').ifBlank { script.host })
@@ -263,24 +305,24 @@ fun CaptureLabTab(
                     if (state.sourceMapsByUrl.isNotEmpty()) {
                         item(key = "lab_sm_hdr") { GlassSectionLabel("Source Maps", "${state.sourceMapsByUrl.size}") }
                         items(state.sourceMapsByUrl.values.toList(), key = { "sm_${it.scriptUrl}" }) { sm ->
-                            GlassCard(onClick = { onOpenSourceMap(sm) }) {
+                            GlassCard(accentColor = palette.violet, onClick = { onOpenSourceMap(sm) }) {
                                 Text(sm.scriptUrl.substringAfterLast('/'), color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${sm.sizeBytes}B · Tap to inspect", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                                Text("${sm.sizeBytes}B · Tap to inspect", color = palette.cyan, fontSize = 11.sp)
                             }
                         }
                     }
                 }
                 2 -> {
                     item(key = "lab_picker") {
-                        GlassCard(highlighted = true) {
+                        GlassCard(accentColor = palette.cyan, highlighted = true) {
                             Text("Tap-to-Pick CSS Selector Workbench", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             Text("Launch the visual element picker on the active browser tab to generate clean CSS selectors for titles, buttons, episodes, or links.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             Spacer(Modifier.height(10.dp))
                             GlassActionButton(
                                 label = "Start Element Picker",
-                                iconId = UhIconId.UH_IC_CAT_CUSTOM_RULES_24,
-                                tint = Color(0xFF38BDF8),
+                                iconId = UhIconId.UH_IC_CAPTURE_PICKER_24,
+                                tint = palette.cyan,
                                 filled = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
@@ -291,16 +333,16 @@ fun CaptureLabTab(
                         }
                     }
                     items(state.pickedSelectors, key = { it.id }) { sel ->
-                        GlassCard {
+                        GlassCard(accentColor = palette.primary) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                GlassBadge(sel.role, Color(0xFF38BDF8))
+                                GlassBadge(sel.role, palette.cyan)
                                 Spacer(Modifier.weight(1f))
                                 Text("${sel.matchCount} matches", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                                 IconButton(onClick = { copyCaptureText(context, "CSS", sel.cssSelector) }, modifier = Modifier.size(38.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), contentDescription = "Copy", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), contentDescription = "Copy", tint = palette.primary, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { CaptureStudioEngine.removePickedSelector(sel.id) }, modifier = Modifier.size(38.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                    Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = palette.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                             Text(sel.cssSelector, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
@@ -314,11 +356,11 @@ fun CaptureLabTab(
                     if (state.segmentProbes.isNotEmpty()) {
                         item(key = "lab_probe_hdr") { GlassSectionLabel("Segment & XOR Probes", "${state.segmentProbes.size}") }
                         items(state.segmentProbes, key = { "prb_${it.url}" }) { probe ->
-                            GlassCard(accentColor = Color(0xFFF59E0B)) {
+                            GlassCard(accentColor = palette.amber) {
                                 Text("${probe.host} — ${probe.classification}", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text("Magic: ${probe.magicHex} · Entropy: ${"%.2f".format(probe.entropy)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 if (probe.derivedXorKeyHex.isNotBlank()) {
-                                    Text("Derived XOR Key: ${probe.derivedXorKeyHex} (${probe.derivedXorAscii})", color = Color(0xFF34D399), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                    Text("Derived XOR Key: ${probe.derivedXorKeyHex} (${probe.derivedXorAscii})", color = palette.live, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -330,9 +372,9 @@ fun CaptureLabTab(
                         }
                     } else {
                         items(state.hookEvents.take(50), key = { it.id }) { hook ->
-                            GlassCard {
+                            GlassCard(accentColor = palette.violet) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    GlassBadge(hook.category, Color(0xFF38BDF8))
+                                    GlassBadge(hook.category, palette.violet)
                                     Text(hook.summary, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Spacer(Modifier.height(4.dp))

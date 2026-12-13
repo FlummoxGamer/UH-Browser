@@ -400,6 +400,7 @@ internal class HomeActivityNavHelper(
                     cancelFirstPaintHold(resetFlag = true)
                     homeContainer.visibility = View.INVISIBLE
                     browserViewModel.setHomeLayerActive(false)
+                    browser?.onRevealedFromHomeHold()
                     onSnapshotChanged(router.currentRoute, browser != null)
                 } else {
                     cancelFirstPaintHold(resetFlag = true)
@@ -493,7 +494,7 @@ internal class HomeActivityNavHelper(
     companion object {
         const val PERSISTENT_HOME_TAG = "uh_persistent_home"
         const val PERSISTENT_BROWSER_TAG = "uh_persistent_browser"
-        private const val FIRST_PAINT_HOLD_MAX_MS = 2_400L
+        private const val FIRST_PAINT_HOLD_MAX_MS = 1_600L
     }
 }
 

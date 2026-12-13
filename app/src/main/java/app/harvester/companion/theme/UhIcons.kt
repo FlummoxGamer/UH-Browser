@@ -150,6 +150,23 @@ object UhIconId {
     const val UH_IC_DOWNLOAD_FAILED_24 = -1131
     const val UH_IC_DOWNLOAD_ONGOING_24 = -1132
     const val UH_IC_FILE_DOWNLOAD_24 = -1133
+    const val UH_IC_CAPTURE_STUDIO_24 = -1134
+    const val UH_IC_CAPTURE_BRAIN_24 = -1135
+    const val UH_IC_CAPTURE_EXPLORER_24 = -1136
+    const val UH_IC_CAPTURE_NETWORK_24 = -1137
+    const val UH_IC_CAPTURE_LAB_24 = -1138
+    const val UH_IC_CAPTURE_RADAR_24 = -1139
+    const val UH_IC_CAPTURE_SNAPSHOT_24 = -1140
+    const val UH_IC_CAPTURE_PICKER_24 = -1141
+    const val UH_IC_CAPTURE_PRIVACY_24 = -1142
+    const val UH_IC_CAPTURE_ANTITRAP_24 = -1143
+    const val UH_IC_CAPTURE_PILL_24 = -1144
+    const val UH_IC_CAPTURE_EXPORT_24 = -1145
+    const val UH_IC_CAPTURE_SAVE_24 = -1146
+    const val UH_IC_CAPTURE_REPLAY_24 = -1147
+    const val UH_IC_CAPTURE_UNPACK_24 = -1148
+    const val UH_IC_CAPTURE_DEEP_SCAN_24 = -1149
+    const val UH_IC_CAPTURE_SUBTITLES_24 = -1150
 }
 
 // --- Section: UhIconPainter ---

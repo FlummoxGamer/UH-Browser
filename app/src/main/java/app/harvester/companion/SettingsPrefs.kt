@@ -230,7 +230,7 @@ object SettingsPrefs {
     const val K_VIDEO_AUTO_ROTATE = "video_auto_rotate_fullscreen"
     const val K_VIDEO_GESTURES = "video_fullscreen_gestures"
     const val K_VIDEO_KEEP_AWAKE = "video_keep_screen_awake"
-    const val K_VIDEO_DEFAULT_ASPECT = "video_default_aspect_mode" // 0 = Fit, 1 = Fill, 2 = Stretch
+    const val K_VIDEO_DEFAULT_ASPECT = "video_default_aspect_mode" // "fit" | "fill" | "stretch"
     const val K_TEXT_SCALE = "text_scale"
     const val K_TEXT_SCALE_AUTO = "text_scale_auto"
 

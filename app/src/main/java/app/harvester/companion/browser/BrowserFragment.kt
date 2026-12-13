@@ -5,12 +5,8 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
@@ -84,7 +80,6 @@ class BrowserFragment : Fragment() {
                 engineSession = session,
             )
             vp?.swipeRefresh?.visibility = View.INVISIBLE
-            BrowserWindowController.updateKeepScreenOn(activity, false)
             BrowserWindowController.updateReaderBrightness(activity, -1f)
             return
         }
@@ -102,20 +97,13 @@ class BrowserFragment : Fragment() {
         }
 
         val readerState = ReaderModeManager.state.value
-        val videoKeepOn = (selectedTab?.content?.fullScreen == true ||
-            (app.harvester.companion.media.UhMediaController.state.value.let { it.isPlaying && it.hasVideo })) &&
-            app.harvester.companion.SettingsPrefs.getBool(requireContext(), app.harvester.companion.SettingsPrefs.K_VIDEO_KEEP_AWAKE, true)
-        BrowserWindowController.updateKeepScreenOn(
-            activity = activity,
-            keepOn = readerState.isActive || readerState.ttsPlaying || videoKeepOn,
-        )
         BrowserWindowController.updateReaderBrightness(
             activity = activity,
             brightness = if (readerState.isActive) readerState.prefs.brightness else -1f,
         )
 
-        if (!viewModel.isEditing.value && !isHidden) {
-            if (!wasVisible && selectedTab != null) {
+        if (!isHidden) {
+            if (!wasVisible && selectedTab != null && !viewModel.isHoldingHomeForFirstPaint.value) {
                 snapshotController?.holdSnapshot(
                     overlay = vp.tabPreviewOverlay,
                     tabId = selectedTab.id,
@@ -128,7 +116,7 @@ class BrowserFragment : Fragment() {
                 compositor = compositorHelper,
                 engineSession = session,
             )
-            recoverCompositorSurface(forceRender = true)
+            recoverCompositorSurface(forceRender = !wasVisible)
         } else {
             snapshotController?.clearImmediately(vp.tabPreviewOverlay)
             surfaceHelper?.setEngineViewportVisible(
@@ -137,6 +125,25 @@ class BrowserFragment : Fragment() {
                 engineSession = session,
             )
         }
+    }
+
+    /**
+     * Called right after the Home first-paint hold finishes so GeckoView's surface,
+     * active session flag, and clear-color are verified visible with zero stuck cover.
+     */
+    fun onRevealedFromHomeHold() {
+        if (!isAdded || !isHostVisible) return
+        val vp = _viewport ?: return
+        val components = (context?.applicationContext as? UHApp)?.components ?: return
+        val session = components.store.state.selectedTab?.engineState?.engineSession
+        vp.swipeRefresh.visibility = View.VISIBLE
+        surfaceHelper?.setEngineViewportVisible(
+            visible = true,
+            compositor = compositorHelper,
+            engineSession = session,
+        )
+        compositorHelper?.clearCover(engineViewRef)
+        recoverCompositorSurface(forceRender = false)
     }
 
     /**
@@ -153,10 +160,8 @@ class BrowserFragment : Fragment() {
         val canReuseBlank = activeTab != null &&
             (activeTab.content.url.isBlank() || activeTab.content.url == "about:blank")
         if (ctx != null) {
-            compositorHelper?.applyCoverColor(
-                engineViewRef?.asView(),
-                ThemePrefs.resolveBackgroundColorInt(ctx),
-            )
+            compositorHelper?.applyClearColor(activeTab, ThemePrefs.resolveWebCoverColorInt(ctx))
+            compositorHelper?.clearCover(engineViewRef)
         }
         if (activeTab != null && canReuseBlank) {
             components.useCases.sessionUseCases.loadUrl(cleanUrl, activeTab.id)
@@ -191,18 +196,9 @@ class BrowserFragment : Fragment() {
         savedInstanceState: Bundle?,
     ): View {
         val ctx = requireContext()
-        val createdViewport = createBrowserViewportViews(ctx).also { _viewport = it }
-        return ComposeView(ctx).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            setContent {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AndroidView(
-                        factory = { createdViewport.root },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-        }
+        // Return the native viewport container directly so hardware SurfaceView avoids
+        // double-nested ComposeView -> AndroidView -> FragmentContainerView interop hops.
+        return createBrowserViewportViews(ctx).also { _viewport = it }.root
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -231,7 +227,7 @@ class BrowserFragment : Fragment() {
         val vp = _viewport ?: return
         val engineAndroidView = engineView.asView()
         vp.swipeRefresh.addView(engineAndroidView)
-        if (!isHostVisible || viewModel.isEditing.value || isHidden) {
+        if (!isHostVisible || isHidden) {
             vp.swipeRefresh.visibility = if (isHostVisible) View.VISIBLE else View.INVISIBLE
             surface.setEngineViewportVisible(
                 visible = false,
@@ -240,12 +236,12 @@ class BrowserFragment : Fragment() {
             )
         }
 
-        val initialBg = ThemePrefs.resolveBackgroundColorInt(context)
+        val initialBg = ThemePrefs.resolveWebCoverColorInt(context)
         vp.swipeRefresh.setBackgroundColor(initialBg)
         engineAndroidView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         val initialTab = components.store.state.selectedTab
         compositor.applyClearColor(initialTab, initialBg)
-        compositor.applyCoverColor(engineAndroidView, initialBg)
+        compositor.clearCover(engineView)
 
         val overlayComposeView = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -407,7 +403,7 @@ class BrowserFragment : Fragment() {
         val components = (context?.applicationContext as? UHApp)?.components
         val selectedTab = components?.store?.state?.selectedTab
         val session = selectedTab?.engineState?.engineSession
-        val shouldShow = !hidden && isHostVisible && !viewModel.isEditing.value
+        val shouldShow = !hidden && isHostVisible
         if (!shouldShow) {
             snapshotController?.clearImmediately(_viewport?.tabPreviewOverlay)
         } else if (isResumed && selectedTab != null) {
@@ -447,8 +443,8 @@ class BrowserFragment : Fragment() {
         _viewport?.swipeRefresh?.visibility = View.VISIBLE
         app.harvester.companion.core.lifecycle.AppSleepManager.ensureSelectedTabAwake()
         syncRootBackground()
-        if (!viewModel.isEditing.value && !isHidden) {
-            if (selectedTab != null) {
+        if (!isHidden) {
+            if (selectedTab != null && !viewModel.isEditing.value) {
                 snapshotController?.holdSnapshot(
                     overlay = _viewport?.tabPreviewOverlay,
                     tabId = selectedTab.id,
@@ -456,6 +452,11 @@ class BrowserFragment : Fragment() {
                     fallbackToLastActive = true,
                 )
             }
+            surfaceHelper?.setEngineViewportVisible(
+                visible = true,
+                compositor = compositorHelper,
+                engineSession = selectedTab?.engineState?.engineSession,
+            )
             recoverCompositorSurface(forceRender = true)
         } else {
             snapshotController?.clearImmediately(_viewport?.tabPreviewOverlay)
@@ -468,7 +469,6 @@ class BrowserFragment : Fragment() {
     }
 
     override fun onPause() {
-        BrowserWindowController.updateKeepScreenOn(activity, false)
         BrowserWindowController.updateReaderBrightness(activity, -1f)
         if (isHostVisible) {
             captureCurrentTabPreview()

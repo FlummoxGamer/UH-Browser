@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -49,9 +51,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.media.UhVideoPlayerActivity
@@ -69,6 +75,7 @@ fun CaptureExportDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = rememberCapturePalette()
     val state by CaptureStudioEngine.state.collectAsState()
     val scope = rememberCoroutineScope()
     var redactSecrets by remember(state.privacyShieldEnabled) { mutableStateOf(state.privacyShieldEnabled) }
@@ -81,7 +88,7 @@ fun CaptureExportDialog(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = palette.sheetSurface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
@@ -92,7 +99,22 @@ fun CaptureExportDialog(
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(palette.cyan.copy(alpha = 0.18f))
+                        .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_EXPORT_24),
+                        contentDescription = null,
+                        tint = palette.cyan,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Export Capture",
@@ -101,26 +123,33 @@ fun CaptureExportDialog(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Saved to Downloads/UH/CaptureStudio/",
+                        text = "Downloads/UH/CaptureStudio/",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                     )
                 }
                 GlassBadge(
-                    text = if (redactSecrets) "Privacy Shield ON" else "Raw Mode",
-                    tint = if (redactSecrets) Color(0xFF34D399) else Color(0xFFF59E0B),
+                    text = if (redactSecrets) "Shield ON" else "Raw Mode",
+                    tint = if (redactSecrets) palette.live else palette.amber,
                 )
             }
 
             // Privacy Shield Toggle Card
             GlassCard(
-                accentColor = if (redactSecrets) Color(0xFF34D399) else Color(0xFFF59E0B),
+                accentColor = if (redactSecrets) palette.live else palette.amber,
                 highlighted = redactSecrets,
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_PRIVACY_24),
+                        contentDescription = null,
+                        tint = if (redactSecrets) palette.live else palette.amber,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Mask Personal Credentials & PII",
@@ -134,8 +163,12 @@ fun CaptureExportDialog(
                             fontSize = 11.sp,
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Switch(checked = redactSecrets, onCheckedChange = { redactSecrets = it })
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = redactSecrets,
+                        onCheckedChange = { redactSecrets = it },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = palette.live),
+                    )
                 }
             }
 
@@ -161,8 +194,8 @@ fun CaptureExportDialog(
             // Collapsible Advanced Raw Drawer
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)),
+                color = palette.cardFill,
+                border = BorderStroke(1.dp, palette.borderSubtle),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
@@ -184,7 +217,7 @@ fun CaptureExportDialog(
                     )
                     Text(
                         text = if (showAdvanced) "Hide" else "Show",
-                        color = MaterialTheme.colorScheme.primary,
+                        color = palette.cyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -223,7 +256,9 @@ private fun ExportOptionCard(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val palette = rememberCapturePalette()
     GlassCard(
+        accentColor = if (recommended) palette.cyan else palette.primary,
         highlighted = recommended,
         onClick = if (enabled) onClick else null,
     ) {
@@ -240,7 +275,7 @@ private fun ExportOptionCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (recommended) {
-                        GlassBadge("Recommended", Color(0xFF38BDF8))
+                        GlassBadge("Recommended", palette.cyan)
                     }
                 }
                 Spacer(Modifier.height(3.dp))
@@ -252,9 +287,9 @@ private fun ExportOptionCard(
             }
             Spacer(Modifier.width(8.dp))
             Icon(
-                painter = uhIconPainter(UhIconId.UH_IC_DOWNLOADS_24),
+                painter = uhIconPainter(UhIconId.UH_IC_CAPTURE_EXPORT_24),
                 contentDescription = "Export",
-                tint = MaterialTheme.colorScheme.primary,
+                tint = if (recommended) palette.cyan else palette.primary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -273,6 +308,7 @@ fun NetworkEntryDetailSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = rememberCapturePalette()
     val state by CaptureStudioEngine.state.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     var bodyPreview by remember(entry.id) { mutableStateOf("") }
@@ -300,7 +336,7 @@ fun NetworkEntryDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = palette.sheetSurface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
@@ -311,10 +347,10 @@ fun NetworkEntryDetailSheet(
                 .padding(bottom = 18.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassBadge(entry.method, MaterialTheme.colorScheme.primary)
+                GlassBadge(entry.method, palette.primary)
                 GlassBadge(
                     text = if (entry.statusCode > 0) "HTTP ${entry.statusCode}" else "Pending",
-                    tint = if (entry.statusCode in 200..299) Color(0xFF34D399) else Color(0xFFF59E0B),
+                    tint = if (entry.statusCode in 200..299) palette.live else palette.amber,
                 )
                 Text(
                     text = entry.host,
@@ -348,13 +384,20 @@ fun NetworkEntryDetailSheet(
                 GlassActionButton(
                     label = "Copy URL",
                     iconId = UhIconId.UH_IC_COPY_24,
+                    tint = palette.primary,
                     onClick = { copyCaptureText(context, "URL", entry.url) },
+                )
+                GlassActionButton(
+                    label = "Copy cURL",
+                    iconId = UhIconId.UH_IC_CAPTURE_NETWORK_24,
+                    tint = palette.cyan,
+                    onClick = { copyCaptureText(context, "cURL", buildCurlCommand(entry, redact, strict)) },
                 )
                 if (isPlayableMedia) {
                     GlassActionButton(
                         label = "Play in UH Player",
                         iconId = UhIconId.UH_IC_PLAY_24,
-                        tint = Color(0xFF34D399),
+                        tint = palette.live,
                         filled = true,
                         onClick = {
                             UhVideoPlayerActivity.launch(
@@ -372,14 +415,15 @@ fun NetworkEntryDetailSheet(
                 if ("Script" in entry.tags && !entry.bodyBlobId.isNullOrBlank()) {
                     GlassActionButton(
                         label = "Unpack JS",
-                        iconId = UhIconId.IC_CODE,
-                        tint = Color(0xFF38BDF8),
+                        iconId = UhIconId.UH_IC_CAPTURE_UNPACK_24,
+                        tint = palette.cyan,
                         onClick = { onOpenUnpacker(entry.bodyBlobId, entry.url.substringAfterLast('/').ifBlank { entry.host }) },
                     )
                 }
                 GlassActionButton(
                     label = "Edit & Replay",
-                    iconId = UhIconId.UH_IC_RETRY_24,
+                    iconId = UhIconId.UH_IC_CAPTURE_REPLAY_24,
+                    tint = palette.violet,
                     onClick = {
                         onEditReplay(
                             CustomReplayRequest(
@@ -409,97 +453,83 @@ fun NetworkEntryDetailSheet(
             ) {
                 when (tab) {
                     0 -> {
-                        GlassCard {
+                        GlassCard(accentColor = palette.primary) {
                             Text("Content-Type: ${entry.contentType.ifBlank { "unknown" }}", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
                             Text("Duration: ${entry.durationMs}ms · Size: ${entry.bodySizeBytes}B · Hits: ${entry.hitCount}x", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                             if (entry.tags.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    entry.tags.take(6).forEach { t -> GlassBadge(t, MaterialTheme.colorScheme.primary) }
+                                    entry.tags.take(6).forEach { t -> GlassBadge(t, palette.primary) }
                                 }
                             }
                             if (entry.antiBotSignals.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
-                                Text("Protection Signals: ${entry.antiBotSignals.joinToString(", ")}", color = Color(0xFFF59E0B), fontSize = 12.sp)
+                                Text("Protection Signals: ${entry.antiBotSignals.joinToString(", ")}", color = palette.amber, fontSize = 12.sp)
                             }
                             if (entry.redirects.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
                                 Text("Redirect Chain:", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 entry.redirects.forEach { hop ->
-                                    Text("${hop.statusCode} -> ${hop.to}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                    Text("${hop.statusCode} -> ${hop.to}", color = palette.cyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
                     }
                     1 -> {
                         GlassSectionLabel("Request Headers (${safeReqHeaders.size})")
-                        GlassCard {
+                        GlassCard(accentColor = palette.cyan) {
                             if (safeReqHeaders.isEmpty()) Text("None recorded", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                            else SelectionContainer {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    safeReqHeaders.forEach { (k, v) ->
-                                        Text("$k: $v", color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    }
-                                }
-                            }
+                            else SyntaxHeaderList(safeReqHeaders, palette)
                         }
                         GlassSectionLabel("Response Headers (${safeResHeaders.size})")
-                        GlassCard {
+                        GlassCard(accentColor = palette.primary) {
                             if (safeResHeaders.isEmpty()) Text("None recorded", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                            else SelectionContainer {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    safeResHeaders.forEach { (k, v) ->
-                                        Text("$k: $v", color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    }
-                                }
-                            }
+                            else SyntaxHeaderList(safeResHeaders, palette)
                         }
                     }
                     2 -> {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            GlassActionButton(
+                            GlassMicroChip(
                                 label = "Copy Body",
                                 iconId = UhIconId.UH_IC_COPY_24,
-                                enabled = bodyPreview.isNotBlank(),
-                                onClick = { copyCaptureText(context, "Body", bodyPreview) },
+                                tint = palette.cyan,
+                                onClick = { if (bodyPreview.isNotBlank()) copyCaptureText(context, "Body", bodyPreview) },
                             )
                         }
-                        GlassCard {
-                            SelectionContainer {
-                                Text(
-                                    text = bodyPreview.ifBlank { "No text response body captured for this entry." },
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
-                        }
+                        SyntaxCodeBlock(
+                            code = bodyPreview.ifBlank { "No text response body captured for this entry." },
+                            palette = palette,
+                            showLineNumbers = false,
+                        )
                     }
                     else -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlassActionButton(
                                 label = "Test OkHttp Replay",
+                                iconId = UhIconId.UH_IC_CAPTURE_REPLAY_24,
+                                tint = palette.primary,
                                 filled = true,
                                 modifier = Modifier.weight(1f),
                                 onClick = { CaptureStudioEngine.runReplayComparison(entry.id, detectMinimalHeaders = false) },
                             )
                             GlassActionButton(
                                 label = "Find Min Headers",
+                                tint = palette.cyan,
                                 modifier = Modifier.weight(1f),
                                 onClick = { CaptureStudioEngine.runReplayComparison(entry.id, detectMinimalHeaders = true) },
                             )
                         }
                         if (replayResult != null) {
-                            GlassCard(highlighted = true) {
-                                Text("Verdict: ${replayResult.verdict}", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            GlassCard(accentColor = palette.live, highlighted = true) {
+                                Text("Verdict: ${replayResult.verdict}", color = palette.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 Text("Browser HTTP ${replayResult.browserStatus} vs OkHttp HTTP ${replayResult.okHttpStatus} (${replayResult.okHttpDurationMs}ms)", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
                                 if (replayResult.requiredHeaders.isNotEmpty()) {
-                                    Text("Required Headers: ${replayResult.requiredHeaders.joinToString(", ")}", color = Color(0xFF34D399), fontSize = 12.sp)
+                                    Text("Required Headers: ${replayResult.requiredHeaders.joinToString(", ")}", color = palette.live, fontSize = 12.sp)
                                 }
                                 if (replayResult.minimalCurl.isNotBlank()) {
                                     Spacer(Modifier.height(6.dp))
                                     SelectionContainer {
-                                        Text(replayResult.minimalCurl, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                        Text(replayResult.minimalCurl, color = palette.cyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                                     }
                                 }
                             }
@@ -511,7 +541,27 @@ fun NetworkEntryDetailSheet(
     }
 }
 
-// --- Section: CodeViewerSheet ---
+@Composable
+private fun SyntaxHeaderList(headers: Map<String, String>, palette: CaptureSciFiPalette) {
+    val valColor = MaterialTheme.colorScheme.onSurface
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            headers.forEach { (k, v) ->
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = palette.cyan, fontWeight = FontWeight.SemiBold)) { append(k) }
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) { append(": ") }
+                        withStyle(SpanStyle(color = valColor)) { append(v) }
+                    },
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
+            }
+        }
+    }
+}
+
+// --- Section: SyntaxTintedCodeViewerSheet ---
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -522,51 +572,175 @@ fun CaptureCodeViewerSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val palette = rememberCapturePalette()
+    var wrapLines by remember { mutableStateOf(true) }
     val formatted = remember(content) { prettyFormatIfJson(content) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = palette.sheetSurface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.84f)
+                .fillMaxHeight(0.86f)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 18.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.cyan.copy(alpha = 0.18f))
+                        .border(1.dp, palette.cyan.copy(alpha = 0.48f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_CAPTURE_UNPACK_24), contentDescription = null, tint = palette.cyan, modifier = Modifier.size(18.dp))
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (subtitle.isNotBlank()) {
                         Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                IconButton(onClick = { copyCaptureText(context, title, formatted) }, modifier = Modifier.size(48.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), contentDescription = "Copy", tint = MaterialTheme.colorScheme.primary)
+                GlassMicroChip(
+                    label = if (wrapLines) "Wrap" else "Scroll",
+                    tint = palette.primary,
+                    onClick = { wrapLines = !wrapLines },
+                )
+                IconButton(onClick = { copyCaptureText(context, title, formatted) }, modifier = Modifier.size(40.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), contentDescription = "Copy", tint = palette.cyan, modifier = Modifier.size(19.dp))
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = palette.borderSubtle)
             Spacer(Modifier.height(10.dp))
+
+            val scrollMod = if (wrapLines) {
+                Modifier.verticalScroll(rememberScrollState())
+            } else {
+                Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
-                    .verticalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.codeSurface)
+                    .border(1.dp, palette.borderSubtle, RoundedCornerShape(16.dp))
+                    .then(scrollMod)
                     .padding(12.dp),
             ) {
+                val baseColor = MaterialTheme.colorScheme.onSurface
+                val highlighted = remember(formatted, palette.isDark, baseColor) {
+                    highlightCaptureCode(formatted.take(36_000).ifBlank { "Empty content" }, palette, baseColor, addLineNumbers = true)
+                }
                 SelectionContainer {
                     Text(
-                        text = formatted.ifBlank { "Empty content" },
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = highlighted,
                         fontSize = 11.sp,
+                        lineHeight = 16.sp,
                         fontFamily = FontFamily.Monospace,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SyntaxCodeBlock(
+    code: String,
+    palette: CaptureSciFiPalette,
+    showLineNumbers: Boolean = true,
+) {
+    val baseColor = MaterialTheme.colorScheme.onSurface
+    val highlighted = remember(code, palette.isDark, baseColor, showLineNumbers) {
+        highlightCaptureCode(code.take(32_000), palette, baseColor, addLineNumbers = showLineNumbers)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.codeSurface)
+            .border(1.dp, palette.borderSubtle, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+    ) {
+        SelectionContainer {
+            Text(
+                text = highlighted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+}
+
+private val CODE_TOKEN_REGEX = Regex(
+    """("(?:\\.|[^"\\])*"\s*:)|("(?:\\.|[^"\\])*")|('(?:\\.|[^'\\])*')|(//[^\n]*)|(#EXT[A-Z0-9_-]*)|\b(const|let|var|function|return|async|await|if|else|for|while|class|import|export|from|new|try|catch|true|false|null|undefined)\b|\b(\d+(?:\.\d+)?)\b""",
+)
+
+internal fun highlightCaptureCode(
+    source: String,
+    palette: CaptureSciFiPalette,
+    baseColor: Color,
+    addLineNumbers: Boolean = false,
+): AnnotatedString {
+    val keyColor = palette.cyan
+    val strColor = palette.live
+    val numColor = palette.amber
+    val kwColor = palette.violet
+    val commentColor = baseColor.copy(alpha = 0.45f)
+    val lineNumColor = baseColor.copy(alpha = 0.34f)
+
+    val lines = source.split('\n')
+    val maxLines = 420
+    val shown = if (lines.size > maxLines) lines.take(maxLines) else lines
+    val padWidth = shown.size.toString().length
+
+    return buildAnnotatedString {
+        shown.forEachIndexed { idx, line ->
+            if (addLineNumbers) {
+                withStyle(SpanStyle(color = lineNumColor)) {
+                    append("${(idx + 1).toString().padStart(padWidth)} │ ")
+                }
+            }
+            var cursor = 0
+            for (m in CODE_TOKEN_REGEX.findAll(line)) {
+                if (m.range.first > cursor) {
+                    withStyle(SpanStyle(color = baseColor)) {
+                        append(line.substring(cursor, m.range.first))
+                    }
+                }
+                val tokenColor = when {
+                    m.groups[1] != null -> keyColor
+                    m.groups[2] != null || m.groups[3] != null -> strColor
+                    m.groups[4] != null -> commentColor
+                    m.groups[5] != null -> palette.primary
+                    m.groups[6] != null -> kwColor
+                    m.groups[7] != null -> numColor
+                    else -> baseColor
+                }
+                val weight = if (m.groups[1] != null || m.groups[5] != null || m.groups[6] != null) FontWeight.SemiBold else FontWeight.Normal
+                withStyle(SpanStyle(color = tokenColor, fontWeight = weight)) {
+                    append(m.value)
+                }
+                cursor = m.range.last + 1
+            }
+            if (cursor < line.length) {
+                withStyle(SpanStyle(color = baseColor)) {
+                    append(line.substring(cursor))
+                }
+            }
+            if (idx < shown.lastIndex) append('\n')
+        }
+        if (lines.size > maxLines) {
+            withStyle(SpanStyle(color = commentColor)) {
+                append("\n… (${lines.size - maxLines} more lines — tap Copy for full output)")
             }
         }
     }

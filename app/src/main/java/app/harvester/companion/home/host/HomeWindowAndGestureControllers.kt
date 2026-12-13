@@ -282,10 +282,13 @@ internal class HomeWindowController(
                 _isHtml5Fullscreen,
                 ReaderModeManager.state,
                 app.harvester.companion.media.UhMediaController.state,
-            ) { html5Fs, readerSt, mediaSt ->
+                browserViewModel.isHomeLayerActive,
+            ) { html5Fs, readerSt, mediaSt, onHome ->
+                val browserVisible = !onHome
                 val keepAwakePref = SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_KEEP_AWAKE, true)
-                val videoActive = keepAwakePref && (html5Fs || (mediaSt.isPlaying && mediaSt.hasVideo))
-                videoActive || readerSt.isActive || readerSt.ttsPlaying
+                val videoActive = browserVisible && keepAwakePref && (html5Fs || (mediaSt.isPlaying && mediaSt.hasVideo))
+                val readerActive = (browserVisible && readerSt.isActive) || readerSt.ttsPlaying
+                videoActive || readerActive
             }
                 .distinctUntilChanged()
                 .collect { keepOn ->

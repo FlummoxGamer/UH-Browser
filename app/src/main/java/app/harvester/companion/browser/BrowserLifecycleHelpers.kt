@@ -92,13 +92,17 @@ internal class BrowserSurfaceLifecycleHelper(
 ) {
     private var trackedSurfaceView: SurfaceView? = findSurfaceView(engineView.asView())
     private var surfaceReady: Boolean = trackedSurfaceView?.holder?.surface?.isValid == true
+    private var surfaceDestroyedSinceRender: Boolean = !surfaceReady
     private var pendingReadyAction: (() -> Unit)? = null
     private var fallbackPostRunnable: Runnable? = null
 
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
             surfaceReady = holder.surface?.isValid == true
-            if (surfaceReady) flushPendingAction()
+            if (surfaceReady) {
+                surfaceDestroyedSinceRender = true
+                flushPendingAction()
+            }
         }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -108,6 +112,7 @@ internal class BrowserSurfaceLifecycleHelper(
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
             surfaceReady = false
+            surfaceDestroyedSinceRender = true
         }
     }
 
@@ -121,15 +126,24 @@ internal class BrowserSurfaceLifecycleHelper(
             runCatching { trackedSurfaceView?.holder?.removeCallback(surfaceCallback) }
             trackedSurfaceView = current
             current?.holder?.addCallback(surfaceCallback)
+            if (current?.holder?.surface?.isValid != true) {
+                surfaceDestroyedSinceRender = true
+            }
         }
         return current
+    }
+
+    fun consumeSurfaceRecreated(): Boolean {
+        val flag = surfaceDestroyedSinceRender
+        surfaceDestroyedSinceRender = false
+        return flag
     }
 
     fun isSurfaceReady(): Boolean {
         val evView = engineView.asView()
         if (evView.visibility != View.VISIBLE) return false
         val sv = resolveSurfaceView() ?: return evView.isAttachedToWindow && evView.width > 0 && evView.height > 0
-        val valid = sv.visibility == View.VISIBLE && sv.holder?.surface?.isValid == true
+        val valid = sv.holder?.surface?.isValid == true
         surfaceReady = valid
         return valid
     }
@@ -165,7 +179,6 @@ internal class BrowserSurfaceLifecycleHelper(
             } else if (attempt == 0 && pendingReadyAction != null) {
                 scheduleSurfaceCheck(attempt = 1)
             } else if (pendingReadyAction != null && view.isAttachedToWindow && view.visibility == View.VISIBLE) {
-                // Ensure the render action still executes if GeckoView uses a non-SurfaceView backing child.
                 flushPendingAction()
             }
         }
@@ -173,6 +186,11 @@ internal class BrowserSurfaceLifecycleHelper(
         view.postDelayed(check, delayMs)
     }
 
+    /**
+     * Toggles only the outer [EngineView] container visibility when switching host layers
+     * (Home / Library <-> Browser). Never directly mutates GeckoView's private internal
+     * [SurfaceView] visibility to INVISIBLE, which would desynchronize GeckoDisplay.
+     */
     fun setEngineViewportVisible(
         visible: Boolean,
         compositor: BrowserGeckoCompositorHelper?,
@@ -186,9 +204,6 @@ internal class BrowserSurfaceLifecycleHelper(
             compositor?.setSessionActive(engineSession, false)
             if (evView.visibility != View.INVISIBLE) {
                 evView.visibility = View.INVISIBLE
-            }
-            if (sv != null && sv.visibility != View.INVISIBLE) {
-                sv.visibility = View.INVISIBLE
             }
         } else {
             if (evView.visibility != View.VISIBLE) {
@@ -329,37 +344,28 @@ internal object BrowserLifecycleObservers {
                         val overlay = viewportProvider()?.tabPreviewOverlay
                         if (editing) {
                             snapshotController.clearImmediately(overlay)
-                        } else if (wasEditing && !fragment.isHidden && tab != null) {
-                            snapshotController.holdSnapshot(
-                                overlay = overlay,
-                                tabId = tab.id,
-                                isPrivate = tab.content.private,
-                                fallbackToLastActive = true,
-                            )
                         }
+                        val exitedEditing = wasEditing && !editing
                         wasEditing = editing
 
-                        surfaceHelper.setEngineViewportVisible(
-                            visible = !editing && !fragment.isHidden && isHostVisibleProvider(),
-                            compositor = compositor,
-                            engineSession = tab?.engineState?.engineSession,
-                        )
-                        if (!editing && !fragment.isHidden && isHostVisibleProvider() && ev != null) {
-                            compositor.ensureSessionActiveAndRendered(
-                                context = context,
-                                components = components,
-                                engineView = ev,
-                                surfaceHelper = surfaceHelper,
-                                scrollCoordinator = scrollCoordinator,
-                                forceRender = true,
-                                onFrameRendered = { session ->
-                                    snapshotController.releaseAfterFirstPaint(
-                                        overlay = viewportProvider()?.tabPreviewOverlay,
-                                        engineView = engineViewProvider(),
-                                        engineSession = session,
-                                    )
-                                },
+                        // Keep GeckoView surface alive behind the opaque Compose search overlay
+                        // so submitting a search never tears down and blacks out the compositor surface.
+                        if (exitedEditing && !fragment.isHidden && isHostVisibleProvider()) {
+                            surfaceHelper.setEngineViewportVisible(
+                                visible = true,
+                                compositor = compositor,
+                                engineSession = tab?.engineState?.engineSession,
                             )
+                            if (ev != null) {
+                                compositor.ensureSessionActiveAndRendered(
+                                    context = context,
+                                    components = components,
+                                    engineView = ev,
+                                    surfaceHelper = surfaceHelper,
+                                    scrollCoordinator = scrollCoordinator,
+                                    forceRender = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -426,14 +432,6 @@ internal object BrowserLifecycleObservers {
                 launch {
                     ReaderModeManager.state.collect { readerState ->
                         val activeVisible = isHostVisibleProvider()
-                        val videoKeepOn = activeVisible &&
-                            SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_KEEP_AWAKE, true) &&
-                            (components.store.state.selectedTab?.content?.fullScreen == true ||
-                                app.harvester.companion.media.UhMediaController.state.value.let { it.isPlaying && it.hasVideo })
-                        BrowserWindowController.updateKeepScreenOn(
-                            activity = fragment.activity,
-                            keepOn = (activeVisible && (readerState.isActive || readerState.ttsPlaying)) || videoKeepOn,
-                        )
                         BrowserWindowController.updateReaderBrightness(
                             activity = fragment.activity,
                             brightness = if (activeVisible && readerState.isActive) readerState.prefs.brightness else -1f,

@@ -87,6 +87,8 @@ fun UhFullscreenVideoOverlay(
     var hudBadge by remember { mutableStateOf<String?>(null) }
     var boxSize by remember { mutableStateOf(IntSize(1, 1)) }
     var displayPosMs by remember { mutableLongStateOf(media.positionMs) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
         UhMediaController.requestMediaSnapshot()
@@ -95,17 +97,19 @@ fun UhFullscreenVideoOverlay(
         }
     }
 
-    LaunchedEffect(media.positionMs, media.isPlaying) {
-        displayPosMs = media.positionMs
-        while (media.isPlaying) {
+    LaunchedEffect(media.positionMs, media.isPlaying, isScrubbing) {
+        if (!isScrubbing) {
+            displayPosMs = media.positionMs
+        }
+        while (media.isPlaying && !isScrubbing) {
             delay(1000L)
             displayPosMs = (displayPosMs + (1000f * media.playbackRate.coerceAtLeast(0.25f)).toLong())
                 .let { if (media.durationMs > 0L) it.coerceAtMost(media.durationMs) else it }
         }
     }
 
-    LaunchedEffect(hudVisible, media.isPlaying, screenLocked, showSpeedModal, showTrackModal) {
-        if (hudVisible && media.isPlaying && !screenLocked && !showSpeedModal && !showTrackModal) {
+    LaunchedEffect(hudVisible, media.isPlaying, screenLocked, showSpeedModal, showTrackModal, isScrubbing) {
+        if (hudVisible && media.isPlaying && !screenLocked && !showSpeedModal && !showTrackModal && !isScrubbing) {
             delay(3500L)
             hudVisible = false
         }
@@ -144,15 +148,18 @@ fun UhFullscreenVideoOverlay(
         }
     }
 
-    val capturedSubs = remember(captureState.networkEntries.size) {
-        captureState.networkEntries
-            .filter { e ->
-                val u = e.url.lowercase()
-                u.contains(".vtt") || u.contains(".srt") || u.contains(".ttml") || u.contains(".ass")
+    val capturedSubs = remember(captureState.subtitleTracks.size, captureState.networkEntries.size) {
+        buildList {
+            captureState.subtitleTracks.forEach { t ->
+                if (t.url.startsWith("http://") || t.url.startsWith("https://")) add(t.url)
             }
-            .map { it.url }
-            .distinct()
-            .take(8)
+            captureState.networkEntries.forEach { e ->
+                val u = e.url.lowercase()
+                if (u.contains(".vtt") || u.contains(".srt") || u.contains(".ttml") || u.contains(".ass")) {
+                    add(e.url)
+                }
+            }
+        }.distinct().take(12)
     }
 
     val displayTitle = media.title.ifBlank { tabTitle }.ifBlank { "Video" }
@@ -339,14 +346,19 @@ fun UhFullscreenVideoOverlay(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         val dur = media.durationMs.coerceAtLeast(1L)
+                        val shownPosMs = if (isScrubbing) scrubPosMs else displayPosMs
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(formatPlayerTime(displayPosMs), color = Color.White, fontSize = 11.sp)
+                            Text(formatPlayerTime(shownPosMs), color = Color.White, fontSize = 11.sp)
                             Slider(
-                                value = (displayPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                value = (shownPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
                                 onValueChange = { frac ->
-                                    val target = (frac * dur).toLong()
-                                    displayPosMs = target
-                                    UhMediaController.seekTo(target)
+                                    isScrubbing = true
+                                    scrubPosMs = (frac * dur).toLong()
+                                },
+                                onValueChangeFinished = {
+                                    displayPosMs = scrubPosMs
+                                    isScrubbing = false
+                                    UhMediaController.seekTo(scrubPosMs)
                                 },
                                 modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                                 colors = SliderDefaults.colors(

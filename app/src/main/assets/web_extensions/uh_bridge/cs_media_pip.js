@@ -9,7 +9,7 @@
     let pipIsolatedVideo = null;
     let pipSavedAncestors = [];
     let pipSavedStyle = null;
-    let currentAspectMode = "contain"; // "contain" | "cover" | "fill"
+    let currentAspectMode = "fit"; // canonical: "fit" | "fill" | "stretch"
     let mediaReportTimer = null;
     let mediaProgressInterval = 0;
 
@@ -228,20 +228,28 @@
     });
 
     document.addEventListener("fullscreenchange", () => {
-        if (!document.fullscreenElement && activeMediaEl && currentAspectMode !== "contain") {
-            currentAspectMode = "contain";
+        if (!document.fullscreenElement && activeMediaEl && currentAspectMode !== "fit") {
+            currentAspectMode = "fit";
             try { activeMediaEl.style.objectFit = ""; } catch (_e) {}
         }
         scheduleMediaReport();
     }, true);
 
+    function normalizeCanonicalAspect(mode) {
+        const m = String(mode || "").toLowerCase();
+        if (m === "fill" || m === "cover") return "fill";
+        if (m === "stretch") return "stretch";
+        return "fit";
+    }
+
     function applyAspectMode(el, mode) {
         if (!el || el.tagName !== "VIDEO") return;
-        const normalized = (mode === "cover" || mode === "fill" || mode === "contain") ? mode : "contain";
-        currentAspectMode = normalized;
+        const canonical = normalizeCanonicalAspect(mode);
+        currentAspectMode = canonical;
+        const cssObjectFit = canonical === "fill" ? "cover" : (canonical === "stretch" ? "fill" : "contain");
         try {
-            el.style.setProperty("object-fit", normalized, "important");
-            if (normalized === "cover" || normalized === "fill") {
+            el.style.setProperty("object-fit", cssObjectFit, "important");
+            if (canonical === "fill" || canonical === "stretch") {
                 el.style.setProperty("width", "100%", "important");
                 el.style.setProperty("height", "100%", "important");
             }
@@ -273,7 +281,7 @@
                     break;
                 }
                 case "SET_ASPECT":
-                    applyAspectMode(el, String(msg.aspectMode || "contain"));
+                    applyAspectMode(el, String(msg.aspectMode || "fit"));
                     break;
                 case "SELECT_SUBTITLE": {
                     const idx = Number(msg.trackIndex);
@@ -387,7 +395,7 @@
                 video.classList.remove("__uh_pip_video_only");
                 if (pipSavedStyle !== null) video.setAttribute("style", pipSavedStyle);
                 else video.removeAttribute("style");
-                if (currentAspectMode !== "contain") applyAspectMode(video, currentAspectMode);
+                if (currentAspectMode !== "fit") applyAspectMode(video, currentAspectMode);
             }
             pipIsolatedVideo = null;
             pipSavedStyle = null;
