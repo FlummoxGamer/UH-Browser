@@ -255,6 +255,8 @@ class BrowserFragment : Fragment() {
                         components = components,
                         isBarBottomFlow = viewModel.isBarBottom,
                         pendingUrlFlow = viewModel.pendingUrl,
+                        isEditingFlow = viewModel.isEditing,
+                        isInPipModeFlow = viewModel.isInPipMode,
                         onBeforeNavigation = {
                             compositor.applyClearColor(
                                 components.store.state.selectedTab,

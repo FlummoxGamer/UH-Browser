@@ -77,6 +77,7 @@ class Components(val context: Context) {
             val builder = org.mozilla.geckoview.GeckoRuntimeSettings.Builder()
                 .extensionsProcessEnabled(true)
                 .extensionsWebAPIEnabled(true)
+                .enterpriseRootsEnabled(true)
                 .preferredColorScheme(colorScheme)
             if (includeConfigFile) {
                 app.harvester.companion.privacy.UhAntiFingerprintPolicy.stageModeAwareGeckoConfig(appCtx)
@@ -109,6 +110,7 @@ class Components(val context: Context) {
             try {
                 GeckoRuntime.getDefault(appCtx).also { recovered ->
                     recovered.settings.preferredColorScheme = colorScheme
+                    recovered.settings.enterpriseRootsEnabled = true
                     app.harvester.companion.privacy.UhAntiFingerprintPolicy.applyOverridesToRuntime(
                         recovered.settings,
                         fpEnabled,

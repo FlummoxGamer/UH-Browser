@@ -97,7 +97,14 @@
 -keep class androidx.media3.exoplayer.mediacodec.** { <init>(...); }
 -keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }
 -keep class androidx.media3.exoplayer.dash.DashMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.session.** { *; }
 -dontwarn androidx.media3.**
+
+# Native VPN tunnel (hevtunnel) & BouncyCastle dynamic cert engine
+-keep class hev.htproxy.** { *; }
+-keep class com.zaneschepke.** { *; }
+-keep class com.wgtunnel.** { *; }
+-dontwarn org.bouncycastle.**
 
 # LeakCanary & Shark (dev flavor optimized release builds)
 -keep class leakcanary.** { *; }

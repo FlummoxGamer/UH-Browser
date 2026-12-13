@@ -253,6 +253,8 @@ internal data class WebMediaCache(
     val playbackRate: Float = 1f,
     val aspectMode: String = "fit",
     val hasVideo: Boolean = false,
+    val isDocumentFullscreen: Boolean = false,
+    val videoRect: NormalizedVideoRect? = null,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val videoWidth: Int = 0,
@@ -267,6 +269,8 @@ internal object UhMediaStateReconciler {
     fun buildSnapshotFromTab(
         tab: TabSessionState,
         web: WebMediaCache,
+        detectedStreams: List<UhDetectedStream>,
+        detectedSubtitles: List<String>,
         geckoArtworkBitmap: Bitmap?,
         geckoArtworkKey: String,
         ioScope: CoroutineScope,
@@ -333,12 +337,13 @@ internal object UhMediaStateReconciler {
             onFetchWebArtwork(web.artworkUrl)
         }
 
+        val resolvedStream = if (isPrivate) "" else web.streamUrl
         return UhMediaSnapshot(
             tabId = tab.id,
             title = if (isPrivate) "Private Media" else rawTitle,
             artist = if (isPrivate) "Private Browsing" else rawArtist,
             pageUrl = pageUrl,
-            streamUrl = if (isPrivate) "" else web.streamUrl,
+            streamUrl = resolvedStream,
             artworkUrl = if (isPrivate) "" else web.artworkUrl,
             artworkBitmap = cachedArt,
             isPrivate = isPrivate,
@@ -347,6 +352,8 @@ internal object UhMediaStateReconciler {
             isActive = true,
             isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen || ms.fullscreen,
+            isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
+            videoRect = web.videoRect,
             durationMs = timing.durationMs,
             positionMs = timing.positionMs,
             playbackRate = timing.playbackRate,
@@ -355,6 +362,8 @@ internal object UhMediaStateReconciler {
             videoHeight = web.videoHeight,
             subtitles = web.subtitles,
             audioTracks = web.audioTracks,
+            detectedStreams = if (isPrivate) emptyList() else detectedStreams,
+            detectedSubtitles = if (isPrivate) emptyList() else detectedSubtitles,
             updatedAtMs = nowMs,
         )
     }
@@ -362,6 +371,8 @@ internal object UhMediaStateReconciler {
     fun buildSnapshotFromWebOnly(
         tab: TabSessionState,
         web: WebMediaCache,
+        detectedStreams: List<UhDetectedStream>,
+        detectedSubtitles: List<String>,
         onFetchWebArtwork: (String) -> Unit,
     ): UhMediaSnapshot {
         val isPrivate = tab.content.private
@@ -387,6 +398,8 @@ internal object UhMediaStateReconciler {
             isActive = true,
             isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen,
+            isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
+            videoRect = web.videoRect,
             durationMs = web.durationMs,
             positionMs = web.positionMs,
             playbackRate = web.playbackRate,
@@ -395,6 +408,8 @@ internal object UhMediaStateReconciler {
             videoHeight = web.videoHeight,
             subtitles = web.subtitles,
             audioTracks = web.audioTracks,
+            detectedStreams = if (isPrivate) emptyList() else detectedStreams,
+            detectedSubtitles = if (isPrivate) emptyList() else detectedSubtitles,
             updatedAtMs = System.currentTimeMillis(),
         )
     }

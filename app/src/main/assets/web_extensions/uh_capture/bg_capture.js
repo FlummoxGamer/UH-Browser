@@ -398,6 +398,9 @@
             parentFrameId: meta.parentFrameId,
             isPrivate: meta.isPrivate,
             initiator: meta.initiator,
+            originUrl: meta.originUrl || "",
+            documentUrl: meta.documentUrl || "",
+            thirdParty: Boolean(meta.thirdParty),
             startedAt: meta.startedAt,
             durationMs: Math.max(0, Date.now() - meta.startedAt),
             statusCode: meta.statusCode,
@@ -437,6 +440,9 @@
             parentFrameId: typeof details.parentFrameId === "number" ? details.parentFrameId : -1,
             isPrivate: Boolean(details.incognito),
             initiator: details.originUrl || details.documentUrl || "",
+            originUrl: details.originUrl || "",
+            documentUrl: details.documentUrl || "",
+            thirdParty: Boolean(details.thirdParty),
             startedAt: Date.now(),
             statusCode: 0,
             statusLine: "",
@@ -574,15 +580,27 @@
         });
     }
 
+    function addWebRequestListener(eventObj, fn, baseExtraInfo) {
+        if (!eventObj || typeof eventObj.addListener !== "function") return;
+        const withExtra = Array.isArray(baseExtraInfo) ? baseExtraInfo.concat(["extraHeaders"]) : ["extraHeaders"];
+        try {
+            eventObj.addListener(fn, URL_FILTER, withExtra);
+        } catch (_err) {
+            try {
+                eventObj.addListener(fn, URL_FILTER, baseExtraInfo);
+            } catch (_fallbackErr) {}
+        }
+    }
+
     function attachCaptureListeners() {
         if (listenersAttached) return;
         listenersAttached = true;
         try {
             if (api.webRequest) {
                 api.webRequest.onBeforeRequest.addListener(handleBeforeRequest, URL_FILTER, ["blocking", "requestBody"]);
-                api.webRequest.onSendHeaders.addListener(handleSendHeaders, URL_FILTER, ["requestHeaders"]);
-                api.webRequest.onBeforeRedirect.addListener(handleBeforeRedirect, URL_FILTER, ["responseHeaders"]);
-                api.webRequest.onHeadersReceived.addListener(handleHeadersReceived, URL_FILTER, ["responseHeaders"]);
+                addWebRequestListener(api.webRequest.onSendHeaders, handleSendHeaders, ["requestHeaders"]);
+                addWebRequestListener(api.webRequest.onBeforeRedirect, handleBeforeRedirect, ["responseHeaders"]);
+                addWebRequestListener(api.webRequest.onHeadersReceived, handleHeadersReceived, ["responseHeaders"]);
                 api.webRequest.onCompleted.addListener(handleCompleted, URL_FILTER);
                 api.webRequest.onErrorOccurred.addListener(handleErrorOccurred, URL_FILTER);
             }

@@ -322,7 +322,7 @@ class HomeActivity : AppCompatActivity() {
                         )
                     }
 
-                    if (!showComposeSplash && !isInPipMode && !isImmersiveFullscreen && !isHtml5VideoFullscreen) {
+                    if (!showComposeSplash && !isInPipMode && !isHtml5VideoFullscreen) {
                         CaptureFloatingPill()
                     }
 
@@ -370,6 +370,15 @@ class HomeActivity : AppCompatActivity() {
     fun toggleFullscreenOrientation() {
         if (::windowController.isInitialized) {
             windowController.toggleManualFullscreenOrientation()
+        }
+    }
+
+    fun requestWebPipOnly() {
+        if (::pipController.isInitialized) {
+            pipController.tryEnterPipIfVideoPlaying(
+                isOnBrowserDestination = true,
+                allowNativeHandoff = false,
+            )
         }
     }
 

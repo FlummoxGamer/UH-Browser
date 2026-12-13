@@ -70,6 +70,8 @@ internal object CaptureSessionArchive {
                             put("reqBody", e.reqBodyPreview); put("tags", JSONArray(e.tags.toList()))
                             put("antiBot", JSONArray(e.antiBotSignals)); put("hits", e.hitCount)
                             put("cd", e.contentDisposition); put("isDl", e.isAttachmentDownload)
+                            put("mitm", e.viaVpnMitm); put("ja3", e.ja3Fingerprint)
+                            put("alpn", e.alpnProtocol); put("src", e.captureSource)
                         })
                     }
                 })
@@ -199,6 +201,8 @@ internal object CaptureSessionArchive {
                             antiBotSignals = CaptureIngestionMapper.jsonArrayToStrings(o.optJSONArray("antiBot")),
                             isPrivate = false, hitCount = o.optInt("hits", 1),
                             contentDisposition = o.optString("cd"), isAttachmentDownload = o.optBoolean("isDl", false),
+                            viaVpnMitm = o.optBoolean("mitm", false), ja3Fingerprint = o.optString("ja3"),
+                            alpnProtocol = o.optString("alpn"), captureSource = o.optString("src", "browser"),
                         ),
                     )
                 }

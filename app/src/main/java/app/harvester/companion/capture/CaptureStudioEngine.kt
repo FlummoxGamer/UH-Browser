@@ -57,18 +57,35 @@ object CaptureStudioEngine {
             app.harvester.companion.SettingsPrefs.K_CAPTURE_FLOATING_PILL,
             true,
         )
+        val autoMitmPref = app.harvester.companion.SettingsPrefs.getBool(
+            appCtx,
+            app.harvester.companion.SettingsPrefs.K_CAPTURE_VPN_MITM_AUTO_PROMPT,
+            true,
+        )
         val cur = _state.value
         if (cur.sessionId.isBlank()) {
             val sid = UHLog.sessionId.ifBlank { "cap_${System.currentTimeMillis()}" }
             spool = CaptureDiskSpool(appCtx, sid)
-            _state.update { it.copy(sessionId = sid, floatingPillEnabled = pillPref) }
+            _state.update {
+                it.copy(
+                    sessionId = sid,
+                    floatingPillEnabled = pillPref,
+                    mitmAutoPromptEnabled = autoMitmPref,
+                )
+            }
             refreshSavedSessions(appCtx)
+            refreshMitmTrustStatus(appCtx)
         } else {
             if (spool == null) {
                 spool = CaptureDiskSpool(appCtx, cur.sessionId)
             }
-            if (cur.floatingPillEnabled != pillPref) {
-                _state.update { it.copy(floatingPillEnabled = pillPref) }
+            if (cur.floatingPillEnabled != pillPref || cur.mitmAutoPromptEnabled != autoMitmPref) {
+                _state.update {
+                    it.copy(
+                        floatingPillEnabled = pillPref,
+                        mitmAutoPromptEnabled = autoMitmPref,
+                    )
+                }
             }
         }
     }
@@ -109,6 +126,10 @@ object CaptureStudioEngine {
                 antiTrapShieldEnabled = cur.antiTrapShieldEnabled,
                 privacyShieldEnabled = cur.privacyShieldEnabled,
                 strictPrivacyMode = cur.strictPrivacyMode,
+                mitmEnabled = cur.mitmEnabled,
+                mitmStatus = cur.mitmStatus,
+                mitmCertTrusted = cur.mitmCertTrusted,
+                mitmAutoPromptEnabled = cur.mitmAutoPromptEnabled,
                 savedSessions = cur.savedSessions,
             )
         }
@@ -151,6 +172,60 @@ object CaptureStudioEngine {
 
     fun setStrictPrivacyMode(enabled: Boolean) {
         _state.update { it.copy(strictPrivacyMode = enabled) }
+    }
+
+    fun setMitmAutoPromptEnabled(enabled: Boolean) {
+        appContext?.let { ctx ->
+            app.harvester.companion.SettingsPrefs.setBool(
+                ctx,
+                app.harvester.companion.SettingsPrefs.K_CAPTURE_VPN_MITM_AUTO_PROMPT,
+                enabled,
+            )
+        }
+        _state.update {
+            it.copy(
+                mitmAutoPromptEnabled = enabled,
+                mitmRecommendedReason = if (!enabled) null else it.mitmRecommendedReason,
+            )
+        }
+    }
+
+    fun dismissMitmRecommendation(host: String = "") {
+        _state.update { it.copy(mitmRecommendedReason = null, mitmDismissedHost = host) }
+    }
+
+    fun setMitmState(
+        enabled: Boolean,
+        status: CaptureMitmStatus,
+        certTrusted: Boolean? = null,
+        error: String? = null,
+    ) {
+        _state.update { cur ->
+            cur.copy(
+                mitmEnabled = enabled,
+                mitmStatus = status,
+                mitmCertTrusted = certTrusted ?: cur.mitmCertTrusted,
+                mitmError = error,
+                mitmRecommendedReason = if (enabled) null else cur.mitmRecommendedReason,
+            )
+        }
+    }
+
+    fun refreshMitmTrustStatus(ctx: Context? = appContext) {
+        val target = ctx?.applicationContext ?: return
+        scope.launch {
+            val trusted = CaptureCertManager.getInstance(target).isCaTrustedByDevice()
+            _state.update { it.copy(mitmCertTrusted = trusted) }
+        }
+    }
+
+    fun startVpnMitm(ctx: Context) {
+        init(ctx)
+        CaptureVpnMitmService.start(ctx)
+    }
+
+    fun stopVpnMitm(ctx: Context) {
+        CaptureVpnMitmService.stop(ctx)
     }
 
     fun getBrainReport(ctx: Context? = appContext): SiteBrainReport =
@@ -350,6 +425,17 @@ object CaptureStudioEngine {
             SplitManifestAndSubNormalizer.detectSplitPairs(mergedMediaPreview, activeSpool)
         } else cur.splitManifestPairs
 
+        val mitmHint = if (!cur.mitmEnabled && cur.mitmAutoPromptEnabled && entry.host != cur.mitmDismissedHost) {
+            CaptureMitmDetector.evaluateRecommendation(
+                url = url,
+                statusCode = statusCode,
+                reqHeaders = reqHeaders,
+                resHeaders = resHeaders,
+                antiBotSignals = antiBotSignals,
+                bodyPreview = bodyText,
+            )
+        } else null
+
         _state.update { st ->
             // Atomic deduplication check to prevent concurrent IO threads inserting identical entries
             if (st.preset != CapturePreset.RAW && bodyEncoding != "segment_probe") {
@@ -374,6 +460,7 @@ object CaptureStudioEngine {
             } else st.journeyNodes
             st.copy(
                 containsPrivateData = st.containsPrivateData || isPrivate,
+                mitmRecommendedReason = mitmHint ?: st.mitmRecommendedReason,
                 networkEntries = (listOf(entry) + st.networkEntries).take(MAX_NETWORK_ENTRIES),
                 mediaItems = mergeMediaItems(st.mediaItems, parsedMedia),
                 splitManifestPairs = splitPairs,
@@ -381,6 +468,193 @@ object CaptureStudioEngine {
                 segmentProbes = nextProbes,
                 journeyNodes = nextJourney,
                 spoolBytes = activeSpool?.totalBytes() ?: st.spoolBytes,
+            )
+        }
+    }
+
+    fun onVpnMitmNetworkEvent(
+        url: String,
+        method: String,
+        statusCode: Int,
+        statusLine: String,
+        contentType: String,
+        durationMs: Long,
+        reqHeaders: Map<String, String>,
+        resHeaders: Map<String, String>,
+        reqBodyPreview: String,
+        bodyBytes: ByteArray,
+        totalBodyBytes: Long,
+        bodyTruncated: Boolean,
+        ja3Fingerprint: String,
+        alpnProtocol: String,
+    ) {
+        val cur = _state.value
+        if (!cur.active || CaptureModule.NETWORK !in cur.enabledModules) return
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
+        val reqType = when {
+            contentType.contains("html", true) -> "main_frame"
+            contentType.contains("javascript", true) -> "script"
+            contentType.contains("json", true) || contentType.contains("xml", true) -> "fetch"
+            else -> "other"
+        }
+        if (CaptureAnalyzer.isNoiseUrl(url, reqType, cur.preset)) {
+            _state.update { it.copy(filteredNoiseCount = it.filteredNoiseCount + 1, mitmPacketCount = it.mitmPacketCount + 1) }
+            return
+        }
+
+        val isText = contentType.contains("text", true) ||
+            contentType.contains("json", true) ||
+            contentType.contains("javascript", true) ||
+            contentType.contains("xml", true) ||
+            contentType.contains("mpegurl", true) ||
+            url.contains(".m3u8", true) ||
+            url.contains(".mpd", true) ||
+            url.contains(".vtt", true)
+        val bodyText = if (isText && bodyBytes.isNotEmpty()) String(bodyBytes, Charsets.UTF_8) else ""
+        val activeSpool = spool
+        val blobId = when {
+            bodyText.isNotEmpty() -> activeSpool?.writeUtf8(bodyText, CaptureIngestionMapper.guessExtForBlob(url, contentType))
+            bodyBytes.isNotEmpty() -> activeSpool?.writeBytes(bodyBytes, CaptureIngestionMapper.guessExtForBlob(url, contentType))
+            else -> null
+        }
+        val bodyEncoding = when {
+            bodyText.isNotEmpty() -> "utf8"
+            bodyBytes.isNotEmpty() -> "base64"
+            else -> "none"
+        }
+
+        val cleanReqBody = CapturePrivacyShield.sanitizeText(reqBodyPreview.take(8000), cur.privacyShieldEnabled, cur.strictPrivacyMode)
+        val antiBotSignals = CaptureAnalyzer.detectAntiBotSignals(statusCode, resHeaders, bodyText.take(8000))
+        val tags = CaptureAnalyzer.classifyTags(url, reqType, contentType, bodyText.take(4096), emptyList(), antiBotSignals).toMutableSet()
+        tags.add("VPN-MITM")
+
+        val entryId = "mitm_${idSeq.getAndIncrement()}"
+        val dedupeKey = "mitm|" + CaptureAnalyzer.buildDedupeKey(method, url, statusCode, reqBodyPreview)
+        val magicHex = bodyBytes.take(32).joinToString("") { "%02x".format(it) }
+        val entry = CapturedNetworkEntry(
+            id = entryId,
+            timestampMs = System.currentTimeMillis(),
+            url = url,
+            host = CaptureAnalyzer.extractHost(url),
+            method = method,
+            resourceType = reqType,
+            initiator = reqHeaders.entries.firstOrNull { it.key.equals("referer", true) }?.value.orEmpty(),
+            statusCode = statusCode,
+            statusLine = statusLine,
+            contentType = contentType,
+            durationMs = durationMs,
+            reqHeaders = reqHeaders,
+            resHeaders = resHeaders,
+            reqBodyPreview = cleanReqBody,
+            redirects = emptyList(),
+            bodyBlobId = blobId,
+            bodyEncoding = bodyEncoding,
+            bodySizeBytes = totalBodyBytes,
+            bodyTruncated = bodyTruncated,
+            magicHex = magicHex,
+            tags = tags,
+            antiBotSignals = antiBotSignals,
+            isPrivate = false,
+            dedupeKey = dedupeKey,
+            viaVpnMitm = true,
+            ja3Fingerprint = ja3Fingerprint,
+            alpnProtocol = alpnProtocol,
+            captureSource = "vpn_mitm",
+        )
+
+        val referer = entry.initiator
+        val origin = reqHeaders.entries.firstOrNull { it.key.equals("origin", true) }?.value.orEmpty()
+        val parsedMedia = mutableListOf<CapturedMediaItem>()
+        val parsedSubs = mutableListOf<CapturedSubtitleTrack>()
+        if ("HLS" in tags && bodyText.isNotBlank()) {
+            val (item, subs) = CaptureAnalyzer.parseHlsManifest(url, bodyText, entryId, referer, origin, blobId)
+            parsedMedia.add(item)
+            parsedSubs.addAll(CaptureIngestionMapper.normalizeSubs(subs))
+        } else if ("DASH" in tags && bodyText.isNotBlank()) {
+            val (item, subs) = CaptureAnalyzer.parseDashManifest(url, bodyText, entryId, referer, origin, blobId)
+            parsedMedia.add(item)
+            parsedSubs.addAll(CaptureIngestionMapper.normalizeSubs(subs))
+        }
+        if ("Subtitle" in tags && !CaptureAnalyzer.isStoryboardVtt(bodyText)) {
+            parsedSubs.add(
+                CapturedSubtitleTrack(
+                    id = "sub_${url.hashCode()}",
+                    url = url,
+                    format = CaptureAnalyzer.guessSubtitleFormat(url),
+                    normalizedLang = SplitManifestAndSubNormalizer.normalizeLanguage("", "", url),
+                    source = "vpn_mitm",
+                    blobId = blobId,
+                ),
+            )
+        }
+
+        _state.update { st ->
+            st.copy(
+                mitmPacketCount = st.mitmPacketCount + 1,
+                networkEntries = (listOf(entry) + st.networkEntries).take(MAX_NETWORK_ENTRIES),
+                mediaItems = mergeMediaItems(st.mediaItems, parsedMedia),
+                subtitleTracks = mergeSubtitles(st.subtitleTracks, parsedSubs),
+                spoolBytes = activeSpool?.totalBytes() ?: st.spoolBytes,
+            )
+        }
+    }
+
+    fun onNativeOkHttpEvent(
+        url: String,
+        method: String,
+        statusCode: Int,
+        contentType: String,
+        durationMs: Long,
+        reqHeaders: Map<String, String>,
+        resHeaders: Map<String, String>,
+        bodyText: String,
+        alpnProtocol: String,
+    ) {
+        val cur = _state.value
+        if (!cur.active || CaptureModule.NETWORK !in cur.enabledModules) return
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
+        val reqType = if (contentType.contains("json", true)) "fetch" else "other"
+        if (CaptureAnalyzer.isNoiseUrl(url, reqType, cur.preset)) return
+
+        val blobId = if (bodyText.isNotEmpty()) {
+            spool?.writeUtf8(bodyText, CaptureIngestionMapper.guessExtForBlob(url, contentType))
+        } else null
+        val antiBotSignals = CaptureAnalyzer.detectAntiBotSignals(statusCode, resHeaders, bodyText.take(8000))
+        val tags = CaptureAnalyzer.classifyTags(url, reqType, contentType, bodyText.take(4096), emptyList(), antiBotSignals).toMutableSet()
+        tags.add("Native-HTTP")
+
+        val entry = CapturedNetworkEntry(
+            id = "nat_${idSeq.getAndIncrement()}",
+            timestampMs = System.currentTimeMillis(),
+            url = url,
+            host = CaptureAnalyzer.extractHost(url),
+            method = method,
+            resourceType = reqType,
+            initiator = reqHeaders.entries.firstOrNull { it.key.equals("referer", true) }?.value.orEmpty(),
+            statusCode = statusCode,
+            statusLine = "HTTP $statusCode",
+            contentType = contentType,
+            durationMs = durationMs,
+            reqHeaders = reqHeaders,
+            resHeaders = resHeaders,
+            reqBodyPreview = "",
+            redirects = emptyList(),
+            bodyBlobId = blobId,
+            bodyEncoding = if (blobId != null) "utf8" else "none",
+            bodySizeBytes = bodyText.length.toLong(),
+            bodyTruncated = false,
+            magicHex = "",
+            tags = tags,
+            antiBotSignals = antiBotSignals,
+            isPrivate = false,
+            dedupeKey = "native|" + CaptureAnalyzer.buildDedupeKey(method, url, statusCode, ""),
+            alpnProtocol = alpnProtocol,
+            captureSource = "native",
+        )
+        _state.update { st ->
+            st.copy(
+                networkEntries = (listOf(entry) + st.networkEntries).take(MAX_NETWORK_ENTRIES),
+                spoolBytes = spool?.totalBytes() ?: st.spoolBytes,
             )
         }
     }

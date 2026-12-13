@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
 import app.harvester.companion.HomeActivity
 import app.harvester.companion.SettingsPrefs
-import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlinx.coroutines.delay
@@ -75,9 +74,9 @@ fun UhFullscreenVideoOverlay(
     val context = LocalContext.current
     val activity = context as? HomeActivity
     val media by UhMediaController.state.collectAsState()
-    val captureState by CaptureStudioEngine.state.collectAsState()
 
-    val gesturesEnabled = remember { SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURES, true) }
+    val doubleTapEnabled = remember { SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_DOUBLE_TAP, true) }
+    val swipeBrVolEnabled = remember { SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_BR_VOL, false) }
     val defaultAspect = remember { SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit") }
     val seekStepSec = remember { SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_SEEK_STEP_SEC, 10).coerceIn(5, 30) }
 
@@ -85,6 +84,7 @@ fun UhFullscreenVideoOverlay(
     var screenLocked by remember { mutableStateOf(false) }
     var showSpeedModal by remember { mutableStateOf(false) }
     var showTrackModal by remember { mutableStateOf(false) }
+    var showNativeConfirm by remember { mutableStateOf(false) }
     var hudBadge by remember { mutableStateOf<String?>(null) }
     var boxSize by remember { mutableStateOf(IntSize(1, 1)) }
     var displayPosMs by remember { mutableLongStateOf(media.positionMs) }
@@ -123,44 +123,26 @@ fun UhFullscreenVideoOverlay(
         }
     }
 
-    val resolvedStream = remember(media.streamUrl, captureState.networkEntries.size) {
+    val resolvedStream = remember(media.streamUrl, media.detectedStreams) {
         if (media.streamUrl.startsWith("http://") || media.streamUrl.startsWith("https://")) {
-            media.streamUrl to emptyMap<String, String>()
+            media.streamUrl to (if (tabUrl.startsWith("http")) mapOf("Referer" to tabUrl) else emptyMap())
         } else {
-            val captured = captureState.networkEntries.lastOrNull { entry ->
-                val u = entry.url.lowercase()
-                u.contains(".m3u8") || u.contains(".mpd") || u.contains(".mp4") || u.contains(".webm")
-            }
-            if (captured != null) {
-                val hdrs = buildMap<String, String> {
-                    captured.reqHeaders.forEach { (k, v) ->
-                        if (k.equals("Referer", true) || k.equals("Origin", true) ||
-                            k.equals("User-Agent", true) || k.equals("Cookie", true)
-                        ) put(k, v)
-                    }
-                    if (keys.none { it.equals("Referer", true) } && tabUrl.startsWith("http")) {
-                        put("Referer", tabUrl)
-                    }
-                }
-                captured.url to hdrs
+            val picked = media.detectedStreams.lastOrNull {
+                it.kind == "hls" || it.kind == "dash"
+            } ?: media.detectedStreams.lastOrNull()
+            if (picked != null) {
+                val hdrs = if (picked.referer.startsWith("http")) mapOf("Referer" to picked.referer)
+                else if (tabUrl.startsWith("http")) mapOf("Referer" to tabUrl)
+                else emptyMap()
+                picked.url to hdrs
             } else {
                 "" to emptyMap()
             }
         }
     }
 
-    val capturedSubs = remember(captureState.subtitleTracks.size, captureState.networkEntries.size) {
-        buildList {
-            captureState.subtitleTracks.forEach { t ->
-                if (t.url.startsWith("http://") || t.url.startsWith("https://")) add(t.url)
-            }
-            captureState.networkEntries.forEach { e ->
-                val u = e.url.lowercase()
-                if (u.contains(".vtt") || u.contains(".srt") || u.contains(".ttml") || u.contains(".ass")) {
-                    add(e.url)
-                }
-            }
-        }.distinct().take(12)
+    val capturedSubs = remember(media.detectedSubtitles) {
+        media.detectedSubtitles.distinct().take(12)
     }
 
     val displayTitle = media.title.ifBlank { tabTitle }.ifBlank { "Video" }
@@ -169,11 +151,11 @@ fun UhFullscreenVideoOverlay(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { boxSize = it }
-            .pointerInput(screenLocked, gesturesEnabled) {
+            .pointerInput(screenLocked, doubleTapEnabled) {
                 detectTapGestures(
                     onTap = { hudVisible = !hudVisible },
                     onDoubleTap = { offset ->
-                        if (screenLocked || !gesturesEnabled) return@detectTapGestures
+                        if (screenLocked || !doubleTapEnabled) return@detectTapGestures
                         val w = boxSize.width.coerceAtLeast(1)
                         when {
                             offset.x < w * 0.33f -> {
@@ -189,8 +171,8 @@ fun UhFullscreenVideoOverlay(
                     },
                 )
             }
-            .pointerInput(screenLocked, gesturesEnabled) {
-                if (screenLocked || !gesturesEnabled) return@pointerInput
+            .pointerInput(screenLocked, swipeBrVolEnabled) {
+                if (screenLocked || !swipeBrVolEnabled) return@pointerInput
                 var startX = 0f
                 var accum = 0f
                 detectVerticalDragGestures(
@@ -266,32 +248,11 @@ fun UhFullscreenVideoOverlay(
                         IconButton(onClick = { activity?.toggleFullscreenOrientation() }, modifier = Modifier.size(48.dp)) {
                             Icon(uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = { activity?.requestVideoPipNow() }, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = { activity?.requestWebPipOnly() }, modifier = Modifier.size(48.dp)) {
                             Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         IconButton(
-                            onClick = {
-                                val (streamUrl, hdrs) = resolvedStream
-                                if (streamUrl.isNotBlank()) {
-                                    val handoffPosMs = displayPosMs.coerceAtLeast(media.positionMs)
-                                    UhMediaController.exitWebFullscreenAndPause()
-                                    onExitFullscreen()
-                                    UhVideoPlayerActivity.launch(
-                                        context = context,
-                                        streamUrl = streamUrl,
-                                        title = displayTitle,
-                                        headers = hdrs.ifEmpty {
-                                            if (tabUrl.startsWith("http")) mapOf("Referer" to tabUrl) else emptyMap()
-                                        },
-                                        subtitleUrls = capturedSubs,
-                                        startPositionMs = handoffPosMs,
-                                        syncBackOnClose = true,
-                                        isPrivate = media.isPrivate,
-                                    )
-                                } else {
-                                    Toast.makeText(context, "Open Capture Studio to hand off protected streams to UH Player", Toast.LENGTH_SHORT).show()
-                                }
-                            },
+                            onClick = { showNativeConfirm = true },
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(uhIconPainter(UhIconId.UH_IC_OPEN_IN_APP_24), contentDescription = "Open in UH Player", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -467,6 +428,35 @@ fun UhFullscreenVideoOverlay(
                     }
                 }
             }
+        }
+
+        if (showNativeConfirm) {
+            SwitchToNativePlayerDialog(
+                videoTitle = displayTitle,
+                hasDirectStream = resolvedStream.first.isNotBlank(),
+                onDismiss = { showNativeConfirm = false },
+                onConfirm = {
+                    showNativeConfirm = false
+                    val (streamUrl, hdrs) = resolvedStream
+                    if (streamUrl.isNotBlank()) {
+                        val handoffPosMs = displayPosMs.coerceAtLeast(media.positionMs)
+                        UhMediaController.exitWebFullscreenAndPause()
+                        onExitFullscreen()
+                        UhVideoPlayerActivity.launch(
+                            context = context,
+                            streamUrl = streamUrl,
+                            title = displayTitle,
+                            headers = hdrs,
+                            subtitleUrls = capturedSubs,
+                            startPositionMs = handoffPosMs,
+                            syncBackOnClose = true,
+                            isPrivate = media.isPrivate,
+                        )
+                    } else {
+                        Toast.makeText(context, "This site uses a protected stream that cannot open directly", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
         }
     }
 }

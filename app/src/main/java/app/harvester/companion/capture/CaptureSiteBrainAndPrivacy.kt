@@ -35,6 +35,8 @@ data class SiteBrainReport(
     val totalCount: Int,
     val progressPercent: Int,
     val nextStepHint: String,
+    val missingCount: Int = checklist.count { !it.collected },
+    val missingLabels: List<String> = checklist.filter { !it.collected }.map { it.title },
 )
 
 // --- Section: CaptureSiteBrain ---
@@ -228,27 +230,90 @@ internal object CaptureSiteBrain {
                 "GENERAL_WEB" to "Web Page & Resources"
         }
 
-        // 8. Build Context-Aware Collected vs Missing Checklist
-        val checklist = buildList {
+        // 8. User Journey Milestones (Visited Home, Search, Scroll/Pagination, Detail Page)
+        val visitedUrls = buildList {
+            state.domSnapshots.forEach { if (it.url.isNotBlank()) add(it.url) }
+            state.networkEntries.filter { "Page" in it.tags }.forEach { add(it.url) }
+            state.journeyNodes.filter { it.kind == "NAVIGATE" }.forEach { if (it.toUrl.isNotBlank()) add(it.toUrl) }
+        }.distinct()
+
+        fun isHomeOrCatalogUrl(raw: String): Boolean {
+            val path = runCatching { Uri.parse(raw).path.orEmpty().lowercase(Locale.ROOT).trimEnd('/') }.getOrDefault("")
+            return path.isEmpty() || path in setOf("/home", "/index", "/index.html", "/browse", "/catalog", "/explore", "/movies", "/series", "/anime", "/latest")
+        }
+
+        fun isDetailOrWatchUrl(raw: String): Boolean {
+            val path = runCatching { Uri.parse(raw).path.orEmpty().lowercase(Locale.ROOT).trim('/') }.getOrDefault("")
+            if (path.isEmpty()) return false
+            val segs = path.split('/').filter { it.isNotBlank() }
+            return segs.size >= 2 || path.contains("watch") || path.contains("video") || path.contains("movie") ||
+                path.contains("episode") || path.contains("item") || path.contains("product") || path.contains("download") ||
+                path.contains("detail")
+        }
+
+        val visitedHomeCount = visitedUrls.count(::isHomeOrCatalogUrl)
+        val visitedDetailCount = visitedUrls.count(::isDetailOrWatchUrl)
+        val searchUrlsCount = allUrlsLower.count { u ->
+            u.contains("/search") || Regex("""[?&](q|query|s|search|keyword|term)=""", RegexOption.IGNORE_CASE).containsMatchIn(u)
+        }
+        val searchJourneyCount = state.journeyNodes.count { it.kind == "SEARCH" }
+        val searchTotal = searchUrlsCount + searchJourneyCount
+        val scrollJourneyCount = state.journeyNodes.count { it.kind == "SCROLL" }
+        val paginationSignalCount = allUrlsLower.count { u ->
+            u.contains("/page/") || Regex("""[?&](page|p|offset|cursor|after)=""", RegexOption.IGNORE_CASE).containsMatchIn(u)
+        } + scrollJourneyCount + (if (state.domSnapshots.size >= 2) 1 else 0)
+
+        // 9. Build Context-Aware Collected vs Missing Checklist
+        val rawChecklist = buildList {
             add(
                 BrainChecklistItem(
-                    id = "page_dom",
-                    title = "Page & DOM Structure",
-                    collected = state.domSnapshots.isNotEmpty() || state.networkEntries.any { "Page" in it.tags },
-                    count = state.domSnapshots.size.coerceAtLeast(state.networkEntries.count { "Page" in it.tags }),
-                    detail = if (state.domSnapshots.isNotEmpty()) "${state.domSnapshots.size} DOM snapshots captured" else "Page headers seen",
-                    nextStep = "Open target page or tap Snapshot to inspect DOM, iframes & storage",
+                    id = "home_landing",
+                    title = "Home / Catalog Visited",
+                    collected = visitedHomeCount > 0,
+                    count = visitedHomeCount,
+                    detail = if (visitedHomeCount > 0) "Root / catalog layout captured" else "Home page not visited yet",
+                    nextStep = "Open the site's Home / Catalog page so root feed, nav links & sections are captured",
+                )
+            )
+            add(
+                BrainChecklistItem(
+                    id = "search_used",
+                    title = "Search Tested",
+                    collected = searchTotal > 0,
+                    count = searchTotal,
+                    detail = if (searchTotal > 0) "$searchTotal search query/API calls logged" else "No search performed yet",
+                    nextStep = "Type a query into the site's search bar to capture search API parameters & results DOM",
+                )
+            )
+            add(
+                BrainChecklistItem(
+                    id = "pagination_scroll",
+                    title = "Feed Scroll / Pagination",
+                    collected = paginationSignalCount > 0,
+                    count = paginationSignalCount,
+                    detail = if (paginationSignalCount > 0) "Scroll / next-page signals captured" else "Not scrolled or paginated yet",
+                    nextStep = "Scroll down or tap Page 2 / Load More to reveal infinite-scroll or pagination endpoints",
+                )
+            )
+            add(
+                BrainChecklistItem(
+                    id = "detail_page",
+                    title = "Item / Watch Page Opened",
+                    collected = visitedDetailCount > 0 || state.domSnapshots.isNotEmpty(),
+                    count = visitedDetailCount.coerceAtLeast(state.domSnapshots.size),
+                    detail = if (visitedDetailCount > 0 || state.domSnapshots.isNotEmpty()) "${state.domSnapshots.size} DOM snapshots captured" else "No detail or watch page visited",
+                    nextStep = "Open a specific video, item, or post page and tap Snapshot to capture detail layout",
                 )
             )
             if (archetypeId == "STREAMING_PORTAL" || archetypeId == "MULTI_SERVER_HUB") {
                 add(
                     BrainChecklistItem(
                         id = "streams",
-                        title = "Video Streams (HLS / DASH / MP4)",
+                        title = "Playback & Video Streams",
                         collected = state.mediaItems.isNotEmpty(),
                         count = state.mediaItems.size,
-                        detail = if (state.mediaItems.isNotEmpty()) "${state.mediaItems.size} streams across ${serverMirrors.size.coerceAtLeast(1)} server(s)" else "Waiting for playback",
-                        nextStep = "Press Play on the video player to capture the manifest & stream URL",
+                        detail = if (state.mediaItems.isNotEmpty()) "${state.mediaItems.size} streams across ${serverMirrors.size.coerceAtLeast(1)} server(s)" else "Video play not triggered yet",
+                        nextStep = "Press Play on the video player so manifests (HLS/DASH/MP4) & stream headers are captured",
                     )
                 )
                 add(
@@ -258,7 +323,7 @@ internal object CaptureSiteBrain {
                         collected = serverMirrors.size >= 2,
                         count = serverMirrors.size,
                         detail = if (serverMirrors.size >= 2) "${serverMirrors.size} mirrors: ${serverMirrors.take(3).joinToString(", ")}" else "${serverMirrors.size} server seen so far",
-                        nextStep = "Switch server/mirror buttons on the page to capture backup stream hosts",
+                        nextStep = "Tap alternate Server / Mirror buttons on the page to capture backup stream hosts",
                     )
                 )
                 add(
@@ -267,8 +332,8 @@ internal object CaptureSiteBrain {
                         title = "Subtitle Tracks & Servers",
                         collected = state.subtitleTracks.isNotEmpty(),
                         count = state.subtitleTracks.size,
-                        detail = if (state.subtitleTracks.isNotEmpty()) "${state.subtitleTracks.size} tracks (${subLangs.take(4).joinToString(", ")})" else "No subtitle requests yet",
-                        nextStep = "Open CC / Subtitles inside the player and toggle a language track",
+                        detail = if (state.subtitleTracks.isNotEmpty()) "${state.subtitleTracks.size} tracks (${subLangs.take(4).joinToString(", ")})" else "Subtitles not toggled yet",
+                        nextStep = "Open CC / Subtitles inside the webpage player and toggle a language track",
                     )
                 )
                 add(
@@ -278,7 +343,7 @@ internal object CaptureSiteBrain {
                         collected = audioVariantCount > 0 || state.mediaItems.any { it.variants.size >= 2 },
                         count = audioVariantCount.coerceAtLeast(state.mediaItems.sumOf { it.variants.size }),
                         detail = if (audioVariantCount > 0) "$audioVariantCount audio/split tracks mapped" else "${state.mediaItems.sumOf { it.variants.size }} quality variants",
-                        nextStep = "Change Audio language or Video Quality (1080p/720p) to capture all variants",
+                        nextStep = "Switch Audio language or Quality (1080p/720p) in the player to reveal extra variants",
                     )
                 )
             } else if (archetypeId == "DOWNLOAD_HOSTER_CHAIN") {
@@ -288,7 +353,7 @@ internal object CaptureSiteBrain {
                         title = "Download & Hoster Links",
                         collected = downloadCount > 0,
                         count = downloadCount,
-                        detail = if (downloadCount > 0) "$downloadCount links (${hosters.take(3).joinToString(", ").ifBlank { "direct" }})" else "No final file link yet",
+                        detail = if (downloadCount > 0) "$downloadCount links (${hosters.take(3).joinToString(", ").ifBlank { "direct" }})" else "Final download link not triggered",
                         nextStep = "Click through the countdown or mirror link until the final file request triggers",
                     )
                 )
@@ -310,7 +375,7 @@ internal object CaptureSiteBrain {
                     collected = apiCount > 0,
                     count = apiCount,
                     detail = if (apiCount > 0) "$apiCount API calls captured" else "No JSON/XHR calls captured yet",
-                    nextStep = "Scroll, search, or open an episode/item list to trigger site API calls",
+                    nextStep = "Browse categories, filter lists, or open episodes to trigger backend API calls",
                 )
             )
             add(
@@ -327,19 +392,23 @@ internal object CaptureSiteBrain {
                         }
                         if (isEmpty()) append("$scriptCount scripts analyzed")
                     },
-                    nextStep = "Reload page if a challenge gate appears so clearance cookies are recorded",
+                    nextStep = "Reload page or pass any challenge gate so clearance cookies are recorded",
                 )
             )
         }
 
+        // Put missing user actions first so gaps stand out immediately
+        val checklist = rawChecklist.filter { !it.collected } + rawChecklist.filter { it.collected }
+
         val collectedCount = checklist.count { it.collected }
         val totalCount = checklist.size.coerceAtLeast(1)
+        val missingItems = checklist.filter { !it.collected }
         val progressPct = ((collectedCount * 100f) / totalCount).toInt().coerceIn(0, 100)
-        val firstMissing = checklist.firstOrNull { !it.collected }
+        val firstMissing = missingItems.firstOrNull()
         val nextHint = when {
-            !state.active && state.networkEntries.isEmpty() -> "Tap Start Capture, then browse or play media"
-            firstMissing != null -> firstMissing.nextStep
-            else -> "All key signals collected — ready to inspect or export"
+            !state.active && state.networkEntries.isEmpty() -> "Tap Start Capture, then visit Home, Search, or Play a video"
+            firstMissing != null -> "Missing: ${firstMissing.nextStep}"
+            else -> "All key site actions & signals collected — ready to inspect or export"
         }
 
         return SiteBrainReport(
@@ -361,6 +430,8 @@ internal object CaptureSiteBrain {
             totalCount = totalCount,
             progressPercent = progressPct,
             nextStepHint = nextHint,
+            missingCount = missingItems.size,
+            missingLabels = missingItems.map { it.title },
         )
     }
 }

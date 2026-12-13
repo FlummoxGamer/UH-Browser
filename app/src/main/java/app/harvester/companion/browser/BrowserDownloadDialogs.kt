@@ -30,6 +30,7 @@ import app.harvester.companion.R
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.downloads.DownloadLocationResolver
 import app.harvester.companion.core.downloads.UhDefaultFileSizeFormatter
+import app.harvester.companion.core.downloads.UhStreamQualityVariant
 import app.harvester.companion.downloads.RenameAndChangeLocationDialogContent
 import app.harvester.companion.downloads.RenameAndChangeLocationDialogState
 import app.harvester.companion.settings.downloads.DefaultAndroidFileUtils
@@ -41,6 +42,10 @@ data class BrowserRenameDownloadState(
     val fileName: String,
     val directoryPath: String,
     val contentSize: Long,
+    val qualityVariants: List<UhStreamQualityVariant> = emptyList(),
+    val isProbingQualities: Boolean = false,
+    val selectedVariantId: String = "",
+    val onSelectVariant: ((UhStreamQualityVariant) -> Unit)? = null,
     val onConfirm: (newFileName: String, directoryPath: String, rememberAsDefault: Boolean) -> Unit,
     val onCancel: () -> Unit,
 )
@@ -101,7 +106,7 @@ fun BrowserRenameDownloadDialog(
     val formatter = remember(context) { DefaultDownloadLocationFormatter(DefaultAndroidFileUtils(context)) }
     val sizeFormatter = remember(context) { UhDefaultFileSizeFormatter(context) }
 
-    var dialogState by remember(state) {
+    var dialogState by remember(state.fileName, state.directoryPath) {
         val initialDir = state.directoryPath.ifBlank { DownloadLocationResolver.resolveTargetDirectory(context) }
         mutableStateOf(
             RenameAndChangeLocationDialogState(
@@ -111,7 +116,7 @@ fun BrowserRenameDownloadDialog(
             ),
         )
     }
-    var actionHandled by remember(state) { mutableStateOf(false) }
+    var actionHandled by remember(state.fileName, state.directoryPath) { mutableStateOf(false) }
 
     val directoryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -169,14 +174,17 @@ fun BrowserRenameDownloadDialog(
                 .fillMaxWidth(if (isLandscape) 0.72f else 0.90f)
                 .widthIn(max = if (isLandscape) 420.dp else 360.dp),
         ) {
-            key(state) {
-                RenameAndChangeLocationDialogContent(
-                    dialogState = dialogState,
-                    friendlyPath = friendlyPath,
-                    title = title,
-                    onFileNameChange = { newFileName ->
-                        dialogState = dialogState.copy(fileName = newFileName)
-                    },
+            RenameAndChangeLocationDialogContent(
+                dialogState = dialogState,
+                friendlyPath = friendlyPath,
+                title = title,
+                qualityVariants = state.qualityVariants,
+                isProbingQualities = state.isProbingQualities,
+                selectedVariantId = state.selectedVariantId,
+                onSelectVariant = state.onSelectVariant,
+                onFileNameChange = { newFileName ->
+                    dialogState = dialogState.copy(fileName = newFileName)
+                },
                     onRememberChange = { rememberDefault ->
                         dialogState = dialogState.copy(rememberAsDefault = rememberDefault)
                     },
@@ -208,7 +216,6 @@ fun BrowserRenameDownloadDialog(
                         state.onCancel()
                     },
                 )
-            }
         }
     }
 }

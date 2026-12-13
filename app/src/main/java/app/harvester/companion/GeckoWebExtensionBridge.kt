@@ -541,6 +541,10 @@ object GeckoWebExtensionBridge {
                 UhMediaController.onWebMediaState(json)
                 return GeckoResult.fromValue(true)
             }
+            if (type == "MEDIA_STREAM_DETECTED") {
+                UhMediaController.onWebMediaStreamDetected(json)
+                return GeckoResult.fromValue(true)
+            }
             if (type == "PAGE_SCROLL_STATE") {
                 _pageScrollable.value = json.optBoolean("scrollable", true)
                 _pageAtBottom.value = json.optBoolean("atBottom", false)

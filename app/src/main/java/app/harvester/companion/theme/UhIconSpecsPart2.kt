@@ -274,5 +274,38 @@ internal fun findUhIconSpecPart2(id: Int): UhIconSpec? = when (id) {
         UhIconPathSpec("M12,8A4,4 0,1 0,12 16A4,4 0,1 0,12 8Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f),
         UhIconPathSpec("M12,2.5V5M12,19V21.5M2.5,12H5M19,12H21.5M5.3,5.3L7.1,7.1M16.9,16.9L18.7,18.7M18.7,5.3L16.9,7.1M7.1,16.9L5.3,18.7", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true),
     ))
+    UhIconId.UH_IC_VIDEO_CUSTOMIZE_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4,6.5H13M17,6.5H20M4,12H7M11,12H20M4,17.5H14M18,17.5H20", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+        UhIconPathSpec("M15,4.3A2.2,2.2 0,1 0,15 8.7A2.2,2.2 0,1 0,15 4.3Z"),
+        UhIconPathSpec("M9,9.8A2.2,2.2 0,1 0,9 14.2A2.2,2.2 0,1 0,9 9.8Z"),
+        UhIconPathSpec("M16,15.3A2.2,2.2 0,1 0,16 19.7A2.2,2.2 0,1 0,16 15.3Z"),
+    ))
+    UhIconId.UH_IC_VIDEO_DOUBLE_TAP_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M12,7A5,5 0,1 0,12 17A5,5 0,1 0,12 7Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f),
+        UhIconPathSpec("M12,4A8,8 0,0 1,20 12", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f, roundCap = true),
+        UhIconPathSpec("M10.5,10.2L14.5,12L10.5,13.8Z"),
+    ))
+    UhIconId.UH_IC_VIDEO_SWIPE_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.5,12H19.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true),
+        UhIconPathSpec("M8,8.5L4.2,12L8,15.5M16,8.5L19.8,12L16,15.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
+    ))
+    UhIconId.UH_IC_VIDEO_SLEEP_TIMER_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M12,4A8,8 0,1 0,12 20A8,8 0,1 0,12 4Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f),
+        UhIconPathSpec("M12,7.5V12.2L15.2,14", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+    ))
+    UhIconId.UH_IC_VIDEO_ASPECT_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.5,5.5H19.5A2,2 0,0 1,21.5 7.5V16.5A2,2 0,0 1,19.5 18.5H4.5A2,2 0,0 1,2.5 16.5V7.5A2,2 0,0 1,4.5 5.5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundJoin = true),
+        UhIconPathSpec("M6.5,11.5V8.5H9.5M17.5,12.5V15.5H14.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f, roundCap = true, roundJoin = true),
+    ))
+    UhIconId.UH_IC_VIDEO_SUBTITLE_STYLE_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M5,4.5H19", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.0f, roundCap = true),
+        UhIconPathSpec("M12,4.5V19.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.0f, roundCap = true),
+        UhIconPathSpec("M5.5,19.5H18.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f, roundCap = true),
+    ))
+    UhIconId.UH_IC_CAPTURE_VPN_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M12,2.5L20,6V11.8C20,16.8 16.6,20.3 12,21.5C7.4,20.3 4,16.8 4,11.8V6L12,2.5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundJoin = true),
+        UhIconPathSpec("M12,8.5A2.2,2.2 0,1 0,12 12.9A2.2,2.2 0,1 0,12 8.5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.7f),
+        UhIconPathSpec("M12,12.9V16.8M12,15.4H14.2", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f, roundCap = true),
+    ))
     else -> null
 }

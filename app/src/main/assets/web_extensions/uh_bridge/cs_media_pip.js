@@ -161,6 +161,24 @@
         return { title, artist, artworkUrl };
     }
 
+    function readNormalizedVideoRect(el) {
+        if (!el || el.tagName !== "VIDEO") return null;
+        try {
+            const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+            const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+            const r = el.getBoundingClientRect();
+            if (!r || r.width < 24 || r.height < 24) return null;
+            return {
+                left: Math.max(0, Math.min(1, r.left / vw)),
+                top: Math.max(0, Math.min(1, r.top / vh)),
+                right: Math.max(0, Math.min(1, r.right / vw)),
+                bottom: Math.max(0, Math.min(1, r.bottom / vh))
+            };
+        } catch (_e) {
+            return null;
+        }
+    }
+
     function reportMediaStateNow() {
         const el = (activeMediaEl && activeMediaEl.isConnected) ? activeMediaEl : findPrimaryMediaElement();
         activeMediaEl = el;
@@ -170,6 +188,7 @@
         const dur = isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
         const pos = isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
         const rate = isFinite(el.playbackRate) && el.playbackRate > 0 ? el.playbackRate : 1;
+        const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             title: meta.title,
@@ -182,6 +201,8 @@
             playbackRate: rate,
             aspectMode: currentAspectMode,
             hasVideo: isVideo,
+            isDocumentFullscreen: isFs,
+            videoRect: isVideo ? readNormalizedVideoRect(el) : null,
             durationSec: dur,
             positionSec: pos,
             videoWidth: isVideo ? (el.videoWidth || el.clientWidth || 16) : 0,
@@ -216,7 +237,7 @@
         }
     }
 
-    ["play", "playing", "pause", "ended", "loadedmetadata", "durationchange", "seeked", "ratechange", "volumechange"].forEach((evt) => {
+    ["play", "playing", "pause", "ended", "loadedmetadata", "loadeddata", "canplay", "durationchange", "seeked", "ratechange", "volumechange"].forEach((evt) => {
         document.addEventListener(evt, (e) => {
             const t = e && e.target;
             if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) {
@@ -336,6 +357,22 @@
                     }
                     break;
                 }
+                case "TOGGLE_FULLSCREEN":
+                    try {
+                        if (document.fullscreenElement || document.webkitFullscreenElement) {
+                            if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+                        } else if (el.tagName === "VIDEO") {
+                            const containerFs = document.querySelector(".ytp-fullscreen-button, button[aria-label*='fullscreen' i], [data-testid*='fullscreen' i]");
+                            if (containerFs && typeof containerFs.click === "function") {
+                                containerFs.click();
+                            } else if (el.requestFullscreen) {
+                                el.requestFullscreen().catch(() => {});
+                            } else if (el.webkitEnterFullscreen) {
+                                el.webkitEnterFullscreen();
+                            }
+                        }
+                    } catch (_e) {}
+                    break;
                 case "EXIT_FULLSCREEN_AND_PAUSE":
                     try { el.pause(); } catch (_e) {}
                     try {

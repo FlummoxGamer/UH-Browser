@@ -730,15 +730,50 @@
             const action = String(form.action || form.getAttribute("action") || location.href).slice(0, 600);
             const method = String(form.method || "GET").toUpperCase();
             const hiddenNames = [];
-            form.querySelectorAll("input[type='hidden']").forEach(function (inp) {
-                if (hiddenNames.length < 12 && inp.name) hiddenNames.push(inp.name);
+            let queryVal = "";
+            form.querySelectorAll("input, select").forEach(function (inp) {
+                if (inp.type === "hidden" && hiddenNames.length < 12 && inp.name) hiddenNames.push(inp.name);
+                const nm = String(inp.name || inp.placeholder || "").toLowerCase();
+                if (!queryVal && (inp.type === "search" || /^(q|s|query|search|keyword|term)$/.test(nm) || nm.includes("search"))) {
+                    queryVal = String(inp.value || "").trim().slice(0, 60);
+                }
             });
-            emitJourney("FORM_SUBMIT", {
+            emitJourney(queryVal ? "SEARCH" : "FORM_SUBMIT", {
                 toUrl: action,
-                detail: method + (hiddenNames.length > 0 ? (" [" + hiddenNames.join(", ") + "]") : "")
+                detail: queryVal ? ("Search: " + queryVal) : (method + (hiddenNames.length > 0 ? (" [" + hiddenNames.join(", ") + "]") : ""))
             });
         } catch (_e) {}
     }, true);
+
+    document.addEventListener("keydown", function (ev) {
+        if (!isModEnabled("dom") || !ev || ev.key !== "Enter" || !ev.target) return;
+        try {
+            const t = ev.target;
+            if (!t.tagName || t.tagName.toLowerCase() !== "input") return;
+            const nm = String(t.name || t.placeholder || t.getAttribute("aria-label") || "").toLowerCase();
+            const val = String(t.value || "").trim();
+            if (val && (t.type === "search" || /^(q|s|query|search|keyword|term)$/.test(nm) || nm.includes("search"))) {
+                emitJourney("SEARCH", {
+                    toUrl: location.href,
+                    detail: "Search input: " + val.slice(0, 60)
+                });
+            }
+        } catch (_e) {}
+    }, true);
+
+    let lastScrolledUrl = "";
+    window.addEventListener("scroll", function () {
+        if (!isModEnabled("dom")) return;
+        try {
+            if (lastScrolledUrl !== location.href && (window.scrollY || document.documentElement.scrollTop || 0) > 260) {
+                lastScrolledUrl = location.href;
+                emitJourney("SCROLL", {
+                    toUrl: location.href,
+                    detail: "Scrolled feed (" + Math.round(window.scrollY || 0) + "px)"
+                });
+            }
+        } catch (_e) {}
+    }, { passive: true });
 
     if (typeof window.open === "function") {
         const origOpen = window.open;

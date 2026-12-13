@@ -105,7 +105,7 @@ private val GUIDE_CHAPTERS = listOf(
         summary = "You never have to guess what to do next. Brain recognizes video players, subtitle tracks, and download pages automatically and guides you with a simple checklist.",
         bullets = listOf(
             "Readiness bar shows how much useful data has been collected so far.",
-            "Each checklist item has a 1-tap button like Play, View, Snapshot, or Target.",
+            "Each checklist item highlights missing steps and offers a 1-tap button like View, Snapshot, Journey, or Target.",
             "Saved Sessions let you archive a capture and compare changes later.",
         ),
         iconId = UhIconId.UH_IC_CAPTURE_BRAIN_24,
@@ -118,7 +118,7 @@ private val GUIDE_CHAPTERS = listOf(
         title = "Unified Explorer & Deep Search",
         summary = "Instead of digging through messy raw logs, Explorer sorts everything into simple tabs: Streams, Subtitles, Downloads, API, Cookies, Scripts, and Page Snapshots.",
         bullets = listOf(
-            "Play any detected video stream directly inside UH Player with 1 tap.",
+            "Copy URLs or inspect parsed HLS/DASH manifests for any detected stream in 1 tap.",
             "Use the search box to filter instantly, or tap Deep to search inside response bodies.",
             "Tap any subtitle or manifest to read or copy it cleanly.",
         ),
@@ -536,7 +536,7 @@ private fun ChapterVisualPreview(chapterId: String) {
                         GlassBadge("85% Ready", scheme.primary)
                     }
                     LinearProgressIndicator(progress = { 0.85f }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)), color = scheme.primary, trackColor = scheme.surfaceContainerHigh)
-                    PreviewChecklistRow(done = true, title = "Video Streams Found (2)", action = "Play")
+                    PreviewChecklistRow(done = true, title = "Video Streams Found (2)", action = "Streams")
                     PreviewChecklistRow(done = true, title = "Subtitles Found (EN, ES)", action = "View")
                     PreviewChecklistRow(done = false, title = "Page Snapshot", action = "Snapshot")
                 }

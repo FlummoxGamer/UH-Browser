@@ -60,7 +60,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.harvester.companion.media.UhVideoPlayerActivity
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlinx.coroutines.launch
@@ -327,7 +326,6 @@ fun NetworkEntryDetailSheet(
         }
     }
 
-    val isPlayableMedia = "HLS" in entry.tags || "DASH" in entry.tags || "Media" in entry.tags
     val safeReqHeaders = remember(entry.id, redact, strict) {
         CapturePrivacyShield.sanitizeHeaders(entry.reqHeaders, redact, strict)
     }
@@ -395,25 +393,6 @@ fun NetworkEntryDetailSheet(
                     tint = palette.cyan,
                     onClick = { copyCaptureText(context, "cURL", buildCurlCommand(entry, redact, strict)) },
                 )
-                if (isPlayableMedia) {
-                    GlassActionButton(
-                        label = "Play in UH Player",
-                        iconId = UhIconId.UH_IC_PLAY_24,
-                        tint = palette.live,
-                        filled = true,
-                        onClick = {
-                            UhVideoPlayerActivity.launch(
-                                context = context,
-                                streamUrl = entry.url,
-                                title = entry.host,
-                                headers = entry.reqHeaders.filterKeys {
-                                    it.equals("Referer", true) || it.equals("Origin", true) ||
-                                        it.equals("User-Agent", true) || it.equals("Cookie", true)
-                                },
-                            )
-                        },
-                    )
-                }
                 if ("Script" in entry.tags && !entry.bodyBlobId.isNullOrBlank()) {
                     GlassActionButton(
                         label = "Unpack JS",
@@ -456,8 +435,22 @@ fun NetworkEntryDetailSheet(
                 when (tab) {
                     0 -> {
                         GlassCard(accentColor = palette.primary) {
+                            val sourceLabel = when (entry.captureSource) {
+                                "vpn_mitm" -> "Local VPN MITM"
+                                "native" -> "Native OkHttp"
+                                else -> "Browser Capture"
+                            }
+                            Text("Source: $sourceLabel", color = palette.cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             Text("Content-Type: ${entry.contentType.ifBlank { "unknown" }}", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
                             Text("Duration: ${entry.durationMs}ms · Size: ${entry.bodySizeBytes}B · Hits: ${entry.hitCount}x", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            if (entry.alpnProtocol.isNotBlank()) {
+                                Text("ALPN / TLS: ${entry.alpnProtocol}", color = palette.primary, fontSize = 12.sp)
+                            }
+                            if (entry.ja3Fingerprint.isNotBlank()) {
+                                SelectionContainer {
+                                    Text("TLS JA3: ${entry.ja3Fingerprint}", color = palette.amber, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                }
+                            }
                             if (entry.tags.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -1,7 +1,12 @@
 package app.harvester.companion.browser.menu
 
+import android.app.Activity
 import android.content.Intent
+import android.net.VpnService
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -47,8 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.harvester.companion.capture.CaptureCertManager
 import app.harvester.companion.capture.CaptureExportDialog
 import app.harvester.companion.capture.CaptureGuideAction
+import app.harvester.companion.capture.CaptureMitmStatus
 import app.harvester.companion.capture.CapturePreset
 import app.harvester.companion.capture.CapturePrivacyShield
 import app.harvester.companion.capture.CaptureSiteBrain
@@ -64,7 +71,6 @@ import app.harvester.companion.capture.GlassSwitchRow
 import app.harvester.companion.capture.SciFiSignalRing
 import app.harvester.companion.capture.copyCaptureText
 import app.harvester.companion.capture.rememberCapturePalette
-import app.harvester.companion.media.UhVideoPlayerActivity
 import app.harvester.companion.settings.tools.ToolsActivity
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
@@ -87,8 +93,37 @@ fun CaptureQuickSheet(
     var showExportDialog by remember { mutableStateOf(false) }
     var showGuideDialog by remember { mutableStateOf(false) }
 
+    val vpnPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            CaptureStudioEngine.startVpnMitm(context)
+        } else {
+            Toast.makeText(context, "VPN permission declined", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val caInstallLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        CaptureStudioEngine.refreshMitmTrustStatus(context)
+    }
+
+    fun toggleVpnMitm(enable: Boolean) {
+        if (!enable) {
+            CaptureStudioEngine.stopVpnMitm(context)
+            return
+        }
+        val prep = runCatching { VpnService.prepare(context) }.getOrNull()
+        if (prep != null) {
+            vpnPermLauncher.launch(prep)
+        } else {
+            CaptureStudioEngine.startVpnMitm(context)
+        }
+    }
+
     LaunchedEffect(Unit) {
         CaptureStudioEngine.init(context)
+        CaptureStudioEngine.refreshMitmTrustStatus(context)
     }
 
     val brain = remember(
@@ -296,6 +331,17 @@ fun CaptureQuickSheet(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (brain.missingLabels.isNotEmpty()) {
+                            Spacer(Modifier.height(7.dp))
+                            Text(
+                                text = "Missing (${brain.missingCount}): ${brain.missingLabels.take(3).joinToString(" · ")}",
+                                color = scheme.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Spacer(Modifier.height(9.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -329,72 +375,7 @@ fun CaptureQuickSheet(
                     }
                 }
 
-                // 3. Quick Play & Copy Stream Cards
-                if (state.mediaItems.isNotEmpty()) {
-                    item(key = "quick_streams_hdr") {
-                        GlassSectionLabel("Detected Streams", "${state.mediaItems.size} ready")
-                    }
-                    items(state.mediaItems.take(3), key = { "qstream_${it.id}_${it.url}" }) { media ->
-                        GlassCard {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                GlassBadge(media.kind, scheme.primary)
-                                Text(
-                                    text = media.host,
-                                    color = scheme.onSurface,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (media.variants.isNotEmpty()) {
-                                    GlassBadge("${media.variants.size}Q", scheme.onSurfaceVariant)
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = CapturePrivacyShield.sanitizeUrl(media.url, state.privacyShieldEnabled, state.strictPrivacyMode),
-                                color = scheme.onSurfaceVariant,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(7.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassMicroChip(
-                                    label = "Play in UH Player",
-                                    iconId = UhIconId.UH_IC_PLAY_24,
-                                    filled = true,
-                                    onClick = {
-                                        val hdrs = buildMap {
-                                            if (media.referer.isNotBlank()) put("Referer", media.referer)
-                                            if (media.origin.isNotBlank()) put("Origin", media.origin)
-                                        }
-                                        onDismiss()
-                                        UhVideoPlayerActivity.launch(
-                                            context = context,
-                                            streamUrl = media.url,
-                                            title = media.host,
-                                            headers = hdrs,
-                                            subtitleUrls = state.subtitleTracks.map { it.url }.take(8),
-                                        )
-                                    },
-                                )
-                                GlassMicroChip(
-                                    label = "Copy",
-                                    iconId = UhIconId.UH_IC_COPY_24,
-                                    onClick = { copyCaptureText(context, "Stream URL", media.url) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 4. Filter Preset + Shields & Floating Pill Controls
+                // 3. Filter Preset + Shields & Floating Pill Controls
                 item(key = "quick_controls") {
                     GlassCard {
                         Text(
@@ -439,6 +420,77 @@ fun CaptureQuickSheet(
                             checked = state.antiTrapShieldEnabled,
                             onCheckedChange = { CaptureStudioEngine.setAntiTrapShieldEnabled(it) },
                         )
+                    }
+                }
+
+                // 4. Switchable Deep Packet Capture (Local VPN MITM) + CA Trust
+                item(key = "quick_mitm") {
+                    val isMitmOn = state.mitmEnabled || state.mitmStatus == CaptureMitmStatus.ACTIVE || state.mitmStatus == CaptureMitmStatus.STARTING
+                    GlassCard(highlighted = isMitmOn || state.mitmRecommendedReason != null) {
+                        if (!isMitmOn && state.mitmRecommendedReason != null) {
+                            Text(
+                                text = state.mitmRecommendedReason.orEmpty(),
+                                color = palette.amber,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassMicroChip(
+                                    label = "Switch to VPN MITM",
+                                    iconId = UhIconId.UH_IC_CAPTURE_VPN_24,
+                                    tint = palette.amber,
+                                    filled = true,
+                                    onClick = { toggleVpnMitm(true) },
+                                )
+                                GlassMicroChip(
+                                    label = "Dismiss",
+                                    onClick = { CaptureStudioEngine.dismissMitmRecommendation(brain.primaryHost) },
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        GlassSwitchRow(
+                            title = "Local VPN MITM Mode",
+                            subtitle = when (state.mitmStatus) {
+                                CaptureMitmStatus.ACTIVE -> "Active · ${state.mitmPacketCount} packets (TLS JA3 + wire headers)"
+                                CaptureMitmStatus.STARTING -> "Starting local packet capture tunnel…"
+                                CaptureMitmStatus.ERROR -> state.mitmError ?: "Could not start VPN MITM"
+                                CaptureMitmStatus.OFF -> "Escalate when standard capture hits blocks or stripped headers"
+                            },
+                            iconId = UhIconId.UH_IC_CAPTURE_VPN_24,
+                            accent = if (isMitmOn) palette.live else palette.cyan,
+                            checked = isMitmOn,
+                            onCheckedChange = { toggleVpnMitm(it) },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            GlassBadge(
+                                text = if (state.mitmCertTrusted) "Local CA Trusted ✓" else "Local CA Not Trusted",
+                                tint = if (state.mitmCertTrusted) palette.live else palette.amber,
+                            )
+                            if (!state.mitmCertTrusted) {
+                                GlassMicroChip(
+                                    label = "Trust CA",
+                                    iconId = UhIconId.UH_IC_SHIELD_LOCK_24,
+                                    tint = palette.primary,
+                                    filled = true,
+                                    onClick = {
+                                        val intent = CaptureCertManager.getInstance(context).createInstallCaIntent()
+                                        if (intent != null) {
+                                            runCatching { caInstallLauncher.launch(intent) }.onFailure {
+                                                CaptureCertManager.getInstance(context).saveCaCertificateToDownloads()
+                                                runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                                                Toast.makeText(context, "Saved CA to Downloads/UH/CaptureStudio — install via Security Settings", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 

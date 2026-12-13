@@ -1,17 +1,17 @@
-## v3.1.2 (Build 273)
+## v3.1.3 (Build 274)
 
-### Minimalist UH-Themed Capture Studio, Smooth Quick Sheet & Visual Guide
-- **Clean UH Theme across Capture Studio**: Replaced the noisy multi-color look with a crisp, minimalist design that automatically matches your active UH theme (Light, Dark, or AMOLED) and single accent color, keeping only a tiny green pulse dot when recording is live.
-- **Smooth, Jitter-Free Capture Quick Sheet**: Fixed the Capture bottom sheet bouncing and jittering when swiped all the way up.
-- **3-State Floating Live Pill over Webpages**: Fixed the floating live pill so it reliably stays on top of webpages when enabled, with three quick sizes—a tiny docked edge tab, a compact live pill, and an expanded quick control card—plus smooth edge-snapping drag.
-- **Full-Screen Visual Capture Studio Guide**: Added a built-in picture-book guide right from the top bar of Capture Studio and the Quick Sheet. Every feature is explained in short, simple everyday English with live visual previews and 1-tap **Try It Now** buttons.
+### Cleaner Website Video Playback & Floating Edge Controls
+- **Website Players Stay in Control**: Tapping fullscreen on a website video now uses that site's own fullscreen player by default instead of taking over with the native player.
+- **New Floating Edge Media Bar**: When a website plays video, a small translucent handle sits along the video edge and slides open into quick buttons for Fullscreen, switching to **UH Player** (with a clear confirmation popup), Picture-in-Picture, and video download.
+- **Built-In Video Downloader with Quality Picker**: Tapping Download inside the media bar detects playable video links and multi-quality streams so you can pick the exact resolution you want before saving.
 
-### Pro Native UH Video Player, Notification Sync & Safe PiP
-- **Upgraded Native UH Video Player**: Rebuilt the built-in UH Player with swipe-to-seek timestamp preview, left/right brightness and volume gauges, hold-anywhere speed boost, video quality picker, multi-audio track switcher, up to 200% audio volume boost, on-screen subtitles with font size, background style, sync delay offset, and local `.srt`/`.vtt` file loading, sleep timer, A-B loop, frame zoom, and automatic resume memory.
-- **Seamless 1-Tap Switch from Website Fullscreen**: Tapping the UH Player button during fullscreen video now cleanly exits the site's fullscreen player and resumes at the exact second in UH Player—and remembers your spot when you close it.
-- **Fixed Media Notification & Safe Picture-in-Picture**: Fixed the media notification progress bar looping between 1s and 2s, synced the notification cleanly with the native UH Player, fixed black-screen PiP glitches on websites, and added working play, pause, and ±10s controls inside native PiP windows.
-- **Organized Video Options in Settings**: Grouped all fullscreen, gesture, native player, subtitle, resume memory, and PiP controls neatly under **Settings > Video Options**.
+### Redesigned UH Native Video Player & Video Options
+- **Cleaner Cinema Design & Player Presets**: Rebuilt UH Player with a cleaner Cinema look, quick presets (**Cinema**, **Minimal**, **Power User**, and **Custom**), and a live customization sheet to show or hide individual controls.
+- **Individual Gesture Toggles & Balanced Defaults**: Split player gestures into separate toggles in Settings, keeping only **Double-Tap Skip** and **Hold to Boost** turned on by default.
+- **Better Picture-in-Picture & Notification Sync**: Webpage videos use site Picture-in-Picture by default while UH Player uses native Picture-in-Picture, background playback stays turned on by default, and the media notification stays neatly synced with playback.
+- **Popup Pickers in Video Options**: Replaced tap-to-cycle rows in **Settings > Video Options** with clean Material 3 popup dialogs and sliders.
 
-### Reliable Auto-Update Sheet & Smarter Delta Updates
-- **Fixed Auto-Update Launch Bottom Sheet**: The update popup sheet now reliably appears on fresh launches and when returning to UH Browser after leaving it in the background whenever a new version is ready.
-- **3-Build Smart Delta Window & Clear Status**: Smart Delta updates now work even if you skip or delete a release (covering up to the last 3 builds), and the System Update screen now clearly tells you why a full download is used whenever a delta patch doesn't apply.
+### Capture Studio Fixes & Switchable Local VPN Capture
+- **Fixed Floating Live Pill & Cleaner Studio UI**: The Floating Live Pill now stays visible right on top of webpages even while scrolling, and removed the extra video-player buttons from Capture Studio to keep things clean.
+- **Smart Missing-Actions Checklist**: Smart Site Brain now highlights when you still need to visit the home page, use search, scroll through results, or open a detail or playback page.
+- **Upgraded Built-In Capture & Switchable Local VPN Mode**: Improved standard capture to catch more request headers, and added a switchable **Local VPN** mode (with automatic suggestions when a site blocks normal capture plus a quick local security certificate setup button) to inspect tougher protected pages.

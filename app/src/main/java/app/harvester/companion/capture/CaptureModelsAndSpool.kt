@@ -141,6 +141,10 @@ data class CapturedNetworkEntry(
     val parentFrameId: Int = -1,
     val contentDisposition: String = "",
     val isAttachmentDownload: Boolean = false,
+    val viaVpnMitm: Boolean = false,
+    val ja3Fingerprint: String = "",
+    val alpnProtocol: String = "",
+    val captureSource: String = "browser",
 )
 
 data class CapturedMediaVariant(
@@ -378,6 +382,8 @@ data class DeobfuscateResult(
     val error: String = "",
 )
 
+enum class CaptureMitmStatus { OFF, STARTING, ACTIVE, ERROR }
+
 data class CaptureSessionState(
     val sessionId: String = "",
     val active: Boolean = false,
@@ -389,6 +395,14 @@ data class CaptureSessionState(
     val privacyShieldEnabled: Boolean = true,
     val strictPrivacyMode: Boolean = false,
     val containsPrivateData: Boolean = false,
+    val mitmEnabled: Boolean = false,
+    val mitmStatus: CaptureMitmStatus = CaptureMitmStatus.OFF,
+    val mitmCertTrusted: Boolean = false,
+    val mitmAutoPromptEnabled: Boolean = true,
+    val mitmRecommendedReason: String? = null,
+    val mitmDismissedHost: String = "",
+    val mitmPacketCount: Long = 0L,
+    val mitmError: String? = null,
     val networkEntries: List<CapturedNetworkEntry> = emptyList(),
     val mediaItems: List<CapturedMediaItem> = emptyList(),
     val splitManifestPairs: List<SplitManifestPair> = emptyList(),

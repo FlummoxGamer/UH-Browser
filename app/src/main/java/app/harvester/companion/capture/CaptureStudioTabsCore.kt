@@ -1,7 +1,12 @@
 package app.harvester.companion.capture
 
+import android.app.Activity
 import android.content.Intent
+import android.net.VpnService
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.harvester.companion.media.UhVideoPlayerActivity
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlinx.coroutines.launch
@@ -69,6 +73,34 @@ fun CaptureBrainTab(
     val context = LocalContext.current
     val palette = rememberCapturePalette()
     val scope = rememberCoroutineScope()
+    val vpnPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            CaptureStudioEngine.startVpnMitm(context)
+        } else {
+            Toast.makeText(context, "VPN permission declined", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val caInstallLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        CaptureStudioEngine.refreshMitmTrustStatus(context)
+    }
+
+    fun toggleVpnMitm(enable: Boolean) {
+        if (!enable) {
+            CaptureStudioEngine.stopVpnMitm(context)
+            return
+        }
+        val prep = runCatching { VpnService.prepare(context) }.getOrNull()
+        if (prep != null) {
+            vpnPermLauncher.launch(prep)
+        } else {
+            CaptureStudioEngine.startVpnMitm(context)
+        }
+    }
+
     val brain = remember(
         state.sessionId,
         state.active,
@@ -259,29 +291,36 @@ fun CaptureBrainTab(
                     }
                 }
 
-                // Interactive Checklist with 1-Tap Action Triggers
+                // Interactive Checklist (Missing actions shown first)
                 Spacer(Modifier.height(12.dp))
+                GlassSectionLabel(
+                    title = if (brain.missingCount > 0) "Missing Actions (${brain.missingCount})" else "All Actions Captured",
+                    trailing = "${brain.collectedCount}/${brain.totalCount}",
+                )
                 brain.checklist.forEach { item ->
                     val actionSpec: Triple<String, Int, () -> Unit> = when (item.id) {
-                        "streams" -> if (item.collected && state.mediaItems.isNotEmpty()) {
-                            val first = state.mediaItems.first()
-                            Triple("Play", UhIconId.UH_IC_PLAY_24) {
-                                val hdrs = buildMap {
-                                    if (first.referer.isNotBlank()) put("Referer", first.referer)
-                                    if (first.origin.isNotBlank()) put("Origin", first.origin)
-                                }
-                                UhVideoPlayerActivity.launch(
-                                    context = context,
-                                    streamUrl = first.url,
-                                    title = first.host,
-                                    headers = hdrs,
-                                    subtitleUrls = state.subtitleTracks.map { it.url }.take(8),
-                                )
-                            }
+                        "streams" -> if (item.collected) {
+                            Triple("Streams", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("Streams") }
                         } else {
                             Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
                                 CaptureStudioEngine.triggerActiveTabSnapshot()
-                                Toast.makeText(context, "DOM snapshot requested", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Press Play on site, then Snapshot", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "home_landing", "detail_page" -> if (item.collected) {
+                            Triple("DOM", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("DOM") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                                Toast.makeText(context, "Visit page and tap Snapshot", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "search_used", "pagination_scroll", "redirects" -> if (item.collected) {
+                            Triple("Journey", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("Journey") }
+                        } else {
+                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
+                                CaptureStudioEngine.triggerActiveTabSnapshot()
+                                Toast.makeText(context, "Trigger action on site, then check Journey", Toast.LENGTH_SHORT).show()
                             }
                         }
                         "subtitles" -> if (item.collected) {
@@ -314,13 +353,6 @@ fun CaptureBrainTab(
                             Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
                                 CaptureStudioEngine.triggerActiveTabSnapshot()
                                 Toast.makeText(context, "DOM snapshot requested", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        "redirects" -> if (item.collected) {
-                            Triple("Journey", UhIconId.UH_IC_CAPTURE_EXPLORER_24) { onJumpToExplorer("Journey") }
-                        } else {
-                            Triple("Snapshot", UhIconId.UH_IC_CAPTURE_SNAPSHOT_24) {
-                                CaptureStudioEngine.triggerActiveTabSnapshot()
                             }
                         }
                         "auth_waf" -> if (item.collected) {
@@ -447,6 +479,104 @@ fun CaptureBrainTab(
                             label = preset.label.substringBefore(" "),
                             selected = state.preset == preset,
                             onClick = { CaptureStudioEngine.setPreset(preset) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3b. Switchable Deep Packet Capture (Local VPN MITM)
+        item(key = "vpn_mitm_card") {
+            val isMitmOn = state.mitmEnabled || state.mitmStatus == CaptureMitmStatus.ACTIVE || state.mitmStatus == CaptureMitmStatus.STARTING
+            GlassCard(
+                accentColor = if (isMitmOn) palette.live else if (state.mitmRecommendedReason != null) palette.amber else palette.cyan,
+                highlighted = isMitmOn || state.mitmRecommendedReason != null,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassSectionLabel("Deep Capture · Local VPN MITM", if (isMitmOn) "ACTIVE" else "STANDBY")
+                }
+                if (!isMitmOn && state.mitmRecommendedReason != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = state.mitmRecommendedReason.orEmpty(),
+                        color = palette.amber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassMicroChip(
+                            label = "Enable VPN MITM",
+                            iconId = UhIconId.UH_IC_CAPTURE_VPN_24,
+                            tint = palette.amber,
+                            filled = true,
+                            onClick = { toggleVpnMitm(true) },
+                        )
+                        GlassMicroChip(
+                            label = "Dismiss",
+                            onClick = { CaptureStudioEngine.dismissMitmRecommendation(brain.primaryHost) },
+                        )
+                    }
+                }
+                GlassSwitchRow(
+                    title = "Local VPN MITM Tunnel",
+                    subtitle = when (state.mitmStatus) {
+                        CaptureMitmStatus.ACTIVE -> "Active · ${state.mitmPacketCount} intercepted packets · TLS JA3 + stripped headers"
+                        CaptureMitmStatus.STARTING -> "Initializing loopback SOCKS5 MITM tunnel…"
+                        CaptureMitmStatus.ERROR -> state.mitmError ?: "Tunnel error — retry or check VPN permission"
+                        CaptureMitmStatus.OFF -> "Standard browser capture is default; enable VPN MITM on protected or HTTP/3 sites"
+                    },
+                    iconId = UhIconId.UH_IC_CAPTURE_VPN_24,
+                    accent = if (isMitmOn) palette.live else palette.cyan,
+                    checked = isMitmOn,
+                    onCheckedChange = { toggleVpnMitm(it) },
+                )
+                GlassSwitchRow(
+                    title = "Auto-suggest VPN MITM on blocks",
+                    subtitle = "Show escalation banner on 403/503 bot challenges or hidden headers",
+                    iconId = UhIconId.UH_IC_CAPTURE_RADAR_24,
+                    accent = palette.amber,
+                    checked = state.mitmAutoPromptEnabled,
+                    onCheckedChange = { CaptureStudioEngine.setMitmAutoPromptEnabled(it) },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassBadge(
+                        text = if (state.mitmCertTrusted) "Local CA Trusted ✓" else "Local CA Not Installed",
+                        tint = if (state.mitmCertTrusted) palette.live else palette.amber,
+                    )
+                    if (!state.mitmCertTrusted) {
+                        GlassMicroChip(
+                            label = "Trust Local CA",
+                            iconId = UhIconId.UH_IC_SHIELD_LOCK_24,
+                            tint = palette.primary,
+                            filled = true,
+                            onClick = {
+                                val intent = CaptureCertManager.getInstance(context).createInstallCaIntent()
+                                if (intent != null) {
+                                    runCatching { caInstallLauncher.launch(intent) }.onFailure {
+                                        CaptureCertManager.getInstance(context).saveCaCertificateToDownloads()
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+                                        Toast.makeText(context, "Saved CA to Downloads/UH/CaptureStudio — install in Security Settings", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                        )
+                        GlassMicroChip(
+                            label = "Save .crt",
+                            iconId = UhIconId.UH_IC_CAPTURE_EXPORT_24,
+                            tint = palette.cyan,
+                            onClick = {
+                                val ok = CaptureCertManager.getInstance(context).saveCaCertificateToDownloads()
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Saved to Downloads/UH/CaptureStudio/UH_Capture_Local_Root_CA.crt" else "Could not save CA cert",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            },
                         )
                     }
                 }
@@ -662,25 +792,6 @@ fun CaptureExplorerTab(
                             Text(CapturePrivacyShield.sanitizeUrl(media.url, redact, strict), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassMicroChip(
-                                    label = "Play",
-                                    iconId = UhIconId.UH_IC_PLAY_24,
-                                    tint = palette.live,
-                                    filled = true,
-                                    onClick = {
-                                        val hdrs = buildMap {
-                                            if (media.referer.isNotBlank()) put("Referer", media.referer)
-                                            if (media.origin.isNotBlank()) put("Origin", media.origin)
-                                        }
-                                        UhVideoPlayerActivity.launch(
-                                            context = context,
-                                            streamUrl = media.url,
-                                            title = media.host,
-                                            headers = hdrs,
-                                            subtitleUrls = state.subtitleTracks.map { it.url }.take(8),
-                                        )
-                                    },
-                                )
                                 GlassMicroChip(label = "Copy", iconId = UhIconId.UH_IC_COPY_24, tint = palette.primary, onClick = { copyCaptureText(context, "Stream URL", media.url) })
                                 if (!media.manifestBlobId.isNullOrBlank()) {
                                     GlassMicroChip(
@@ -907,10 +1018,12 @@ internal fun CompactEntryCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        if (entry.tags.isNotEmpty()) {
+        if (entry.tags.isNotEmpty() || entry.viaVpnMitm || entry.ja3Fingerprint.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                entry.tags.take(4).forEach { tag -> GlassBadge(tag, palette.violet) }
+                if (entry.viaVpnMitm) GlassBadge("VPN-MITM", palette.cyan)
+                if (entry.ja3Fingerprint.isNotBlank()) GlassBadge("JA3 ${entry.ja3Fingerprint.take(8)}", palette.amber)
+                entry.tags.filterNot { it == "VPN-MITM" }.take(4).forEach { tag -> GlassBadge(tag, palette.violet) }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -925,25 +1038,6 @@ internal fun CompactEntryCard(
                 tint = palette.cyan,
                 onClick = { copyCaptureText(context, "cURL", buildCurlCommand(entry, redact, strict)) },
             )
-            if (isPlayable) {
-                GlassMicroChip(
-                    label = "Play",
-                    iconId = UhIconId.UH_IC_PLAY_24,
-                    tint = palette.live,
-                    filled = true,
-                    onClick = {
-                        UhVideoPlayerActivity.launch(
-                            context = context,
-                            streamUrl = entry.url,
-                            title = entry.host,
-                            headers = entry.reqHeaders.filterKeys {
-                                it.equals("Referer", true) || it.equals("Origin", true) ||
-                                    it.equals("User-Agent", true) || it.equals("Cookie", true)
-                            },
-                        )
-                    },
-                )
-            }
             if (onFilterHost != null && entry.host.isNotBlank()) {
                 GlassMicroChip(
                     label = "Filter Host",

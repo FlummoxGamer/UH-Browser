@@ -18,7 +18,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.LifecycleCoroutineScope
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.tabs.HomeTabLauncher
-import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.home.host.UhAppRouter
 import app.harvester.companion.home.host.UhHostViewIds
 import app.harvester.companion.home.host.UhRoute
@@ -201,7 +200,7 @@ class HomePipController(
 
         val snap = UhMediaController.state.value
         val preferNative = allowNativeHandoff &&
-            SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_PREFER_NATIVE_PIP, true)
+            SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_PREFER_NATIVE_PIP, false)
         if (preferNative && !tab.content.private) {
             val streamCandidate = resolvePlayableStreamForPip(snap, tab.content.url)
             if (streamCandidate != null) {
@@ -212,7 +211,7 @@ class HomePipController(
                     streamUrl = streamCandidate.first,
                     title = snap.title.ifBlank { tab.content.title }.ifBlank { "UH Player" },
                     headers = streamCandidate.second,
-                    subtitleUrls = CaptureStudioEngine.state.value.subtitleTracks.map { it.url }.take(12),
+                    subtitleUrls = snap.detectedSubtitles.take(12),
                     startPositionMs = snap.positionMs,
                     syncBackOnClose = true,
                     autoEnterPip = true,
@@ -251,13 +250,13 @@ class HomePipController(
             val hdrs = if (tabUrl.startsWith("http", true)) mapOf("Referer" to tabUrl) else emptyMap()
             return snap.streamUrl to hdrs
         }
-        val cap = CaptureStudioEngine.state.value
-        val direct = cap.mediaItems.lastOrNull { it.url.startsWith("http://", true) || it.url.startsWith("https://", true) }
+        val direct = snap.detectedStreams.lastOrNull {
+            it.url.startsWith("http://", true) || it.url.startsWith("https://", true)
+        }
         if (direct != null) {
             val hdrs = buildMap {
                 if (direct.referer.isNotBlank()) put("Referer", direct.referer)
                 else if (tabUrl.startsWith("http", true)) put("Referer", tabUrl)
-                if (direct.origin.isNotBlank()) put("Origin", direct.origin)
             }
             return direct.url to hdrs
         }
@@ -304,7 +303,25 @@ class HomePipController(
         if (hostView != null && hostView.width > 0 && hostView.height > 0) {
             val rect = Rect()
             hostView.getGlobalVisibleRect(rect)
-            if (!rect.isEmpty) {
+            val snap = UhMediaController.state.value
+            val vRect = snap.videoRect
+            if (!rect.isEmpty && vRect != null && !snap.isDocumentFullscreen &&
+                (vRect.right - vRect.left) > 0.08f && (vRect.bottom - vRect.top) > 0.08f
+            ) {
+                val w = rect.width().toFloat()
+                val h = rect.height().toFloat()
+                val projected = Rect(
+                    (rect.left + vRect.left * w).toInt().coerceIn(rect.left, rect.right - 16),
+                    (rect.top + vRect.top * h).toInt().coerceIn(rect.top, rect.bottom - 16),
+                    (rect.left + vRect.right * w).toInt().coerceIn(rect.left + 16, rect.right),
+                    (rect.top + vRect.bottom * h).toInt().coerceIn(rect.top + 16, rect.bottom),
+                )
+                if (!projected.isEmpty) {
+                    builder.setSourceRectHint(projected)
+                } else {
+                    builder.setSourceRectHint(rect)
+                }
+            } else if (!rect.isEmpty) {
                 builder.setSourceRectHint(rect)
             }
         }

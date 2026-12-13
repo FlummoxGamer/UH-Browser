@@ -183,6 +183,8 @@
                 playbackRate: Number(message.playbackRate) || 1,
                 aspectMode: String(message.aspectMode || "fit"),
                 hasVideo: message.hasVideo === true,
+                isDocumentFullscreen: message.isDocumentFullscreen === true,
+                videoRect: message.videoRect || null,
                 durationSec: Number(message.durationSec) || 0,
                 positionSec: Number(message.positionSec) || 0,
                 videoWidth: Number(message.videoWidth) || 0,

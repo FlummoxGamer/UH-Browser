@@ -309,7 +309,10 @@ internal object CaptureExporter {
         relevant.forEachIndexed { idx, e ->
             val cleanUrl = CapturePrivacyShield.sanitizeUrl(e.url, redact, strict)
             sb.appendLine("### ${idx + 1}. ${e.method} ${e.statusCode} — `$cleanUrl`")
-            sb.appendLine("- Tags: ${e.tags.joinToString(", ").ifBlank { e.resourceType }} • Duration: ${e.durationMs}ms • Hits: ${e.hitCount}x")
+            sb.appendLine("- Tags: ${e.tags.joinToString(", ").ifBlank { e.resourceType }} • Source: ${e.captureSource} • Duration: ${e.durationMs}ms • Hits: ${e.hitCount}x")
+            if (e.ja3Fingerprint.isNotBlank() || e.alpnProtocol.isNotBlank()) {
+                sb.appendLine("- TLS Telemetry: ${if (e.alpnProtocol.isNotBlank()) "ALPN=`${e.alpnProtocol}` " else ""}${if (e.ja3Fingerprint.isNotBlank()) "JA3=`${e.ja3Fingerprint}`" else ""}")
+            }
             if (e.redirects.isNotEmpty()) {
                 sb.appendLine("- Redirects: ${e.redirects.joinToString(" -> ") { "${it.statusCode} ${CapturePrivacyShield.sanitizeUrl(it.to, redact, strict)}" }}")
             }

@@ -53,6 +53,11 @@ object UhDownloadPromptController {
     private val _alertState = MutableStateFlow<BrowserDownloadAlertState?>(null)
     val alertState: StateFlow<BrowserDownloadAlertState?> = _alertState.asStateFlow()
 
+    @Volatile
+    private var activeStreamProbeId: String? = null
+    @Volatile
+    private var activeStreamSelectedVariant: UhStreamQualityVariant? = null
+
     fun acquireUiHost() {
         activeUiHosts.incrementAndGet()
     }
@@ -61,17 +66,115 @@ object UhDownloadPromptController {
         val next = activeUiHosts.decrementAndGet()
         if (next <= 0) {
             activeUiHosts.set(0)
+            activeStreamProbeId = null
+            activeStreamSelectedVariant = null
             _renamePrompt.value = null
             _alertState.value = null
         }
     }
 
     fun dismissRenamePrompt() {
+        activeStreamProbeId = null
+        activeStreamSelectedVariant = null
         _renamePrompt.value = null
     }
 
     fun dismissAlert() {
         _alertState.value = null
+    }
+
+    fun requestStreamDownload(
+        context: Context,
+        probeSessionId: String,
+        fileName: String,
+        initialVariants: List<UhStreamQualityVariant>,
+        isPrivate: Boolean,
+        pageUrl: String,
+    ) {
+        val appCtx = context.applicationContext
+        val missingPerms = DownloadLocationResolver.missingPermissionsForDownload(appCtx)
+        if (missingPerms.isNotEmpty()) {
+            Toast.makeText(context, "Storage permission is required to save downloads", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val first = initialVariants.firstOrNull() ?: return
+        activeStreamProbeId = probeSessionId
+        activeStreamSelectedVariant = first
+        val resolvedDir = DownloadLocationResolver.resolveTargetDirectory(appCtx)
+        val hasHls = initialVariants.any { it.kind == "hls" }
+
+        fun buildStreamDialogState(
+            variants: List<UhStreamQualityVariant>,
+            selected: UhStreamQualityVariant,
+            probing: Boolean,
+        ): BrowserRenameDownloadState = BrowserRenameDownloadState(
+            fileName = fileName,
+            directoryPath = resolvedDir,
+            contentSize = 0L,
+            qualityVariants = variants,
+            isProbingQualities = probing,
+            selectedVariantId = selected.id,
+            onSelectVariant = { picked ->
+                activeStreamSelectedVariant = picked
+                val cur = _renamePrompt.value ?: return@BrowserRenameDownloadState
+                _renamePrompt.value = cur.copy(selectedVariantId = picked.id)
+            },
+            onConfirm = { newFileName, directoryPath, rememberAsDefault ->
+                val chosen = activeStreamSelectedVariant ?: selected
+                activeStreamProbeId = null
+                activeStreamSelectedVariant = null
+                _renamePrompt.value = null
+                _alertState.value = null
+                val finalDir = directoryPath.ifBlank { DownloadLocationResolver.resolveTargetDirectory(appCtx) }
+                if (rememberAsDefault && finalDir.isNotBlank()) {
+                    SettingsPrefs.setString(appCtx, "custom_download_uri", finalDir)
+                }
+                val chosenName = newFileName.ifBlank { fileName }
+                val downloadState = DownloadState(
+                    url = chosen.url,
+                    fileName = chosenName,
+                    contentType = if (chosen.kind == "hls") "application/vnd.apple.mpegurl" else chosen.mime.ifBlank { "video/mp4" },
+                    contentLength = null,
+                    userAgent = null,
+                    directoryPath = finalDir,
+                    referrerUrl = chosen.referer.ifBlank { pageUrl },
+                    private = isPrivate,
+                )
+                handlePostNameSelection(appCtx, downloadState, isHttp = true, offerAlreadyExists = true)
+            },
+            onCancel = {
+                activeStreamProbeId = null
+                activeStreamSelectedVariant = null
+                _renamePrompt.value = null
+                _alertState.value = null
+            },
+        )
+
+        if (activeUiHosts.get() > 0) {
+            _renamePrompt.value = buildStreamDialogState(initialVariants, first, hasHls)
+        } else {
+            val directState = DownloadState(
+                url = first.url,
+                fileName = fileName,
+                contentType = if (first.kind == "hls") "application/vnd.apple.mpegurl" else "video/mp4",
+                directoryPath = resolvedDir,
+                referrerUrl = first.referer.ifBlank { pageUrl },
+                private = isPrivate,
+            )
+            handlePostNameSelection(appCtx, directState, isHttp = true, offerAlreadyExists = false)
+        }
+    }
+
+    fun updateStreamProbeVariants(probeSessionId: String, variants: List<UhStreamQualityVariant>) {
+        if (activeStreamProbeId != probeSessionId || variants.isEmpty()) return
+        val cur = _renamePrompt.value ?: return
+        val selected = variants.first()
+        activeStreamSelectedVariant = selected
+        _renamePrompt.value = cur.copy(
+            qualityVariants = variants,
+            isProbingQualities = false,
+            selectedVariantId = selected.id,
+        )
     }
 
     fun requestDownload(context: Context, request: PendingDownloadRequest) {

@@ -352,6 +352,7 @@
                     if (cacheableStatic && staticCacheKey && !unresolvedFirstPartySub) {
                         putAllowCache(staticCacheKey);
                     }
+                    detectStandaloneMediaUrl(details, pageUrl, "");
                     if (isThirdParty || details.type === "script" || details.type === "xmlhttprequest" || details.type === "fetch" || details.type === "sub_frame") {
                         B.queueRequestLog(pageHost, reqHost, details.url, details.type, "ALLOWED", isThirdParty ? "3P" : "1P");
                     }
@@ -363,12 +364,65 @@
         );
     }
 
-    // 4) $csp=... response header injection (blocks inline popunder & ad-injector scripts)
+    const recentMediaEmitCache = new Map();
+
+    function classifyMediaHint(url, type, mime) {
+        const lower = String(url || "").toLowerCase();
+        const m = String(mime || "").toLowerCase();
+        if (m.includes("mpegurl") || /\.m3u8(\?|#|$)/i.test(lower)) return "hls";
+        if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower)) return "dash";
+        if (/\.vtt(\?|#|$)|\.srt(\?|#|$)|\.ttml(\?|#|$)|\.ass(\?|#|$)/i.test(lower) || m.startsWith("text/vtt")) return "subtitle";
+        if (/\.(ts|m4s|cmf[av]|aac|key)(\?|#|$)/i.test(lower)) return "";
+        if (type === "media" || m.startsWith("video/") || /\.(mp4|webm|m4v|mov)(\?|#|$)/i.test(lower)) return "video";
+        return "";
+    }
+
+    function detectStandaloneMediaUrl(details, pageUrl, contentType) {
+        if (!details || !details.url) return;
+        const kind = classifyMediaHint(details.url, details.type, contentType);
+        if (!kind) return;
+        const tabId = (typeof details.tabId === "number") ? details.tabId : -1;
+        const cacheKey = tabId + "|" + details.url;
+        const now = Date.now();
+        const prevTs = recentMediaEmitCache.get(cacheKey) || 0;
+        if (now - prevTs < 8000) return;
+        if (recentMediaEmitCache.size > 240) recentMediaEmitCache.clear();
+        recentMediaEmitCache.set(cacheKey, now);
+        try {
+            api.runtime.sendNativeMessage("uhApp", {
+                type: "MEDIA_STREAM_DETECTED",
+                kind: kind,
+                url: details.url,
+                pageUrl: pageUrl || details.documentUrl || details.originUrl || "",
+                referer: details.documentUrl || pageUrl || "",
+                mime: contentType || ""
+            }).catch(() => {});
+        } catch (_e) {}
+    }
+
+    // 4) $csp=... response header injection + media Content-Type detection
     if (api.webRequest && api.webRequest.onHeadersReceived) {
         api.webRequest.onHeadersReceived.addListener(
             (details) => {
                 try {
-                    if (!details || (details.type !== "main_frame" && details.type !== "sub_frame")) return {};
+                    if (!details) return {};
+                    const respHeaders = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
+                    if (details.type !== "main_frame" && details.type !== "sub_frame") {
+                        let ct = "";
+                        for (let i = 0; i < respHeaders.length; i++) {
+                            const h = respHeaders[i];
+                            if (h && h.name && h.name.toLowerCase() === "content-type") {
+                                ct = String(h.value || "");
+                                break;
+                            }
+                        }
+                        if (ct) {
+                            const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
+                            const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
+                            detectStandaloneMediaUrl(details, tabUrl, ct);
+                        }
+                        return {};
+                    }
                     if (shieldState.shieldLevel === 0) return {};
                     const rules = B.activeRules;
                     if (!rules || !rules.cspRules || rules.cspRules.length === 0) return {};
@@ -382,7 +436,7 @@
                     const directives = B.matchCspRules(rules.cspRules, reqHost, String(details.url || "").toLowerCase(), pageHost);
                     if (!directives || directives.length === 0) return {};
 
-                    const headers = Array.isArray(details.responseHeaders) ? details.responseHeaders.slice() : [];
+                    const headers = respHeaders.slice();
                     for (let i = 0; i < directives.length; i++) {
                         headers.push({ name: "Content-Security-Policy", value: directives[i] });
                     }
@@ -391,7 +445,7 @@
                     return {};
                 }
             },
-            { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
+            { urls: ["http://*/*", "https://*/*"] },
             ["blocking", "responseHeaders"]
         );
     }

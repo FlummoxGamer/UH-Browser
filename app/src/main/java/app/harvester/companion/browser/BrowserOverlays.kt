@@ -32,6 +32,7 @@ import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.components.Components
 import app.harvester.companion.core.downloads.UhDownloadPromptController
 import app.harvester.companion.media.UhFullscreenVideoOverlay
+import app.harvester.companion.media.UhMediaEdgeChip
 import app.harvester.companion.privacy.UhHomographDetector
 import app.harvester.companion.privacy.UhNavigationCompatState
 import app.harvester.companion.privacy.UhShieldEngine
@@ -59,6 +60,8 @@ fun BrowserOverlays(
     components: Components,
     isBarBottomFlow: StateFlow<Boolean>,
     pendingUrlFlow: StateFlow<String>? = null,
+    isEditingFlow: StateFlow<Boolean>? = null,
+    isInPipModeFlow: StateFlow<Boolean>? = null,
     onBeforeNavigation: () -> Unit = {},
     downloadAlertFlow: StateFlow<BrowserDownloadAlertState?>? = null,
     onDismissDownloadAlert: () -> Unit = {},
@@ -69,6 +72,8 @@ fun BrowserOverlays(
     val browserState by components.store.stateFlow.collectAsState()
     val isBarBottom by isBarBottomFlow.collectAsState()
     val pendingUrl by (pendingUrlFlow?.collectAsState() ?: remember { mutableStateOf("") })
+    val isEditing by (isEditingFlow?.collectAsState() ?: remember { mutableStateOf(false) })
+    val isInPipMode by (isInPipModeFlow?.collectAsState() ?: remember { mutableStateOf(false) })
     val liveNavTarget by UhNavigationCompatState.liveNavigationTarget.collectAsState()
     val blockedRedirect by UhShieldEngine.blockedRedirectEvent.collectAsState()
     val readerState by ReaderModeManager.state.collectAsState()
@@ -269,10 +274,30 @@ fun BrowserOverlays(
         }
 
         val isHtml5Fullscreen = selectedTab?.content?.fullScreen == true
-        if (isHtml5Fullscreen && SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_FS_OVERLAY, true)) {
+        val showManualFsOverlay = isHtml5Fullscreen &&
+            SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_FS_OVERLAY, false)
+        if (showManualFsOverlay) {
             UhFullscreenVideoOverlay(
                 tabUrl = rawUrl.ifBlank { effectiveUrl },
                 tabTitle = selectedTab.content.title,
+                onExitFullscreen = {
+                    if (tabId.isNotBlank()) {
+                        components.useCases.sessionUseCases.exitFullscreen(tabId)
+                    }
+                },
+            )
+        }
+
+        val showEdgeAssistant = !isEditing &&
+            !isInPipMode &&
+            !anyBlockingOverlay &&
+            !showManualFsOverlay &&
+            SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_EDGE_ASSISTANT, true)
+        if (showEdgeAssistant) {
+            UhMediaEdgeChip(
+                tabUrl = rawUrl.ifBlank { effectiveUrl },
+                tabTitle = selectedTab?.content?.title.orEmpty(),
+                isHtml5Fullscreen = isHtml5Fullscreen,
                 onExitFullscreen = {
                     if (tabId.isNotBlank()) {
                         components.useCases.sessionUseCases.exitFullscreen(tabId)
