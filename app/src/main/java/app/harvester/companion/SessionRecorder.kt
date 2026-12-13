@@ -50,8 +50,8 @@ object SessionRecorder {
         if (st.totalCapturedCount == 0) return null
         return CaptureStudioEngine.exportSession(
             ctx = ctx,
-            format = CaptureExportFormat.SMART_ZIP,
-            redactSecrets = false,
+            format = CaptureExportFormat.COMPACT_ZIP,
+            redactSecrets = st.privacyShieldEnabled,
         )
     }
 

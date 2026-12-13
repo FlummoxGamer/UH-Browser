@@ -97,6 +97,8 @@ object CaptureStudioEngine {
                 enabledModules = cur.enabledModules,
                 floatingPillEnabled = cur.floatingPillEnabled,
                 antiTrapShieldEnabled = cur.antiTrapShieldEnabled,
+                privacyShieldEnabled = cur.privacyShieldEnabled,
+                strictPrivacyMode = cur.strictPrivacyMode,
                 savedSessions = cur.savedSessions,
             )
         }
@@ -125,6 +127,17 @@ object CaptureStudioEngine {
         _state.update { it.copy(antiTrapShieldEnabled = enabled) }
         pushConfigToExtension()
     }
+
+    fun setPrivacyShieldEnabled(enabled: Boolean) {
+        _state.update { it.copy(privacyShieldEnabled = enabled) }
+    }
+
+    fun setStrictPrivacyMode(enabled: Boolean) {
+        _state.update { it.copy(strictPrivacyMode = enabled) }
+    }
+
+    fun getBrainReport(ctx: Context? = appContext): SiteBrainReport =
+        CaptureSiteBrain.analyze(ctx ?: appContext, _state.value)
 
     fun triggerActiveTabSnapshot() {
         GeckoWebExtensionBridge.triggerCaptureSnapshot()
@@ -181,23 +194,28 @@ object CaptureStudioEngine {
 
         val reqHeaders = CaptureIngestionMapper.jsonObjectToMap(json.optJSONObject("reqHeaders"))
         val resHeaders = CaptureIngestionMapper.jsonObjectToMap(json.optJSONObject("resHeaders"))
-        val reqBody = json.optString("reqBody").take(8000)
+        val rawReqBody = json.optString("reqBody").take(8000)
+        val reqBody = CapturePrivacyShield.sanitizeText(rawReqBody, cur.privacyShieldEnabled, cur.strictPrivacyMode)
         val bodyEncoding = json.optString("bodyEncoding", "none")
         val bodyText = json.optString("bodyText")
         val bodyBase64 = json.optString("bodyBase64")
         val redirects = CaptureIngestionMapper.parseRedirects(json.optJSONArray("redirects"))
-        val dedupeKey = CaptureAnalyzer.buildDedupeKey(method, url, statusCode, reqBody)
+        val dedupeKey = CaptureAnalyzer.buildDedupeKey(method, url, statusCode, rawReqBody)
 
+        // Fast-path check before spooling body bytes; final dedupe is enforced atomically in _state.update below
         if (cur.preset != CapturePreset.RAW && bodyEncoding != "segment_probe") {
-            val existingIdx = cur.networkEntries.indexOfFirst { it.dedupeKey == dedupeKey }
-            if (existingIdx >= 0) {
+            if (cur.networkEntries.any { it.dedupeKey == dedupeKey }) {
+                var merged = false
                 _state.update { st ->
                     val list = st.networkEntries.toMutableList()
                     val idx = list.indexOfFirst { it.dedupeKey == dedupeKey }
-                    if (idx >= 0) list[idx] = list[idx].copy(hitCount = list[idx].hitCount + 1)
-                    st.copy(networkEntries = list, deduplicatedCount = st.deduplicatedCount + 1)
+                    if (idx >= 0) {
+                        merged = true
+                        list[idx] = list[idx].copy(hitCount = list[idx].hitCount + 1)
+                        st.copy(networkEntries = list, deduplicatedCount = st.deduplicatedCount + 1)
+                    } else st
                 }
-                return
+                if (merged) return
             }
         }
 
@@ -316,6 +334,19 @@ object CaptureStudioEngine {
         } else cur.splitManifestPairs
 
         _state.update { st ->
+            // Atomic deduplication check to prevent concurrent IO threads inserting identical entries
+            if (st.preset != CapturePreset.RAW && bodyEncoding != "segment_probe") {
+                val dupIdx = st.networkEntries.indexOfFirst { it.dedupeKey == dedupeKey }
+                if (dupIdx >= 0) {
+                    val updatedList = st.networkEntries.toMutableList()
+                    updatedList[dupIdx] = updatedList[dupIdx].copy(hitCount = updatedList[dupIdx].hitCount + 1)
+                    return@update st.copy(
+                        networkEntries = updatedList,
+                        deduplicatedCount = st.deduplicatedCount + 1,
+                        spoolBytes = activeSpool?.totalBytes() ?: st.spoolBytes,
+                    )
+                }
+            }
             val nextProbes = if (segmentProbe != null) {
                 (listOf(segmentProbe) + st.segmentProbes.filterNot {
                     it.url == segmentProbe.url || (it.host == segmentProbe.host && it.derivedXorKeyHex.isBlank())
@@ -523,13 +554,17 @@ object CaptureStudioEngine {
         return try {
             val loaded = CaptureSessionArchive.loadSession(ctx, savedId) ?: return false
             segmentSamplesByHost.clear()
+            spool = CaptureDiskSpool(ctx.applicationContext, loaded.sessionId)
             val cur = _state.value
             _state.value = loaded.copy(
                 active = false,
                 enabledModules = cur.enabledModules,
                 floatingPillEnabled = cur.floatingPillEnabled,
                 antiTrapShieldEnabled = cur.antiTrapShieldEnabled,
+                privacyShieldEnabled = cur.privacyShieldEnabled,
+                strictPrivacyMode = cur.strictPrivacyMode,
                 savedSessions = cur.savedSessions,
+                spoolBytes = spool?.totalBytes() ?: 0L,
             )
             pushConfigToExtension()
             true

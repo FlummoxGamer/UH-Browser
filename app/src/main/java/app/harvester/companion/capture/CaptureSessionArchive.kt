@@ -119,7 +119,44 @@ internal object CaptureSessionArchive {
                     state.hookEvents.take(120).forEach { h ->
                         put(JSONObject().apply {
                             put("id", h.id); put("ts", h.timestampMs); put("cat", h.category)
-                            put("url", h.pageUrl); put("sum", h.summary); put("prev", h.preview)
+                            put("url", h.pageUrl); put("sum", h.summary)
+                            put("prev", CapturePrivacyShield.sanitizeText(h.preview, state.privacyShieldEnabled, state.strictPrivacyMode))
+                        })
+                    }
+                })
+                put("domSnapshots", JSONArray().apply {
+                    state.domSnapshots.take(25).forEach { d ->
+                        put(JSONObject().apply {
+                            put("id", d.id); put("ts", d.timestampMs); put("url", d.url); put("title", d.title)
+                            put("origin", d.origin); put("referrer", d.referrer)
+                            put("iframes", JSONArray(d.iframeUrls.take(30)))
+                            put("mediaEls", JSONArray(d.mediaElementUrls.take(20)))
+                            put("players", JSONArray(d.playersDetected))
+                            put("countdowns", JSONArray(d.countdownHints.take(10)))
+                            put("localStorage", JSONObject(CapturePrivacyShield.sanitizeStorageMap(d.localStorage, state.privacyShieldEnabled, state.strictPrivacyMode)))
+                            put("sessionStorage", JSONObject(CapturePrivacyShield.sanitizeStorageMap(d.sessionStorage, state.privacyShieldEnabled, state.strictPrivacyMode)))
+                            put("downloads", JSONArray().apply {
+                                d.classifiedDownloads.take(40).forEach { dl ->
+                                    put(JSONObject().apply { put("href", dl.href); put("text", dl.text); put("cat", dl.category) })
+                                }
+                            })
+                        })
+                    }
+                })
+                put("segmentProbes", JSONArray().apply {
+                    state.segmentProbes.take(25).forEach { p ->
+                        put(JSONObject().apply {
+                            put("url", p.url); put("host", p.host); put("magic", p.magicHex)
+                            put("cls", p.classification); put("off", p.disguiseOffset); put("ent", p.entropy)
+                            put("notes", p.notes); put("xorHex", p.derivedXorKeyHex); put("xorAsc", p.derivedXorAscii); put("xorNote", p.xorNote)
+                        })
+                    }
+                })
+                put("splitPairs", JSONArray().apply {
+                    state.splitManifestPairs.take(30).forEach { sp ->
+                        put(JSONObject().apply {
+                            put("id", sp.id); put("host", sp.host); put("v", sp.videoUrl); put("a", sp.audioUrl)
+                            put("lang", sp.audioLanguage); put("label", sp.audioLabel); put("note", sp.note)
                         })
                     }
                 })
@@ -246,13 +283,72 @@ internal object CaptureSessionArchive {
                     )
                 }
             }
+            val domSnaps = buildList {
+                val arr = j.optJSONArray("domSnapshots") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val dls = buildList {
+                        val dArr = o.optJSONArray("downloads") ?: JSONArray()
+                        for (k in 0 until dArr.length()) {
+                            val d = dArr.optJSONObject(k) ?: continue
+                            add(DownloadLinkItem(d.optString("href"), d.optString("text"), d.optString("cat", "direct")))
+                        }
+                    }
+                    add(
+                        CapturedDomSnapshot(
+                            id = o.optString("id"), timestampMs = o.optLong("ts"), url = o.optString("url"),
+                            title = o.optString("title"), origin = o.optString("origin"), referrer = o.optString("referrer"),
+                            iframeUrls = CaptureIngestionMapper.jsonArrayToStrings(o.optJSONArray("iframes")),
+                            mediaElementUrls = CaptureIngestionMapper.jsonArrayToStrings(o.optJSONArray("mediaEls")),
+                            downloadLinks = dls.map { it.href to it.text },
+                            localStorage = CaptureIngestionMapper.jsonObjectToMap(o.optJSONObject("localStorage")),
+                            sessionStorage = CaptureIngestionMapper.jsonObjectToMap(o.optJSONObject("sessionStorage")),
+                            playersDetected = CaptureIngestionMapper.jsonArrayToStrings(o.optJSONArray("players")),
+                            inlineMediaUrls = emptyList(), rawSnapshotBlobId = null,
+                            countdownHints = CaptureIngestionMapper.jsonArrayToStrings(o.optJSONArray("countdowns")),
+                            classifiedDownloads = dls,
+                        ),
+                    )
+                }
+            }
+            val probes = buildList {
+                val arr = j.optJSONArray("segmentProbes") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        SegmentProbeResult(
+                            url = o.optString("url"), host = o.optString("host"), magicHex = o.optString("magic"),
+                            classification = o.optString("cls"), disguiseOffset = o.optInt("off", -1),
+                            entropy = o.optDouble("ent", 0.0), notes = o.optString("notes"),
+                            derivedXorKeyHex = o.optString("xorHex"), derivedXorAscii = o.optString("xorAsc"),
+                            xorNote = o.optString("xorNote"),
+                        ),
+                    )
+                }
+            }
+            val splitPairs = buildList {
+                val arr = j.optJSONArray("splitPairs") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        SplitManifestPair(
+                            id = o.optString("id"), host = o.optString("host"),
+                            videoUrl = o.optString("v"), audioUrl = o.optString("a"),
+                            audioLanguage = o.optString("lang"), audioLabel = o.optString("label"), note = o.optString("note"),
+                        ),
+                    )
+                }
+            }
             CaptureSessionState(
                 sessionId = j.optString("sessionId", safeId),
                 active = false,
                 preset = CapturePreset.entries.firstOrNull { it.id == j.optString("preset") } ?: CapturePreset.SMART,
                 networkEntries = reqs,
                 mediaItems = media,
+                splitManifestPairs = splitPairs,
                 subtitleTracks = subs,
+                segmentProbes = probes,
+                domSnapshots = domSnaps,
                 journeyNodes = journey,
                 pickedSelectors = selectors,
                 cookiesByHost = cookiesMap,

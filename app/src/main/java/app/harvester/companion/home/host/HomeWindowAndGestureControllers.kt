@@ -143,6 +143,7 @@ internal class HomeToolbarGestureTracker(
         ev: MotionEvent,
         isOnBrowser: Boolean,
         isInPipMode: Boolean,
+        isHtml5VideoFullscreen: Boolean = false,
     ) {
         val onBrowser = isOnBrowser
         val readerActive = ReaderModeManager.state.value.isActive
@@ -155,7 +156,8 @@ internal class HomeToolbarGestureTracker(
             browserViewModel.showZoomBar.value ||
             BrowserOverlayTracker.hasBlockingOverlay.value ||
             readerActive ||
-            isInPipMode
+            isInPipMode ||
+            isHtml5VideoFullscreen
         ) {
             browserViewModel.setUserTouchActive(false)
             resetTracking()
@@ -249,25 +251,51 @@ internal class HomeToolbarGestureTracker(
 // --- Section: HomeWindowController ---
 
 /**
- * Manages system bars immersion, private tab FLAG_SECURE enforcement, and active tab access logging.
+ * Manages system bars immersion, HTML5 video fullscreen rotation & keep-screen-on,
+ * private tab FLAG_SECURE enforcement, and active tab access logging.
  */
 internal class HomeWindowController(
     private val activity: HomeActivity,
     private val browserViewModel: BrowserViewModel,
 ) {
     private var privacyObserverStarted = false
+    private val _isHtml5Fullscreen = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isHtml5Fullscreen: kotlinx.coroutines.flow.StateFlow<Boolean> = _isHtml5Fullscreen
 
     fun observeImmersiveFullscreen(scope: LifecycleCoroutineScope) {
         scope.launch {
             combine(
                 browserViewModel.isImmersiveFullscreen,
                 ReaderModeManager.state,
-            ) { swipeFs, readerSt ->
-                swipeFs || (readerSt.isActive && readerSt.prefs.isFullscreen)
+                _isHtml5Fullscreen,
+            ) { swipeFs, readerSt, html5Fs ->
+                val hideNav = swipeFs || (readerSt.isActive && readerSt.prefs.isFullscreen) || html5Fs
+                hideNav to html5Fs
             }
                 .distinctUntilChanged()
-                .collect { immersive ->
-                    applySystemBarsImmersive(immersive)
+                .collect { (hideNav, hideStatus) ->
+                    applySystemBarsImmersive(hideNav = hideNav, hideStatus = hideStatus)
+                }
+        }
+        scope.launch {
+            combine(
+                _isHtml5Fullscreen,
+                ReaderModeManager.state,
+                app.harvester.companion.media.UhMediaController.state,
+            ) { html5Fs, readerSt, mediaSt ->
+                val keepAwakePref = SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_KEEP_AWAKE, true)
+                val videoActive = keepAwakePref && (html5Fs || (mediaSt.isPlaying && mediaSt.hasVideo))
+                videoActive || readerSt.isActive || readerSt.ttsPlaying
+            }
+                .distinctUntilChanged()
+                .collect { keepOn ->
+                    runCatching {
+                        if (keepOn) {
+                            activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
                 }
         }
     }
@@ -296,24 +324,67 @@ internal class HomeWindowController(
             store.stateFlow
                 .map { state ->
                     val tab = state.selectedTab
-                    tab?.id to (tab?.content?.private == true)
+                    Triple(tab?.id, tab?.content?.private == true, tab?.content?.fullScreen == true)
                 }
                 .distinctUntilChanged()
-                .collect { (tabId, isPrivate) ->
+                .collect { (tabId, isPrivate, html5Fs) ->
                     applyActiveTabSecureFlag(isPrivate)
                     if (tabId != null && !isPrivate) {
                         TabHistoryStore.recordTabAccess(tabId)
+                    }
+                    if (_isHtml5Fullscreen.value != html5Fs) {
+                        _isHtml5Fullscreen.value = html5Fs
+                        applyFullscreenOrientation(html5Fs)
                     }
                 }
         }
     }
 
-    private fun applySystemBarsImmersive(immersive: Boolean) {
+    fun toggleManualFullscreenOrientation() {
+        runCatching {
+            val isCurrentlyLandscape = activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            activity.requestedOrientation = if (isCurrentlyLandscape) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
+
+    private fun applyFullscreenOrientation(enteringFullscreen: Boolean) {
+        runCatching {
+            if (!enteringFullscreen) {
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val lp = activity.window?.attributes
+                if (lp != null && lp.screenBrightness >= 0f && !ReaderModeManager.state.value.isActive) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    activity.window?.attributes = lp
+                }
+                return
+            }
+            if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_AUTO_ROTATE, true)) return
+            val snap = app.harvester.companion.media.UhMediaController.state.value
+            val isPortraitVideo = snap.videoWidth > 0 && snap.videoHeight > 0 && snap.videoHeight > snap.videoWidth
+            activity.requestedOrientation = if (isPortraitVideo) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+    }
+
+    private fun applySystemBarsImmersive(hideNav: Boolean, hideStatus: Boolean) {
         runCatching {
             val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
-            controller.show(WindowInsetsCompat.Type.statusBars())
-            if (immersive) {
+            if (hideNav || hideStatus) {
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            if (hideStatus) {
+                controller.hide(WindowInsetsCompat.Type.statusBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.statusBars())
+            }
+            if (hideNav) {
                 controller.hide(WindowInsetsCompat.Type.navigationBars())
             } else {
                 controller.show(WindowInsetsCompat.Type.navigationBars())

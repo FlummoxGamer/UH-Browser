@@ -51,8 +51,8 @@ android {
     //      android-review-checklist, release-regression-guard, and verification-before-completion
     //      plus fresh JS/XML + out-of-tree /tmp/uh-* Kotlin compile verification on EVERY batch
     //      without waiting for the user to ask.
-    versionCode = 270
-    versionName = "3.0.0"
+    versionCode = 271
+    versionName = "3.1.0"
 
     buildConfigField("String", "AMO_BASE_URL", "\"https://addons.mozilla.org\"")
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")
@@ -257,6 +257,9 @@ dependencies {
     implementation("io.coil-kt:coil-gif:2.6.0")
     implementation("androidx.media:media:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.2.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.2.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.2.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.2.1")
     implementation("io.coil-kt:coil-video:2.6.0")
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
     implementation("androidx.camera:camera-core:1.4.2")

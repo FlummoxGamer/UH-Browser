@@ -7,13 +7,17 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,8 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
@@ -40,17 +43,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.harvester.companion.capture.CaptureDomAndStorageTab
+import app.harvester.companion.capture.CaptureBrainTab
+import app.harvester.companion.capture.CaptureCodeViewerSheet
+import app.harvester.companion.capture.CaptureExplorerTab
 import app.harvester.companion.capture.CaptureExportDialog
-import app.harvester.companion.capture.CaptureHooksTab
-import app.harvester.companion.capture.CaptureMediaTab
+import app.harvester.companion.capture.CaptureLabTab
 import app.harvester.companion.capture.CaptureNetworkTab
-import app.harvester.companion.capture.CaptureOverviewTab
-import app.harvester.companion.capture.CaptureReplayLabTab
 import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.capture.CapturedNetworkEntry
 import app.harvester.companion.capture.CapturedSourceMap
@@ -82,6 +86,7 @@ class ToolsActivity : AppCompatActivity() {
                 val context = LocalContext.current
                 val state by CaptureStudioEngine.state.collectAsState()
                 var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+                var explorerCategory by rememberSaveable { mutableStateOf("All") }
                 var showExportDialog by remember { mutableStateOf(false) }
                 var showSaveSessionDialog by remember { mutableStateOf(false) }
                 var showResetConfirm by remember { mutableStateOf(false) }
@@ -90,14 +95,13 @@ class ToolsActivity : AppCompatActivity() {
                 var customReplayDraft by remember { mutableStateOf<CustomReplayRequest?>(null) }
                 var compareDiff by remember { mutableStateOf<SessionDiffSummary?>(null) }
                 var viewedSourceMap by remember { mutableStateOf<CapturedSourceMap?>(null) }
+                var codeViewerPayload by remember { mutableStateOf<Triple<String, String, String>?>(null) }
 
-                val tabTitles = listOf(
-                    "Overview",
-                    "Network (${state.networkEntries.size})",
-                    "Media (${state.mediaItems.size + state.subtitleTracks.size})",
-                    "JS & Hooks (${state.hookEvents.size})",
-                    "DOM & Cookies",
-                    "Replay Lab",
+                val tabLabels = listOf(
+                    "Brain",
+                    "Explorer",
+                    "Network",
+                    "Lab",
                 )
 
                 if (showExportDialog) {
@@ -116,11 +120,11 @@ class ToolsActivity : AppCompatActivity() {
                     AlertDialog(
                         onDismissRequest = { showResetConfirm = false },
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(20.dp),
-                        title = { Text("Clear capture session?", color = MaterialTheme.colorScheme.onSurface) },
+                        shape = RoundedCornerShape(22.dp),
+                        title = { Text("Clear capture session?", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
                         text = {
                             Text(
-                                "Deletes all captured requests, streams, scripts, journey hops, selectors, cookies, and temporary spool files for this session.",
+                                "Clears captured requests, streams, subtitles, scripts, selectors, cookies, and temporary spool data for the current session.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
@@ -178,6 +182,15 @@ class ToolsActivity : AppCompatActivity() {
                     )
                 }
 
+                codeViewerPayload?.let { (title, subtitle, body) ->
+                    CaptureCodeViewerSheet(
+                        title = title,
+                        subtitle = subtitle,
+                        content = body,
+                        onDismiss = { codeViewerPayload = null },
+                    )
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -185,13 +198,14 @@ class ToolsActivity : AppCompatActivity() {
                         .statusBarsPadding()
                         .navigationBarsPadding(),
                 ) {
+                    // Futuristic Compact Top HUD Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = { finish() }) {
+                        IconButton(onClick = { finish() }, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_BACK_24),
                                 contentDescription = "Back",
@@ -203,32 +217,43 @@ class ToolsActivity : AppCompatActivity() {
                                 .size(9.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (state.active) androidx.compose.ui.graphics.Color(0xFF4ADE80)
-                                    else androidx.compose.ui.graphics.Color(0xFF8A96A8),
+                                    if (state.active) ComposeColor(0xFF34D399)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                 ),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Capture Studio",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Capture Studio",
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (state.active) "${state.networkEntries.size} requests · ${state.mediaItems.size} streams" else "Smart Site Inspector",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         IconButton(
                             onClick = { showExportDialog = true },
                             enabled = state.totalCapturedCount > 0,
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_DOWNLOADS_24),
-                                contentDescription = "Export Bundle",
-                                tint = if (state.totalCapturedCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentDescription = "Export",
+                                tint = if (state.totalCapturedCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                             )
                         }
-                        IconButton(onClick = { showResetConfirm = true }) {
+                        IconButton(onClick = { showResetConfirm = true }, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_DELETE_24),
-                                contentDescription = "Reset Session",
+                                contentDescription = "Clear Session",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -241,55 +266,78 @@ class ToolsActivity : AppCompatActivity() {
                                 text = label,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             )
                         }
                     }
 
-                    PrimaryScrollableTabRow(
-                        selectedTabIndex = selectedTab,
-                        edgePadding = 10.dp,
-                        containerColor = MaterialTheme.colorScheme.background,
-                        contentColor = MaterialTheme.colorScheme.primary,
+                    // Clean 4-Tab Frosted Segmented Navigation Bar
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                     ) {
-                        tabTitles.forEachIndexed { idx, title ->
-                            Tab(
-                                selected = selectedTab == idx,
-                                onClick = { selectedTab = idx },
-                                text = {
-                                    Text(
-                                        text = title,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium,
-                                    )
-                                },
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            tabLabels.forEachIndexed { idx, label ->
+                                val selected = selectedTab == idx
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else ComposeColor.Transparent,
+                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 42.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { selectedTab = idx },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         when (selectedTab) {
-                            0 -> CaptureOverviewTab(
+                            0 -> CaptureBrainTab(
                                 state = state,
                                 onOpenExport = { showExportDialog = true },
                                 onOpenSaveSession = { showSaveSessionDialog = true },
                                 onCompareResult = { compareDiff = it },
-                                onRequestReset = { showResetConfirm = true },
+                                onJumpToExplorer = { cat ->
+                                    explorerCategory = cat
+                                    selectedTab = 1
+                                },
                             )
-                            1 -> CaptureNetworkTab(
+                            1 -> CaptureExplorerTab(
+                                state = state,
+                                initialCategory = explorerCategory,
+                                onSelectEntry = { inspectedEntry = it },
+                                onOpenCodeViewer = { title, sub, body ->
+                                    codeViewerPayload = Triple(title, sub, body)
+                                },
+                            )
+                            2 -> CaptureNetworkTab(
                                 state = state,
                                 onSelectEntry = { inspectedEntry = it },
                             )
-                            2 -> CaptureMediaTab(state = state)
-                            3 -> CaptureHooksTab(
+                            else -> CaptureLabTab(
                                 state = state,
                                 onOpenUnpacker = { blobId, title -> unpackTarget = blobId to title },
                                 onOpenSourceMap = { viewedSourceMap = it },
-                            )
-                            4 -> CaptureDomAndStorageTab(state = state)
-                            else -> CaptureReplayLabTab(
-                                state = state,
-                                onOpenExport = { showExportDialog = true },
                                 onOpenCustomReplay = { req -> customReplayDraft = req },
                             )
                         }

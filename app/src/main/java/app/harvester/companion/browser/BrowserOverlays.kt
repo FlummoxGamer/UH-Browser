@@ -28,8 +28,10 @@ import app.harvester.companion.browser.privacy.BlockedRedirectToast
 import app.harvester.companion.browser.privacy.HomographWarningBanner
 import app.harvester.companion.browser.reader.ReaderControlsSheet
 import app.harvester.companion.browser.reader.ReaderModeManager
+import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.components.Components
 import app.harvester.companion.core.downloads.UhDownloadPromptController
+import app.harvester.companion.media.UhFullscreenVideoOverlay
 import app.harvester.companion.privacy.UhHomographDetector
 import app.harvester.companion.privacy.UhNavigationCompatState
 import app.harvester.companion.privacy.UhShieldEngine
@@ -263,6 +265,19 @@ fun BrowserOverlays(
             UserscriptInstallSheet(
                 pending = pending,
                 onDismiss = { UserscriptInstallCoordinator.dismiss() },
+            )
+        }
+
+        val isHtml5Fullscreen = selectedTab?.content?.fullScreen == true
+        if (isHtml5Fullscreen && SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_FS_OVERLAY, true)) {
+            UhFullscreenVideoOverlay(
+                tabUrl = rawUrl.ifBlank { effectiveUrl },
+                tabTitle = selectedTab.content.title,
+                onExitFullscreen = {
+                    if (tabId.isNotBlank()) {
+                        components.useCases.sessionUseCases.exitFullscreen(tabId)
+                    }
+                },
             )
         }
     }

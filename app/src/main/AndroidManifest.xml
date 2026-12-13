@@ -111,6 +111,13 @@
         <activity android:name=".settings.tools.ToolsActivity" android:exported="false" android:label="Capture Studio" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:theme="@style/Theme.UHCompanion" />
         <activity android:name=".settings.tools.LogsActivity" android:exported="false" android:label="Logs" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:theme="@style/Theme.UHCompanion" />
         <activity android:name=".search.qr.QrScannerActivity" android:exported="false" android:label="Scan QR" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:theme="@style/Theme.UHCompanion" />
+        <activity
+            android:name=".media.UhVideoPlayerActivity"
+            android:exported="false"
+            android:label="UH Player"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/Theme.UHCompanion" />
         <activity android:name=".ImagePreviewActivity" android:exported="false" android:theme="@style/Theme.UHCompanion" />
 
         <service android:name=".SessionService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync" />

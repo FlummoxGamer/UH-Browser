@@ -1,39 +1,115 @@
 // -----------------------------------------------------------------------------
-// UH Bridge Content Module 3: Rich Media Metadata Enricher & Video-Only PiP
+// UH Bridge Content Module 3: Rich Media Metadata, Non-Destructive PiP &
+// Fullscreen Video Controls Bridge (Main Frame + Iframes + Open Shadow DOM)
 // -----------------------------------------------------------------------------
 (function (C) {
     const api = C.api;
 
     let activeMediaEl = null;
     let pipIsolatedVideo = null;
+    let pipSavedAncestors = [];
     let pipSavedStyle = null;
-    let pipSavedParent = null;
-    let pipSavedNextSibling = null;
-    let pipSavedScrollX = 0;
-    let pipSavedScrollY = 0;
+    let currentAspectMode = "contain"; // "contain" | "cover" | "fill"
     let mediaReportTimer = null;
+    let mediaProgressInterval = 0;
+
+    function collectMediaElementsDeep(root, tagName, out) {
+        if (!root || out.length >= 24) return;
+        try {
+            const list = root.querySelectorAll(tagName);
+            for (let i = 0; i < list.length && out.length < 24; i++) {
+                out.push(list[i]);
+            }
+            const all = root.querySelectorAll("*");
+            const maxScan = Math.min(all.length, 600);
+            for (let i = 0; i < maxScan && out.length < 24; i++) {
+                const sr = all[i].shadowRoot;
+                if (sr) collectMediaElementsDeep(sr, tagName, out);
+            }
+        } catch (_e) {}
+    }
 
     function findPrimaryMediaElement() {
-        const videos = Array.from(document.querySelectorAll("video"));
+        const videos = [];
+        collectMediaElementsDeep(document, "video", videos);
         let best = null;
         let bestScore = -1;
         for (let i = 0; i < videos.length; i++) {
             const v = videos[i];
             const rect = v.getBoundingClientRect();
             const area = Math.max(0, rect.width) * Math.max(0, rect.height);
+            const isFsEl = document.fullscreenElement === v || (document.fullscreenElement && document.fullscreenElement.contains(v));
             const playingBonus = (!v.paused && !v.ended && v.readyState >= 2) ? 10000000 : 0;
-            const score = playingBonus + area + ((v.videoWidth || 0) * (v.videoHeight || 0));
-            if (score > bestScore && (v.readyState >= 1 || !v.paused || area > 10000)) {
+            const fsBonus = isFsEl ? 20000000 : 0;
+            const score = fsBonus + playingBonus + area + ((v.videoWidth || 0) * (v.videoHeight || 0));
+            if (score > bestScore && (v.readyState >= 1 || !v.paused || area > 10000 || isFsEl)) {
                 bestScore = score;
                 best = v;
             }
         }
         if (best) return best;
-        const audios = Array.from(document.querySelectorAll("audio"));
+        const audios = [];
+        collectMediaElementsDeep(document, "audio", audios);
         for (let i = 0; i < audios.length; i++) {
             if (!audios[i].paused && !audios[i].ended) return audios[i];
         }
         return audios[0] || null;
+    }
+
+    function resolvePlayableUrl(el) {
+        if (!el) return "";
+        try {
+            const candidates = [el.currentSrc, el.src, el.getAttribute("src")];
+            if (el.querySelectorAll) {
+                el.querySelectorAll("source").forEach((s) => {
+                    candidates.push(s.src, s.getAttribute("src"));
+                });
+            }
+            for (let i = 0; i < candidates.length; i++) {
+                const u = String(candidates[i] || "").trim();
+                if (/^https?:\/\//i.test(u)) return u;
+            }
+        } catch (_e) {}
+        return "";
+    }
+
+    function collectTextTracks(el) {
+        const tracks = [];
+        if (!el || !el.textTracks) return tracks;
+        try {
+            for (let i = 0; i < el.textTracks.length && tracks.length < 24; i++) {
+                const t = el.textTracks[i];
+                if (!t) continue;
+                const kind = String(t.kind || "subtitles").toLowerCase();
+                if (kind === "metadata" || kind === "chapters") continue;
+                tracks.push({
+                    index: i,
+                    label: String(t.label || t.language || ("Track " + (i + 1))).trim(),
+                    language: String(t.language || "").trim(),
+                    kind: kind,
+                    active: t.mode === "showing"
+                });
+            }
+        } catch (_e) {}
+        return tracks;
+    }
+
+    function collectAudioTracks(el) {
+        const tracks = [];
+        if (!el || !el.audioTracks) return tracks;
+        try {
+            for (let i = 0; i < el.audioTracks.length && tracks.length < 16; i++) {
+                const t = el.audioTracks[i];
+                if (!t) continue;
+                tracks.push({
+                    index: i,
+                    label: String(t.label || t.language || ("Audio " + (i + 1))).trim(),
+                    language: String(t.language || "").trim(),
+                    active: Boolean(t.enabled)
+                });
+            }
+        } catch (_e) {}
+        return tracks;
     }
 
     function extractCleanMediaMetadata(mediaEl) {
@@ -46,7 +122,6 @@
         if (ms && Array.isArray(ms.artwork) && ms.artwork.length > 0) {
             artworkUrl = ms.artwork[ms.artwork.length - 1].src || ms.artwork[0].src || "";
         }
-
         if (!title) {
             const ogTitle = document.querySelector('meta[property="og:title"], meta[name="twitter:title"]');
             title = (ogTitle && ogTitle.content) ? ogTitle.content.trim() : "";
@@ -55,25 +130,17 @@
             const h1 = document.querySelector("h1.ytd-watch-metadata, h1.slim-video-information-title, h1");
             if (h1) title = (h1.textContent || "").trim();
         }
-        if (!title) {
-            title = (document.title || "").trim();
-        }
+        if (!title) title = (document.title || "").trim();
         title = title.replace(/\s*[-–|·]\s*(YouTube|Vimeo|Twitch|Dailymotion|Facebook|Instagram|TikTok|X)$/i, "").trim();
         if (!title || /^https?:\/\//i.test(title)) {
             title = host ? ("Playing on " + host) : "Media Playback";
         }
-
         if (!artist) {
             const channelEl = document.querySelector("#channel-name a, .slim-owner-channel-name, meta[name='author'], meta[property='og:site_name']");
-            if (channelEl) {
-                artist = (channelEl.content || channelEl.textContent || "").trim();
-            }
+            if (channelEl) artist = (channelEl.content || channelEl.textContent || "").trim();
         }
-        if (!artist) {
-            artist = host || "UH Browser";
-        }
+        if (!artist) artist = host || "UH Browser";
 
-        // Artwork fallbacks: video thumbnail -> video poster -> og:image
         if (!artworkUrl && (host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be")) {
             try {
                 const u = new URL(window.location.href);
@@ -83,9 +150,7 @@
                 }
             } catch (_e) {}
         }
-        if (!artworkUrl && mediaEl && mediaEl.poster) {
-            artworkUrl = mediaEl.poster;
-        }
+        if (!artworkUrl && mediaEl && mediaEl.poster) artworkUrl = mediaEl.poster;
         if (!artworkUrl) {
             const ogImg = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
             if (ogImg && ogImg.content) artworkUrl = ogImg.content;
@@ -93,30 +158,36 @@
         if (artworkUrl && !artworkUrl.startsWith("http") && !artworkUrl.startsWith("data:")) {
             try { artworkUrl = new URL(artworkUrl, window.location.href).href; } catch (_e) {}
         }
-
         return { title, artist, artworkUrl };
     }
 
     function reportMediaStateNow() {
-        const el = findPrimaryMediaElement();
+        const el = (activeMediaEl && activeMediaEl.isConnected) ? activeMediaEl : findPrimaryMediaElement();
         activeMediaEl = el;
         if (!el) return;
         const isVideo = el.tagName === "VIDEO";
         const meta = extractCleanMediaMetadata(el);
         const dur = isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
         const pos = isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
+        const rate = isFinite(el.playbackRate) && el.playbackRate > 0 ? el.playbackRate : 1;
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             title: meta.title,
             artist: meta.artist,
             artworkUrl: meta.artworkUrl,
             pageUrl: window.location.href,
+            streamUrl: resolvePlayableUrl(el),
             playing: !el.paused && !el.ended,
+            muted: Boolean(el.muted),
+            playbackRate: rate,
+            aspectMode: currentAspectMode,
             hasVideo: isVideo,
             durationSec: dur,
             positionSec: pos,
             videoWidth: isVideo ? (el.videoWidth || el.clientWidth || 16) : 0,
-            videoHeight: isVideo ? (el.videoHeight || el.clientHeight || 9) : 0
+            videoHeight: isVideo ? (el.videoHeight || el.clientHeight || 9) : 0,
+            subtitles: isVideo ? collectTextTracks(el) : [],
+            audioTracks: isVideo ? collectAudioTracks(el) : []
         }).catch(() => {});
     }
 
@@ -125,10 +196,8 @@
         mediaReportTimer = setTimeout(() => {
             mediaReportTimer = null;
             reportMediaStateNow();
-        }, 250);
+        }, 200);
     }
-
-    let mediaProgressInterval = 0;
 
     function syncMediaProgressTimer() {
         const playing = Boolean(activeMediaEl && activeMediaEl.isConnected && !activeMediaEl.paused && !activeMediaEl.ended);
@@ -140,14 +209,14 @@
                     return;
                 }
                 reportMediaStateNow();
-            }, 2000);
+            }, 1500);
         } else if (!playing && mediaProgressInterval) {
             clearInterval(mediaProgressInterval);
             mediaProgressInterval = 0;
         }
     }
 
-    ["play", "playing", "pause", "ended", "loadedmetadata", "durationchange", "seeked"].forEach((evt) => {
+    ["play", "playing", "pause", "ended", "loadedmetadata", "durationchange", "seeked", "ratechange", "volumechange"].forEach((evt) => {
         document.addEventListener(evt, (e) => {
             const t = e && e.target;
             if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) {
@@ -158,8 +227,29 @@
         }, true);
     });
 
+    document.addEventListener("fullscreenchange", () => {
+        if (!document.fullscreenElement && activeMediaEl && currentAspectMode !== "contain") {
+            currentAspectMode = "contain";
+            try { activeMediaEl.style.objectFit = ""; } catch (_e) {}
+        }
+        scheduleMediaReport();
+    }, true);
+
+    function applyAspectMode(el, mode) {
+        if (!el || el.tagName !== "VIDEO") return;
+        const normalized = (mode === "cover" || mode === "fill" || mode === "contain") ? mode : "contain";
+        currentAspectMode = normalized;
+        try {
+            el.style.setProperty("object-fit", normalized, "important");
+            if (normalized === "cover" || normalized === "fill") {
+                el.style.setProperty("width", "100%", "important");
+                el.style.setProperty("height", "100%", "important");
+            }
+        } catch (_e) {}
+    }
+
     function handleMediaControlAction(msg) {
-        const el = activeMediaEl || findPrimaryMediaElement();
+        const el = (activeMediaEl && activeMediaEl.isConnected) ? activeMediaEl : findPrimaryMediaElement();
         if (!el) return;
         try {
             switch (msg.command) {
@@ -172,6 +262,43 @@
                 case "TOGGLE_PLAY_PAUSE":
                     if (el.paused) el.play().catch(() => {}); else el.pause();
                     break;
+                case "TOGGLE_MUTE":
+                    el.muted = !el.muted;
+                    break;
+                case "SET_RATE": {
+                    const r = Number(msg.rate);
+                    if (isFinite(r) && r >= 0.25 && r <= 4.0) {
+                        el.playbackRate = r;
+                    }
+                    break;
+                }
+                case "SET_ASPECT":
+                    applyAspectMode(el, String(msg.aspectMode || "contain"));
+                    break;
+                case "SELECT_SUBTITLE": {
+                    const idx = Number(msg.trackIndex);
+                    if (el.textTracks) {
+                        for (let i = 0; i < el.textTracks.length; i++) {
+                            const t = el.textTracks[i];
+                            if (!t) continue;
+                            const k = String(t.kind || "").toLowerCase();
+                            if (k === "metadata" || k === "chapters") continue;
+                            t.mode = (i === idx) ? "showing" : "disabled";
+                        }
+                    }
+                    break;
+                }
+                case "SELECT_AUDIO": {
+                    const idx = Number(msg.trackIndex);
+                    if (el.audioTracks) {
+                        for (let i = 0; i < el.audioTracks.length; i++) {
+                            if (el.audioTracks[i]) {
+                                el.audioTracks[i].enabled = (i === idx);
+                            }
+                        }
+                    }
+                    break;
+                }
                 case "SEEK_RELATIVE": {
                     const delta = Number(msg.deltaSec) || 0;
                     const dur = isFinite(el.duration) ? el.duration : (el.currentTime + Math.abs(delta));
@@ -201,81 +328,69 @@
                     }
                     break;
                 }
+                case "REQUEST_MEDIA_SNAPSHOT":
+                    reportMediaStateNow();
+                    return;
             }
-            setTimeout(reportMediaStateNow, 120);
+            setTimeout(reportMediaStateNow, 100);
         } catch (_e) {}
     }
 
+    // Non-destructive CSS PiP isolation: keeps <video> in place inside its SPA/player DOM
+    // so MediaSource, React/Vue bindings, and controls never break on enter/exit.
     function setPipVideoIsolation(enable) {
         const styleId = "__uh_pip_isolation_style";
         if (enable) {
             if (pipIsolatedVideo) return;
-            const video = (activeMediaEl && activeMediaEl.tagName === "VIDEO") ? activeMediaEl : findPrimaryMediaElement();
+            const video = (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO")
+                ? activeMediaEl
+                : findPrimaryMediaElement();
             if (!video || video.tagName !== "VIDEO") return;
 
             pipIsolatedVideo = video;
-            pipSavedScrollX = window.scrollX || 0;
-            pipSavedScrollY = window.scrollY || 0;
             pipSavedStyle = video.getAttribute("style");
-            pipSavedParent = video.parentNode;
-            pipSavedNextSibling = video.nextSibling;
+            pipSavedAncestors = [];
 
             let styleEl = document.getElementById(styleId);
             if (!styleEl) {
                 styleEl = document.createElement("style");
                 styleEl.id = styleId;
                 styleEl.textContent = [
-                    "html.__uh_pip_active, html.__uh_pip_active body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: #000000 !important; width: 100vw !important; height: 100vh !important; }",
-                    "html.__uh_pip_active body > *:not(.__uh_pip_host) { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }",
-                    ".__uh_pip_host { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; background: #000000 !important; z-index: 2147483647 !important; display: flex !important; align-items: center !important; justify-content: center !important; visibility: visible !important; opacity: 1 !important; }",
+                    "html.__uh_pip_active, html.__uh_pip_active body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: #000000 !important; }",
+                    "html.__uh_pip_active body * { visibility: hidden !important; }",
+                    "html.__uh_pip_active .__uh_pip_ancestor { visibility: visible !important; transform: none !important; filter: none !important; clip-path: none !important; contain: none !important; overflow: visible !important; z-index: 2147483646 !important; }",
                     ".__uh_pip_video_only { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; background: #000000 !important; margin: 0 !important; padding: 0 !important; transform: none !important; visibility: visible !important; opacity: 1 !important; z-index: 2147483647 !important; }"
                 ].join("\n");
                 (document.head || document.documentElement).appendChild(styleEl);
             }
 
-            const wasPlaying = !video.paused && !video.ended;
-            const host = document.createElement("div");
-            host.id = "__uh_pip_host";
-            host.className = "__uh_pip_host";
+            let cur = video.parentElement;
+            while (cur && cur !== document.documentElement) {
+                cur.classList.add("__uh_pip_ancestor");
+                pipSavedAncestors.push(cur);
+                cur = cur.parentElement;
+            }
             document.documentElement.classList.add("__uh_pip_active");
             video.classList.add("__uh_pip_video_only");
-            host.appendChild(video);
-            (document.body || document.documentElement).appendChild(host);
-            if (wasPlaying && video.paused) {
-                video.play().catch(() => {});
-            }
         } else {
             document.documentElement.classList.remove("__uh_pip_active");
             const styleEl = document.getElementById(styleId);
             if (styleEl) styleEl.remove();
 
+            for (let i = 0; i < pipSavedAncestors.length; i++) {
+                try { pipSavedAncestors[i].classList.remove("__uh_pip_ancestor"); } catch (_e) {}
+            }
+            pipSavedAncestors = [];
+
             const video = pipIsolatedVideo;
             if (video) {
-                const wasPlaying = !video.paused && !video.ended;
                 video.classList.remove("__uh_pip_video_only");
                 if (pipSavedStyle !== null) video.setAttribute("style", pipSavedStyle);
                 else video.removeAttribute("style");
-
-                if (pipSavedParent && document.contains(pipSavedParent)) {
-                    try {
-                        if (pipSavedNextSibling && pipSavedNextSibling.parentNode === pipSavedParent) {
-                            pipSavedParent.insertBefore(video, pipSavedNextSibling);
-                        } else {
-                            pipSavedParent.appendChild(video);
-                        }
-                    } catch (_e) {}
-                }
-                const host = document.getElementById("__uh_pip_host");
-                if (host) host.remove();
-                if (wasPlaying && video.paused) {
-                    video.play().catch(() => {});
-                }
-                window.scrollTo(pipSavedScrollX, pipSavedScrollY);
+                if (currentAspectMode !== "contain") applyAspectMode(video, currentAspectMode);
             }
             pipIsolatedVideo = null;
             pipSavedStyle = null;
-            pipSavedParent = null;
-            pipSavedNextSibling = null;
         }
     }
 

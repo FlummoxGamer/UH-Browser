@@ -398,8 +398,9 @@ internal object BrowserLifecycleObservers {
                         val pullEnabled = SettingsPrefs.pullToRefreshFlow(context).value
                         val readerActive = ReaderModeManager.state.value.isActive
                         val inPip = viewModel.isInPipMode.value
+                        val isHtml5Fs = components.store.state.selectedTab?.content?.fullScreen == true
                         val atTop = GeckoWebExtensionBridge.pageAtTop.value
-                        val target = pullEnabled && !inPip && !readerActive && (atTop || sr.isRefreshing)
+                        val target = pullEnabled && !inPip && !readerActive && !isHtml5Fs && (atTop || sr.isRefreshing)
                         if (sr.isEnabled != target) {
                             sr.isEnabled = target
                         }
@@ -412,11 +413,26 @@ internal object BrowserLifecycleObservers {
                     }
                 }
                 launch {
+                    var lastHtml5Fs: Boolean? = null
+                    components.store.stateFlow.collect { browserState ->
+                        val fs = browserState.selectedTab?.content?.fullScreen == true
+                        if (fs != lastHtml5Fs) {
+                            lastHtml5Fs = fs
+                            syncSwipeRefreshEnabled()
+                            syncDynamicToolbar()
+                        }
+                    }
+                }
+                launch {
                     ReaderModeManager.state.collect { readerState ->
                         val activeVisible = isHostVisibleProvider()
+                        val videoKeepOn = activeVisible &&
+                            SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_KEEP_AWAKE, true) &&
+                            (components.store.state.selectedTab?.content?.fullScreen == true ||
+                                app.harvester.companion.media.UhMediaController.state.value.let { it.isPlaying && it.hasVideo })
                         BrowserWindowController.updateKeepScreenOn(
                             activity = fragment.activity,
-                            keepOn = activeVisible && (readerState.isActive || readerState.ttsPlaying),
+                            keepOn = (activeVisible && (readerState.isActive || readerState.ttsPlaying)) || videoKeepOn,
                         )
                         BrowserWindowController.updateReaderBrightness(
                             activity = fragment.activity,

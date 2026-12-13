@@ -78,6 +78,7 @@ class WebAppActivity : AppCompatActivity() {
     private var currentTitleState by mutableStateOf("")
     private var progressState by mutableIntStateOf(0)
     private var isLoadingState by mutableStateOf(true)
+    private var isFullScreenState by mutableStateOf(false)
 
     private var currentWebAppId: String? = null
 
@@ -134,6 +135,13 @@ class WebAppActivity : AppCompatActivity() {
                     runOnUiThread { canGoBackState = canGoBack }
                 }
             }
+
+            override fun onFullScreenChange(enabled: Boolean) {
+                runOnUiThread {
+                    isFullScreenState = enabled
+                    applyWebAppFullScreen(enabled)
+                }
+            }
         })
 
         view.render(session)
@@ -141,6 +149,10 @@ class WebAppActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (isFullScreenState) {
+                    engineSession?.exitFullScreenMode()
+                    return
+                }
                 if (canGoBackState) {
                     engineSession?.goBack()
                 } else {
@@ -164,11 +176,10 @@ class WebAppActivity : AppCompatActivity() {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(resolvedTopBg)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
+                        .background(if (isFullScreenState) ComposeColor.Black else resolvedTopBg)
+                        .then(if (isFullScreenState) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
                 ) {
-                    if (isMinimalUi) {
+                    if (isMinimalUi && !isFullScreenState) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -317,6 +328,25 @@ class WebAppActivity : AppCompatActivity() {
             }
             setTaskDescription(desc)
         } catch (_: Exception) {}
+    }
+
+    private fun applyWebAppFullScreen(enabled: Boolean) {
+        runCatching {
+            val controller = androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+            if (enabled) {
+                controller.systemBarsBehavior =
+                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (app.harvester.companion.SettingsPrefs.getBool(this, app.harvester.companion.SettingsPrefs.K_VIDEO_AUTO_ROTATE, true)) {
+                    requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+            } else {
+                controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
     }
 
     override fun onDestroy() {

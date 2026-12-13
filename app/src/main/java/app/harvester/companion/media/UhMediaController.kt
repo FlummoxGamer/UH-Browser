@@ -24,22 +24,35 @@ import mozilla.components.concept.engine.mediasession.MediaSession
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class UhMediaTrack(
+    val index: Int,
+    val label: String,
+    val language: String = "",
+    val kind: String = "subtitles",
+    val active: Boolean = false,
+)
+
 data class UhMediaSnapshot(
     val tabId: String = "",
     val title: String = "",
     val artist: String = "",
     val pageUrl: String = "",
+    val streamUrl: String = "",
     val artworkUrl: String = "",
     val artworkBitmap: Bitmap? = null,
     val isPrivate: Boolean = false,
     val isPlaying: Boolean = false,
+    val isMuted: Boolean = false,
     val isActive: Boolean = false,
     val hasVideo: Boolean = false,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val playbackRate: Float = 1f,
+    val aspectMode: String = "fit",
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val subtitles: List<UhMediaTrack> = emptyList(),
+    val audioTracks: List<UhMediaTrack> = emptyList(),
     val updatedAtMs: Long = 0L,
 )
 
@@ -110,7 +123,7 @@ object UhMediaController {
     }
 
     fun onWebMediaState(json: JSONObject) {
-        val active = json.optBoolean("active", false)
+        val active = json.optBoolean("active", true)
         if (!active) {
             webCache = webCache.copy(playing = false, hasVideo = false, lastUpdateMs = 0L)
             val tab = findActiveTab()
@@ -126,17 +139,24 @@ object UhMediaController {
 
         val durSec = json.optDouble("durationSec", 0.0)
         val posSec = json.optDouble("positionSec", 0.0)
+        val rate = json.optDouble("playbackRate", 1.0).toFloat().let { if (it.isFinite() && it > 0f) it.coerceIn(0.25f, 4f) else 1f }
         webCache = WebMediaCache(
             title = json.optString("title", "").trim(),
             artist = json.optString("artist", "").trim(),
             artworkUrl = json.optString("artworkUrl", "").trim(),
             pageUrl = json.optString("pageUrl", "").trim(),
+            streamUrl = json.optString("streamUrl", "").trim(),
             playing = json.optBoolean("playing", false),
+            muted = json.optBoolean("muted", false),
+            playbackRate = rate,
+            aspectMode = json.optString("aspectMode", "fit").ifBlank { "fit" },
             hasVideo = json.optBoolean("hasVideo", false),
             durationMs = if (durSec.isFinite() && durSec > 0.0) (durSec * 1000.0).toLong() else 0L,
             positionMs = if (posSec.isFinite() && posSec >= 0.0) (posSec * 1000.0).toLong() else 0L,
             videoWidth = json.optInt("videoWidth", 0).coerceAtLeast(0),
             videoHeight = json.optInt("videoHeight", 0).coerceAtLeast(0),
+            subtitles = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles"),
+            audioTracks = parseTrackArray(json.optJSONArray("audioTracks"), defaultKind = "audio"),
             lastUpdateMs = System.currentTimeMillis(),
         )
 
@@ -149,6 +169,26 @@ object UhMediaController {
                 reconcileFromWebOnly(tab)
             }
         }
+    }
+
+    private fun parseTrackArray(arr: org.json.JSONArray?, defaultKind: String): List<UhMediaTrack> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<UhMediaTrack>(arr.length().coerceAtMost(24))
+        for (i in 0 until arr.length().coerceAtMost(24)) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val idx = obj.optInt("index", i)
+            val label = obj.optString("label", "").trim().ifBlank { "Track ${idx + 1}" }
+            out.add(
+                UhMediaTrack(
+                    index = idx,
+                    label = label,
+                    language = obj.optString("language", "").trim(),
+                    kind = obj.optString("kind", defaultKind).trim().ifBlank { defaultKind },
+                    active = obj.optBoolean("active", false),
+                )
+            )
+        }
+        return out
     }
 
     private fun reconcileFromTab(tab: TabSessionState) {
@@ -301,6 +341,50 @@ object UhMediaController {
         }
         GeckoWebExtensionBridge.sendMediaControlAction("PAUSE")
         clearMediaState()
+    }
+
+    fun toggleMute() {
+        GeckoWebExtensionBridge.sendMediaControlAction("TOGGLE_MUTE")
+        _state.update { it.copy(isMuted = !it.isMuted, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    fun setPlaybackRate(rate: Float) {
+        val safe = rate.coerceIn(0.25f, 3.0f)
+        GeckoWebExtensionBridge.sendMediaControlAction("SET_RATE", rate = safe)
+        _state.update { it.copy(playbackRate = safe, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    fun setAspectMode(mode: String) {
+        val safe = when (mode.lowercase()) {
+            "fill", "stretch" -> mode.lowercase()
+            else -> "fit"
+        }
+        GeckoWebExtensionBridge.sendMediaControlAction("SET_ASPECT", aspectMode = safe)
+        _state.update { it.copy(aspectMode = safe, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    fun selectSubtitleTrack(trackIndex: Int) {
+        GeckoWebExtensionBridge.sendMediaControlAction("SELECT_SUBTITLE", trackIndex = trackIndex)
+        _state.update { snap ->
+            snap.copy(
+                subtitles = snap.subtitles.map { it.copy(active = it.index == trackIndex) },
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun selectAudioTrack(trackIndex: Int) {
+        GeckoWebExtensionBridge.sendMediaControlAction("SELECT_AUDIO", trackIndex = trackIndex)
+        _state.update { snap ->
+            snap.copy(
+                audioTracks = snap.audioTracks.map { it.copy(active = it.index == trackIndex) },
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    fun requestMediaSnapshot() {
+        GeckoWebExtensionBridge.sendMediaControlAction("REQUEST_MEDIA_SNAPSHOT")
     }
 
     fun hasActivePlayingVideo(selectedTab: TabSessionState?): Boolean =

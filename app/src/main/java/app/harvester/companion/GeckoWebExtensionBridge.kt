@@ -422,7 +422,14 @@ object GeckoWebExtensionBridge {
         }
     }
 
-    fun sendMediaControlAction(command: String, deltaSec: Double = 0.0, positionSec: Double = 0.0) {
+    fun sendMediaControlAction(
+        command: String,
+        deltaSec: Double = 0.0,
+        positionSec: Double = 0.0,
+        rate: Float? = null,
+        aspectMode: String? = null,
+        trackIndex: Int? = null,
+    ) {
         val port = activeBridgePort ?: return
         mainHandler.post {
             try {
@@ -431,6 +438,9 @@ object GeckoWebExtensionBridge {
                     put("command", command)
                     if (deltaSec != 0.0) put("deltaSec", deltaSec)
                     if (positionSec >= 0.0 && command == "SEEK_TO") put("positionSec", positionSec)
+                    if (rate != null) put("rate", rate.toDouble())
+                    if (!aspectMode.isNullOrBlank()) put("aspectMode", aspectMode)
+                    if (trackIndex != null) put("trackIndex", trackIndex)
                 })
             } catch (e: Exception) {
                 UHLog.w("media", "Failed sending MEDIA_CONTROL_ACTION ($command): ${e.message}")

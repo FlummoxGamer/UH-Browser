@@ -102,9 +102,12 @@ class BrowserFragment : Fragment() {
         }
 
         val readerState = ReaderModeManager.state.value
+        val videoKeepOn = (selectedTab?.content?.fullScreen == true ||
+            (app.harvester.companion.media.UhMediaController.state.value.let { it.isPlaying && it.hasVideo })) &&
+            app.harvester.companion.SettingsPrefs.getBool(requireContext(), app.harvester.companion.SettingsPrefs.K_VIDEO_KEEP_AWAKE, true)
         BrowserWindowController.updateKeepScreenOn(
             activity = activity,
-            keepOn = readerState.isActive || readerState.ttsPlaying,
+            keepOn = readerState.isActive || readerState.ttsPlaying || videoKeepOn,
         )
         BrowserWindowController.updateReaderBrightness(
             activity = activity,
@@ -373,13 +376,17 @@ class BrowserFragment : Fragment() {
 
     fun onBackPressed(): Boolean {
         if (!isAdded || isDetached || context == null || !isHostVisible) return false
+        val components = (requireContext().applicationContext as UHApp).components
+        val state = components.store.state.selectedTab
+        if (state != null && state.content.fullScreen) {
+            components.useCases.sessionUseCases.exitFullscreen(state.id)
+            return true
+        }
         if (ReaderModeManager.state.value.isActive) {
             ReaderModeManager.exitReader()
             viewModel.setToolbarAutoHidden(false)
             return true
         }
-        val components = (requireContext().applicationContext as UHApp).components
-        val state = components.store.state.selectedTab
         if (featureHost.onBackPressed()) {
             return true
         }

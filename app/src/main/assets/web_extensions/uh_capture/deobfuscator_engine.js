@@ -414,6 +414,39 @@
         return { code: out, changed: resolvedCount > 0, resolvedCount };
     }
 
+    function decodeInlineBase64AndJoins(src) {
+        let changed = false;
+        let out = src;
+        if (typeof atob === "function") {
+            out = out.replace(/\batob\s*\(\s*(['"])([A-Za-z0-9+/=]{8,300})\1\s*\)/g, (full, _q, b64) => {
+                try {
+                    const dec = atob(b64);
+                    if (dec && /^[\x09\x0a\x0d\x20-\x7e]+$/.test(dec)) {
+                        changed = true;
+                        return JSON.stringify(dec);
+                    }
+                } catch (_e) {}
+                return full;
+            });
+        }
+        out = out.replace(/\[\s*((?:["'](?:[^"'\\]|\\.){0,40}["']\s*,\s*){2,60}["'](?:[^"'\\]|\\.){0,40}["'])\s*\]\s*\.\s*join\s*\(\s*(['"])([^'"]{0,4})\2\s*\)/g, (full, body, _q, sep) => {
+            try {
+                const items = [];
+                const re = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g;
+                let im;
+                while ((im = re.exec(body)) !== null) {
+                    items.push(im[1] !== undefined ? im[1] : im[2]);
+                }
+                if (items.length >= 2) {
+                    changed = true;
+                    return JSON.stringify(items.join(sep));
+                }
+            } catch (_e) {}
+            return full;
+        });
+        return { code: out, changed };
+    }
+
     function normalizeSyntaxSugar(src) {
         let changed = false;
         let out = src.replace(/([a-zA-Z0-9_$)\]])\s*\[\s*["']([a-zA-Z_$][a-zA-Z0-9_$]{1,40})["']\s*\]/g, (full, left, prop) => {
@@ -512,6 +545,11 @@
         if (arrRes.changed) {
             code = arrRes.code;
             stages.push("string_array_x" + arrRes.resolvedCount);
+        }
+        const b64Join = decodeInlineBase64AndJoins(code);
+        if (b64Join.changed) {
+            code = b64Join.code;
+            stages.push("atob_array_join_fold");
         }
         const fc = foldStringConcats(code);
         if (fc.changed) {

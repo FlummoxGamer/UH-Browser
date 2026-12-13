@@ -171,6 +171,7 @@ class HomeActivity : AppCompatActivity() {
             val currentRoute = backStack.lastOrNull() ?: UhRoute.Home
             val isEditing by browserViewModel.isEditing.collectAsState()
             val isImmersiveFullscreen by browserViewModel.isImmersiveFullscreen.collectAsState()
+            val isHtml5VideoFullscreen by windowController.isHtml5Fullscreen.collectAsState()
             val isHoldingHomeForFirstPaint by browserViewModel.isHoldingHomeForFirstPaint.collectAsState()
             val barOverrides = resolveHomeSystemBarOverrides(
                 context = this,
@@ -270,8 +271,6 @@ class HomeActivity : AppCompatActivity() {
                                 HistoryScreen(
                                     onNavigateBack = { appRouter.popBack() },
                                     onOpenUrl = { url ->
-                                        val components = (application as? UHApp)?.components
-                                        components?.useCases?.sessionUseCases?.loadUrl(url)
                                         appRouter.navigateToBrowser(url = url)
                                     },
                                 )
@@ -281,8 +280,6 @@ class HomeActivity : AppCompatActivity() {
                                 BookmarksScreen(
                                     onNavigateBack = { appRouter.popBack() },
                                     onOpenUrl = { url ->
-                                        val components = (application as? UHApp)?.components
-                                        components?.useCases?.sessionUseCases?.loadUrl(url)
                                         appRouter.navigateToBrowser(url = url)
                                     },
                                 )
@@ -325,7 +322,7 @@ class HomeActivity : AppCompatActivity() {
                         )
                     }
 
-                    if (!showComposeSplash && !isInPipMode && !isImmersiveFullscreen) {
+                    if (!showComposeSplash && !isInPipMode && !isImmersiveFullscreen && !isHtml5VideoFullscreen) {
                         CaptureFloatingPill()
                     }
 
@@ -359,13 +356,27 @@ class HomeActivity : AppCompatActivity() {
         if (::gestureTracker.isInitialized) {
             val isOnBrowser = appRouter.currentRoute is UhRoute.Browser &&
                 !browserViewModel.isHoldingHomeForFirstPaint.value
+            val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
             gestureTracker.onTouchEvent(
                 ev = ev,
                 isOnBrowser = isOnBrowser,
                 isInPipMode = isInPipMode,
+                isHtml5VideoFullscreen = isHtml5Fs,
             )
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    fun toggleFullscreenOrientation() {
+        if (::windowController.isInitialized) {
+            windowController.toggleManualFullscreenOrientation()
+        }
+    }
+
+    fun requestVideoPipNow() {
+        if (::pipController.isInitialized) {
+            pipController.tryEnterPipIfVideoPlaying(isOnBrowserDestination = true)
+        }
     }
 
     fun isPersistentBrowserVisible(): Boolean =

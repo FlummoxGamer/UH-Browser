@@ -1,10 +1,9 @@
 package app.harvester.companion.capture
 
-import androidx.compose.foundation.clickable
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,16 +11,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,281 +36,316 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.harvester.companion.theme.UhIconId
+import app.harvester.companion.theme.uhIconPainter
 
-// --- Section: HooksAndScriptsTab ---
+// --- Section: Tab3_Network ---
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CaptureHooksTab(
+fun CaptureNetworkTab(
     state: CaptureSessionState,
-    onOpenUnpacker: (String, String) -> Unit,
-    onOpenSourceMap: (CapturedSourceMap) -> Unit,
+    onSelectEntry: (CapturedNetworkEntry) -> Unit,
 ) {
-    val context = LocalContext.current
-    var subFilter by remember { mutableStateOf("All") }
-    val scriptEntries = remember(state.networkEntries) {
-        state.networkEntries.filter { "Script" in it.tags && it.bodyBlobId != null }
-    }
-    val hooks = remember(state.hookEvents, subFilter) {
-        when (subFilter) {
-            "All" -> state.hookEvents
-            "postMessage" -> state.hookEvents.filter { it.category == "postmessage" }
-            "JSON.parse" -> state.hookEvents.filter { it.category == "json_parse" }
-            "Crypto" -> state.hookEvents.filter { it.category == "crypto" }
-            "WASM" -> state.hookEvents.filter { it.category.startsWith("wasm") }
-            "WebSocket" -> state.hookEvents.filter { it.category == "websocket" }
-            "Decode" -> state.hookEvents.filter { it.category in setOf("atob", "textdecoder", "eval_unpack", "blob_download") }
-            else -> emptyList()
-        }
-    }
+    var search by remember { mutableStateOf("") }
+    var selectedTag by remember { mutableStateOf("All") }
+    var clusterMode by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("All", "Scripts", "postMessage", "JSON.parse", "Crypto", "WASM", "WebSocket", "Decode").forEach { f ->
-                FilterChipBox(label = f, selected = subFilter == f, onClick = { subFilter = f })
+    val filters = listOf("All", "API", "HLS", "DASH", "Media", "Subtitle", "Download", "Script", "Anti-Bot", "Errors")
+    val q = search.trim().lowercase()
+    val redact = state.privacyShieldEnabled
+    val strict = state.strictPrivacyMode
+
+    val filteredEntries = remember(state.networkEntries, q, selectedTag) {
+        state.networkEntries.filter { e ->
+            val tagOk = when (selectedTag) {
+                "All" -> true
+                "Errors" -> e.statusCode >= 400 || e.error.isNotBlank()
+                else -> selectedTag in e.tags
             }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (scriptEntries.isEmpty() && hooks.isEmpty()) {
-            EmptyTabNotice("No scripts or runtime postMessage / JSON.parse / Crypto / WASM hooks recorded yet.")
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 20.dp),
-            ) {
-                if (subFilter == "All" || subFilter == "Scripts") {
-                    items(scriptEntries, key = { "js_${it.id}" }) { e ->
-                        val unpacked = state.deobfuscatedByBlob[e.bodyBlobId]
-                        val sourceMap = state.sourceMapsByUrl[e.url]
-                        StudioCard {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    StatusPill(if (unpacked != null) "UNPACKED" else "JS", Color(0xFFA78BFA))
-                                    if (sourceMap != null) StatusPill(".MAP", Color(0xFF4ADE80))
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (sourceMap != null) {
-                                        OutlinedButton(shape = RoundedCornerShape(8.dp), onClick = { onOpenSourceMap(sourceMap) }) {
-                                            Text("View .map", fontSize = 11.sp)
-                                        }
-                                    }
-                                    Button(
-                                        shape = RoundedCornerShape(8.dp),
-                                        onClick = {
-                                            e.bodyBlobId?.let { id ->
-                                                onOpenUnpacker(id, e.url.substringAfterLast('/').substringBefore('?'))
-                                            }
-                                        },
-                                    ) { Text("Unpack", fontSize = 11.sp) }
-                                }
-                            }
-                            Text(e.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${formatByteCount(e.bodySizeBytes)} · ${e.host}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                if (subFilter != "Scripts") {
-                    items(hooks, key = { it.id }) { h ->
-                        val pillColor = when (h.category) {
-                            "postmessage" -> Color(0xFF4ADE80)
-                            "json_parse" -> Color(0xFFF59E0B)
-                            "crypto" -> Color(0xFFFB7185)
-                            else -> Color(0xFF38BDF8)
-                        }
-                        StudioCard(modifier = Modifier.clickable {
-                            if (h.category == "eval_unpack" && h.blobId != null) {
-                                onOpenUnpacker(h.blobId, "Dynamic eval()")
-                            } else {
-                                copyToClipboard(context, h.summary, h.preview)
-                            }
-                        }) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                StatusPill(h.category.uppercase(), pillColor)
-                                Text(h.summary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            h.metadata["stack"]?.takeIf { it.isNotBlank() }?.let { st ->
-                                Text("Stack: $st", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (h.preview.isNotBlank()) {
-                                Text(h.preview, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
+            val qOk = q.isEmpty() || e.url.lowercase().contains(q) || e.host.lowercase().contains(q) || e.method.lowercase().contains(q)
+            tagOk && qOk
         }
     }
-}
 
-// --- Section: DomAndStorageTab ---
-
-@Composable
-internal fun CaptureDomAndStorageTab(state: CaptureSessionState) {
-    val context = LocalContext.current
-    if (state.domSnapshots.isEmpty() && state.cookiesByHost.isEmpty() && state.pickedSelectors.isEmpty()) {
-        EmptyTabNotice("Tap Snapshot or Pick Element while viewing a page to inspect DOM selectors, forms, data-* attributes, file-hosters, cookies, IndexedDB, and CacheStorage.")
-        return
+    val clusters = remember(filteredEntries, clusterMode) {
+        if (clusterMode) EndpointClustererAndValueTracer.clusterEndpoints(filteredEntries) else emptyList()
     }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 20.dp),
-    ) {
-        if (state.pickedSelectors.isNotEmpty()) {
-            item { Text("Picked CSS Selectors (${state.pickedSelectors.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
-            items(state.pickedSelectors, key = { it.id }) { sel ->
-                StudioCard {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            StatusPill(sel.role.uppercase(), Color(0xFFFB7185))
-                            StatusPill("${sel.matchCount} match", Color(0xFF38BDF8))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(shape = RoundedCornerShape(8.dp), onClick = { copyToClipboard(context, "CSS Selector", sel.cssSelector) }) { Text("Copy", fontSize = 11.sp) }
-                            OutlinedButton(
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                onClick = { CaptureStudioEngine.removePickedSelector(sel.id) },
-                            ) { Text("Remove", fontSize = 11.sp) }
-                        }
-                    }
-                    Text(sel.cssSelector, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface)
-                    if (sel.sampleText.isNotBlank() || sel.sampleAttr.isNotBlank()) {
-                        Text(listOf(sel.sampleText, sel.sampleAttr).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Filter requests by URL, host, method…", fontSize = 12.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f),
+            )
+            GlassFilterChip(
+                label = if (clusterMode) "Grouped" else "Stream",
+                selected = clusterMode,
+                onClick = { clusterMode = !clusterMode },
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            filters.forEach { tag ->
+                GlassFilterChip(label = tag, selected = selectedTag == tag, onClick = { selectedTag = tag })
             }
         }
 
-        if (state.cookiesByHost.isNotEmpty()) {
-            item { Text("Cookies & Challenge Tokens", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
-            state.cookiesByHost.forEach { (host, cookies) ->
-                item(key = "ck_$host") {
-                    StudioCard {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("$host (${cookies.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                            OutlinedButton(
-                                shape = RoundedCornerShape(8.dp),
-                                onClick = { copyToClipboard(context, "Cookie header", cookies.joinToString("; ") { "${it.name}=${it.value}" }) },
-                            ) { Text("Copy Header", fontSize = 11.sp) }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (clusterMode) {
+                items(clusters, key = { "${it.method}_${it.host}_${it.templatePath}" }) { c ->
+                    GlassCard(
+                        onClick = {
+                            state.networkEntries.firstOrNull { it.id == c.sampleEntryId }?.let(onSelectEntry)
+                        },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassBadge(c.method, MaterialTheme.colorScheme.primary)
+                            GlassBadge("${c.hitCount}x", Color(0xFF38BDF8))
+                            Text(c.host, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("HTTP ${c.statuses.joinToString("/")}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                         }
-                        cookies.take(12).forEach { c ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (c.isAuthOrChallenge) StatusPill("AUTH", Color(0xFFF59E0B))
-                                if (c.httpOnly) StatusPill("HttpOnly", Color(0xFF38BDF8))
-                                Text("${c.name}=${c.value.take(36)}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(c.templatePath, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-            }
-        }
-
-        if (state.domSnapshots.isNotEmpty()) {
-            item { Text("DOM, Forms, Hosters & Storage (${state.domSnapshots.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
-            items(state.domSnapshots, key = { it.id }) { snap ->
-                StudioCard {
-                    Text(snap.title.ifBlank { snap.origin }, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                    Text(snap.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (snap.playersDetected.isNotEmpty()) Text("Players: ${snap.playersDetected.joinToString(", ")}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                    if (snap.iframeUrls.isNotEmpty()) Text("Iframes (${snap.iframeUrls.size}): ${snap.iframeUrls.take(3).joinToString(" · ")}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
-                    if (snap.classifiedDownloads.isNotEmpty()) {
-                        Text("Downloads / Hosters / Magnets (${snap.classifiedDownloads.size}):", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF4ADE80))
-                        snap.classifiedDownloads.take(6).forEach { dl ->
-                            Row(modifier = Modifier.clickable { copyToClipboard(context, dl.category, dl.href) }, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                StatusPill(dl.category.uppercase(), Color(0xFF4ADE80))
-                                Text(dl.text.ifBlank { dl.href }, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+            } else if (filteredEntries.isEmpty()) {
+                item(key = "net_empty") {
+                    GlassCard {
+                        Text("No matching network requests", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text("Browse or trigger playback while Capture Studio is active.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
-                    if (snap.forms.isNotEmpty()) {
-                        Text("Forms (${snap.forms.size}): " + snap.forms.take(3).joinToString(" | ") { "${it.method} ${it.action.take(38)} (${it.hiddenInputs.size} hidden)" }, fontSize = 11.sp, color = Color(0xFFF59E0B))
-                    }
-                    if (snap.countdownHints.isNotEmpty()) {
-                        Text("Countdown Gate: ${snap.countdownHints.first()}", fontSize = 11.sp, color = Color(0xFFFB7185))
-                    }
-                    if (snap.dataAttributes.isNotEmpty()) {
-                        Text("data-* Server/Episode Attrs: ${snap.dataAttributes.size} elements captured", fontSize = 11.sp, color = Color(0xFF38BDF8))
-                    }
-                    val storageParts = buildList {
-                        if (snap.localStorage.isNotEmpty()) add("${snap.localStorage.size} local")
-                        if (snap.sessionStorage.isNotEmpty()) add("${snap.sessionStorage.size} session")
-                        if (snap.indexedDb.isNotEmpty()) add("${snap.indexedDb.size} IndexedDB")
-                        if (snap.cacheStorage.isNotEmpty()) add("${snap.cacheStorage.size} CacheStorage")
-                    }
-                    if (storageParts.isNotEmpty()) {
-                        Text("Storage: ${storageParts.joinToString(" · ")}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                }
+            } else {
+                items(filteredEntries, key = { it.id }) { entry ->
+                    CompactEntryCard(entry = entry, redact = redact, strict = strict, onClick = { onSelectEntry(entry) })
                 }
             }
         }
     }
 }
 
-// --- Section: ReplayLabTab ---
+// --- Section: Tab4_Lab ---
 
 @Composable
-internal fun CaptureReplayLabTab(
+fun CaptureLabTab(
     state: CaptureSessionState,
-    onOpenExport: () -> Unit,
+    onOpenUnpacker: (blobId: String, title: String) -> Unit,
+    onOpenSourceMap: (CapturedSourceMap) -> Unit,
     onOpenCustomReplay: (CustomReplayRequest) -> Unit,
 ) {
     val context = LocalContext.current
-    val candidates = remember(state.networkEntries) {
-        state.networkEntries.filter { "API" in it.tags || "HLS" in it.tags || "DASH" in it.tags || "JSON" in it.tags || "Download" in it.tags }.take(15)
-    }
+    var subTool by remember { mutableIntStateOf(0) }
+    val subTools = listOf("Replay", "Unpacker", "Selectors", "Probes & Hooks")
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = 20.dp),
-    ) {
-        item {
-            StudioCard {
-                Text("OkHttp Replay & Request Builder", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Text("Tests captured endpoints with native OkHttp, isolates minimum required headers, or edits & replays custom requests live.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { onOpenCustomReplay(CustomReplayRequest()) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Custom Request") }
-                    OutlinedButton(
-                        onClick = onOpenExport,
-                        enabled = state.totalCapturedCount > 0,
-                        shape = RoundedCornerShape(12.dp),
-                    ) { Text("Export") }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            subTools.forEachIndexed { idx, label ->
+                GlassFilterChip(label = label, selected = subTool == idx, onClick = { subTool = idx })
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (subTool) {
+                0 -> {
+                    item(key = "lab_custom_replay") {
+                        GlassCard(highlighted = true) {
+                            Text("Editable Request Replay", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Edit method, headers, or body and test directly with OkHttp to verify if requests work outside the browser.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            Spacer(Modifier.height(10.dp))
+                            GlassActionButton(
+                                label = "New Custom Request",
+                                iconId = UhIconId.UH_IC_RETRY_24,
+                                filled = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { onOpenCustomReplay(CustomReplayRequest()) },
+                            )
+                        }
+                    }
+                    val replayCandidates = state.networkEntries.filter { "API" in it.tags || "HLS" in it.tags || "DASH" in it.tags }.take(20)
+                    if (replayCandidates.isNotEmpty()) {
+                        item(key = "lab_replay_hdr") { GlassSectionLabel("Quick Replay Diagnostics", "${replayCandidates.size} targets") }
+                        items(replayCandidates, key = { "rep_${it.id}" }) { entry ->
+                            val diag = state.replayResults[entry.id]
+                            GlassCard {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    GlassBadge(entry.method, MaterialTheme.colorScheme.primary)
+                                    Text(entry.host, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(entry.url, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (diag != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("Verdict: ${diag.verdict} (Browser ${diag.browserStatus} vs OkHttp ${diag.okHttpStatus})", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassActionButton(
+                                        label = "Test Replay",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { CaptureStudioEngine.runReplayComparison(entry.id, detectMinimalHeaders = false) },
+                                    )
+                                    GlassActionButton(
+                                        label = "Edit",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            onOpenCustomReplay(
+                                                CustomReplayRequest(
+                                                    method = entry.method,
+                                                    url = entry.url,
+                                                    headersText = entry.reqHeaders.entries.joinToString("\n") { "${it.key}: ${it.value}" },
+                                                    body = entry.reqBodyPreview,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-        }
-
-        if (state.replayResults.isNotEmpty()) {
-            item { Text("Completed Diagnostics", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
-            items(state.replayResults.values.toList(), key = { "rep_${it.entryId}" }) { diag ->
-                ReplayDiagnosticCard(diag, context)
-            }
-        }
-
-        if (candidates.isNotEmpty()) {
-            item { Text("Quick Test Candidates", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary) }
-            items(candidates, key = { "cand_${it.id}" }) { e ->
-                StudioCard {
-                    Text("${e.method} ${e.statusCode} · ${e.url}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(
-                            shape = RoundedCornerShape(8.dp),
-                            onClick = { CaptureStudioEngine.runReplayComparison(e.id, detectMinimalHeaders = false) },
-                        ) { Text("Compare", fontSize = 11.sp) }
-                        OutlinedButton(
-                            shape = RoundedCornerShape(8.dp),
-                            onClick = { CaptureStudioEngine.runReplayComparison(e.id, detectMinimalHeaders = true) },
-                        ) { Text("Min Headers", fontSize = 11.sp) }
-                        OutlinedButton(
-                            shape = RoundedCornerShape(8.dp),
-                            onClick = { onOpenCustomReplay(customRequestFromEntry(e)) },
-                        ) { Text("Edit", fontSize = 11.sp) }
+                1 -> {
+                    val scripts = state.networkEntries.filter { "Script" in it.tags && !it.bodyBlobId.isNullOrBlank() }.distinctBy { it.url }
+                    item(key = "lab_js_hdr") { GlassSectionLabel("Offline JS Unpacker & Formatter", "${scripts.size} scripts") }
+                    if (scripts.isEmpty()) {
+                        item(key = "lab_js_empty") {
+                            GlassCard { Text("No script bodies captured yet. Browse with Capture Studio active.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
+                        }
+                    } else {
+                        items(scripts.take(30), key = { "unp_${it.id}" }) { script ->
+                            val unpacked = script.bodyBlobId?.let { state.deobfuscatedByBlob[it] }
+                            GlassCard {
+                                Text(script.url.substringBefore('?').substringAfterLast('/').ifBlank { script.host }, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${script.host} · ${script.bodySizeBytes}B" + if (unpacked != null) " · Unpacked (${unpacked.stages.size} stages)" else "", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                Spacer(Modifier.height(8.dp))
+                                GlassActionButton(
+                                    label = if (unpacked != null) "View Unpacked Code" else "Unpack & Format",
+                                    iconId = UhIconId.IC_CODE,
+                                    tint = Color(0xFF38BDF8),
+                                    onClick = {
+                                        script.bodyBlobId?.let { bid ->
+                                            onOpenUnpacker(bid, script.url.substringBefore('?').substringAfterLast('/').ifBlank { script.host })
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (state.sourceMapsByUrl.isNotEmpty()) {
+                        item(key = "lab_sm_hdr") { GlassSectionLabel("Source Maps", "${state.sourceMapsByUrl.size}") }
+                        items(state.sourceMapsByUrl.values.toList(), key = { "sm_${it.scriptUrl}" }) { sm ->
+                            GlassCard(onClick = { onOpenSourceMap(sm) }) {
+                                Text(sm.scriptUrl.substringAfterLast('/'), color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${sm.sizeBytes}B · Tap to inspect", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                2 -> {
+                    item(key = "lab_picker") {
+                        GlassCard(highlighted = true) {
+                            Text("Tap-to-Pick CSS Selector Workbench", color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Launch the visual element picker on the active browser tab to generate clean CSS selectors for titles, buttons, episodes, or links.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                            Spacer(Modifier.height(10.dp))
+                            GlassActionButton(
+                                label = "Start Element Picker",
+                                iconId = UhIconId.UH_IC_CAT_CUSTOM_RULES_24,
+                                tint = Color(0xFF38BDF8),
+                                filled = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    CaptureStudioEngine.startSelectorPicker()
+                                    Toast.makeText(context, "Switch to browser tab and tap an element", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+                    }
+                    items(state.pickedSelectors, key = { it.id }) { sel ->
+                        GlassCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                GlassBadge(sel.role, Color(0xFF38BDF8))
+                                Spacer(Modifier.weight(1f))
+                                Text("${sel.matchCount} matches", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                IconButton(onClick = { copyCaptureText(context, "CSS", sel.cssSelector) }, modifier = Modifier.size(38.dp)) {
+                                    Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), contentDescription = "Copy", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { CaptureStudioEngine.removePickedSelector(sel.id) }, modifier = Modifier.size(38.dp)) {
+                                    Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Text(sel.cssSelector, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            if (sel.sampleText.isNotBlank()) {
+                                Text("Sample: ${sel.sampleText.take(80)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    if (state.segmentProbes.isNotEmpty()) {
+                        item(key = "lab_probe_hdr") { GlassSectionLabel("Segment & XOR Probes", "${state.segmentProbes.size}") }
+                        items(state.segmentProbes, key = { "prb_${it.url}" }) { probe ->
+                            GlassCard(accentColor = Color(0xFFF59E0B)) {
+                                Text("${probe.host} — ${probe.classification}", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("Magic: ${probe.magicHex} · Entropy: ${"%.2f".format(probe.entropy)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                if (probe.derivedXorKeyHex.isNotBlank()) {
+                                    Text("Derived XOR Key: ${probe.derivedXorKeyHex} (${probe.derivedXorAscii})", color = Color(0xFF34D399), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                        }
+                    }
+                    item(key = "lab_hooks_hdr") { GlassSectionLabel("Runtime Hooks (Crypto, WASM, WS, Decode)", "${state.hookEvents.size}") }
+                    if (state.hookEvents.isEmpty()) {
+                        item(key = "lab_hooks_empty") {
+                            GlassCard { Text("No runtime hooks recorded yet.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
+                        }
+                    } else {
+                        items(state.hookEvents.take(50), key = { it.id }) { hook ->
+                            GlassCard {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassBadge(hook.category, Color(0xFF38BDF8))
+                                    Text(hook.summary, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = CapturePrivacyShield.sanitizeText(hook.preview, state.privacyShieldEnabled, state.strictPrivacyMode).take(220),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }

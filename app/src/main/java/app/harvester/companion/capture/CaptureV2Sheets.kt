@@ -1,31 +1,22 @@
 package app.harvester.companion.capture
 
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,7 +30,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -47,44 +37,105 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.harvester.companion.theme.UhIconId
 import kotlinx.coroutines.launch
 
-// --- Section: SubModeSegmentedBar ---
+// --- Section: ScriptDeobfuscateSheet ---
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SubModeSegmentedBar(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
+fun ScriptDeobfuscateSheet(
+    blobId: String,
+    title: String,
+    onDismiss: () -> Unit,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    val context = LocalContext.current
+    var result by remember(blobId) { mutableStateOf<DeobfuscateResult?>(null) }
+    var unpackedCode by remember(blobId) { mutableStateOf("") }
+
+    LaunchedEffect(blobId) {
+        val res = CaptureStudioEngine.deobfuscateBlob(blobId)
+        result = res
+        if (!res.unpackedBlobId.isNullOrBlank()) {
+            unpackedCode = CaptureStudioEngine.readBlobUtf8Async(res.unpackedBlobId, 160_000)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
-        options.forEachIndexed { idx, label ->
-            val selected = idx == selectedIndex
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .clickable { onSelect(idx) }
-                    .padding(vertical = 7.dp, horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.86f)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Script Unpacker & Formatter", color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                GlassActionButton(
+                    label = "Copy",
+                    iconId = UhIconId.UH_IC_COPY_24,
+                    enabled = unpackedCode.isNotBlank(),
+                    onClick = { copyCaptureText(context, title, unpackedCode) },
                 )
+            }
+
+            val res = result
+            if (res == null) {
+                GlassCard {
+                    Text("Unpacking string arrays, base64 calls & formatting…", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                }
+            } else if (res.error.isNotBlank()) {
+                GlassCard(accentColor = MaterialTheme.colorScheme.error, highlighted = true) {
+                    Text(res.error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                }
+            } else {
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (res.stages.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            res.stages.take(5).forEach { stage -> GlassBadge(stage, Color(0xFF38BDF8)) }
+                        }
+                    }
+                    if (res.apiPaths.isNotEmpty()) {
+                        GlassCard(accentColor = Color(0xFF34D399)) {
+                            Text("Extracted API Paths (${res.apiPaths.size})", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            res.apiPaths.take(16).forEach { p ->
+                                Text(p, color = Color(0xFF34D399), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                    if (res.urls.isNotEmpty()) {
+                        GlassCard {
+                            Text("Extracted URLs (${res.urls.size})", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            res.urls.take(12).forEach { u ->
+                                Text(u, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    GlassCard {
+                        SelectionContainer {
+                            Text(
+                                text = unpackedCode.take(40_000).ifBlank { "No formatted output" },
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -92,306 +143,214 @@ internal fun SubModeSegmentedBar(
 
 // --- Section: CustomReplayEditorSheet ---
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun CustomReplayEditorSheet(
+fun CustomReplayEditorSheet(
     initialRequest: CustomReplayRequest,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var method by remember(initialRequest) { mutableStateOf(initialRequest.method.ifBlank { "GET" }) }
-    var url by remember(initialRequest) { mutableStateOf(initialRequest.url) }
-    var headersText by remember(initialRequest) { mutableStateOf(initialRequest.headersText) }
-    var cookieHeader by remember(initialRequest) { mutableStateOf(initialRequest.cookieHeader) }
-    var body by remember(initialRequest) { mutableStateOf(initialRequest.body) }
-    var sending by remember { mutableStateOf(false) }
+    var method by remember { mutableStateOf(initialRequest.method.ifBlank { "GET" }) }
+    var url by remember { mutableStateOf(initialRequest.url) }
+    var headers by remember { mutableStateOf(initialRequest.headersText) }
+    var body by remember { mutableStateOf(initialRequest.body) }
     var response by remember { mutableStateOf<CustomReplayResponse?>(null) }
+    var running by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.background,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.88f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "Editable Request Builder",
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                fontSize = 17.sp,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD").forEach { m ->
-                    FilterChipBox(label = m, selected = method == m, onClick = { method = m })
+            Text("Custom Replay Lab", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("GET", "POST", "PUT", "DELETE", "HEAD").forEach { m ->
+                    GlassFilterChip(label = m, selected = method == m, onClick = { method = m })
                 }
             }
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("Request URL", fontSize = 12.sp) },
+                label = { Text("Request URL") },
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = headersText,
-                onValueChange = { headersText = it },
-                label = { Text("Headers (Name: Value per line)", fontSize = 12.sp) },
+                value = headers,
+                onValueChange = { headers = it },
+                label = { Text("Headers (Key: Value per line)") },
                 minLines = 3,
                 maxLines = 6,
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
-                value = cookieHeader,
-                onValueChange = { cookieHeader = it },
-                label = { Text("Cookie Header (optional)", fontSize = 12.sp) },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (method !in setOf("GET", "HEAD")) {
+            if (method != "GET" && method != "HEAD") {
                 OutlinedTextField(
                     value = body,
                     onValueChange = { body = it },
-                    label = { Text("Request Body", fontSize = 12.sp) },
+                    label = { Text("Request Body") },
                     minLines = 2,
-                    maxLines = 6,
-                    shape = RoundedCornerShape(12.dp),
+                    maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = !sending && url.isNotBlank(),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        sending = true
-                        scope.launch {
-                            try {
-                                response = CaptureStudioEngine.runCustomReplay(
-                                    CustomReplayRequest(method, url, headersText, cookieHeader, body),
-                                )
-                            } finally {
-                                sending = false
+            GlassActionButton(
+                label = if (running) "Sending…" else "Send Request",
+                iconId = UhIconId.UH_IC_RETRY_24,
+                filled = true,
+                enabled = !running && url.startsWith("http"),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    running = true
+                    scope.launch {
+                        response = CaptureStudioEngine.runCustomReplay(
+                            CustomReplayRequest(method = method, url = url.trim(), headersText = headers, body = body),
+                        )
+                        running = false
+                    }
+                },
+            )
+            response?.let { res ->
+                GlassCard(highlighted = true, accentColor = if (res.statusCode in 200..299) Color(0xFF34D399) else Color(0xFFF59E0B)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (res.error.isNotBlank()) "Error: ${res.error}" else "HTTP ${res.statusCode} · ${res.durationMs}ms · ${res.bodyBytes}B",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (res.curlCommand.isNotBlank()) {
+                            TextButton(onClick = { copyCaptureText(context, "cURL", res.curlCommand) }) {
+                                Text("Copy cURL")
                             }
                         }
-                    },
-                ) { Text(if (sending) "Sending…" else "Send via OkHttp") }
-                response?.curlCommand?.takeIf { it.isNotBlank() }?.let { curl ->
-                    OutlinedButton(
-                        shape = RoundedCornerShape(12.dp),
-                        onClick = { copyToClipboard(context, "cURL", curl) },
-                    ) { Text("Copy cURL", fontSize = 12.sp) }
-                }
-            }
-
-            response?.let { res ->
-                val accent = if (res.error.isBlank() && res.statusCode in 200..299) Color(0xFF4ADE80) else Color(0xFFF59E0B)
-                StudioCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StatusPill(if (res.statusCode > 0) "HTTP ${res.statusCode}" else "ERR", accent)
-                        Text("${res.durationMs}ms · ${formatByteCount(res.bodyBytes)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (res.error.isNotBlank()) {
-                        Text(res.error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                    }
-                    if (res.resHeaders.isNotEmpty()) {
-                        InfoSectionBox("Response Headers (${res.resHeaders.size})", res.resHeaders.entries.joinToString("\n") { "${it.key}: ${it.value}" })
-                    }
-                    if (res.bodyPreview.isNotBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.background)
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                                .horizontalScroll(rememberScrollState())
-                                .padding(10.dp),
-                        ) {
-                            Text(res.bodyPreview.take(12_000), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
-                        }
+                    Spacer(Modifier.height(6.dp))
+                    SelectionContainer {
+                        Text(
+                            text = prettyFormatIfJson(res.bodyPreview).take(12_000),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
         }
     }
 }
 
-internal fun customRequestFromEntry(entry: CapturedNetworkEntry): CustomReplayRequest {
-    val cookie = entry.reqHeaders.entries.firstOrNull { it.key.equals("cookie", true) }?.value.orEmpty()
-    val otherHeaders = entry.reqHeaders.entries
-        .filterNot { it.key.equals("cookie", true) || it.key.equals("host", true) || it.key.equals("content-length", true) }
-        .joinToString("\n") { "${it.key}: ${it.value}" }
-    return CustomReplayRequest(
-        method = entry.method,
-        url = entry.url,
-        headersText = otherHeaders,
-        cookieHeader = cookie,
-        body = entry.reqBodyPreview,
-    )
-}
-
-// --- Section: SessionSaveAndCompareDialogs ---
+// --- Section: SessionSaveCompareAndSourceMapSheets ---
 
 @Composable
-internal fun SessionSaveDialog(
+fun SessionSaveDialog(
     defaultTitle: String,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf(defaultTitle) }
-    var saving by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
+        onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(20.dp),
-        title = { Text("Save Capture Session", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface) },
+        shape = RoundedCornerShape(22.dp),
+        title = { Text("Save Capture Session", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Saves requests, media, subtitles, journey chain, selectors, cookies, and hooks locally (max 20 sessions).", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Session Name", fontSize = 12.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Session Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
         confirmButton = {
-            Button(
-                enabled = !saving,
+            TextButton(
                 onClick = {
-                    saving = true
                     scope.launch {
-                        val saved = try {
-                            CaptureStudioEngine.saveCurrentSession(context, title)
-                        } finally {
-                            saving = false
-                        }
-                        if (saved) {
-                            Toast.makeText(context, "Session saved", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }
+                        val ok = CaptureStudioEngine.saveCurrentSession(context, title)
+                        Toast.makeText(context, if (ok) "Session saved" else "Save failed", Toast.LENGTH_SHORT).show()
+                        onDismiss()
                     }
                 },
-            ) { Text(if (saving) "Saving…" else "Save") }
+            ) { Text("Save") }
         },
-        dismissButton = {
-            TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SessionCompareSheet(
+fun SessionCompareSheet(
     diff: SessionDiffSummary,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.background,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .navigationBarsPadding(),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Session Diff", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = MaterialTheme.colorScheme.onSurface)
-            Text("${diff.leftTitle}  →  ${diff.rightTitle}", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-            if (diff.addedHosts.isNotEmpty()) InfoSectionBox("Added Hosts (${diff.addedHosts.size})", diff.addedHosts.joinToString("\n"), Color(0xFF4ADE80))
-            if (diff.removedHosts.isNotEmpty()) InfoSectionBox("Removed Hosts (${diff.removedHosts.size})", diff.removedHosts.joinToString("\n"), Color(0xFFEF4444))
-            if (diff.addedEndpoints.isNotEmpty()) InfoSectionBox("Added Endpoints (${diff.addedEndpoints.size})", diff.addedEndpoints.joinToString("\n"), Color(0xFF4ADE80))
-            if (diff.removedEndpoints.isNotEmpty()) InfoSectionBox("Removed Endpoints (${diff.removedEndpoints.size})", diff.removedEndpoints.joinToString("\n"), Color(0xFFEF4444))
-            if (diff.addedMediaUrls.isNotEmpty()) InfoSectionBox("Added Media (${diff.addedMediaUrls.size})", diff.addedMediaUrls.joinToString("\n"), Color(0xFF38BDF8))
-            if (diff.removedMediaUrls.isNotEmpty()) InfoSectionBox("Removed Media (${diff.removedMediaUrls.size})", diff.removedMediaUrls.joinToString("\n"), Color(0xFFEF4444))
-            if (diff.addedCookies.isNotEmpty()) InfoSectionBox("Added Cookies (${diff.addedCookies.size})", diff.addedCookies.joinToString("\n"), Color(0xFFF59E0B))
-            if (diff.removedCookies.isNotEmpty()) InfoSectionBox("Removed Cookies (${diff.removedCookies.size})", diff.removedCookies.joinToString("\n"), Color(0xFFEF4444))
-            if (diff.addedHosts.isEmpty() && diff.removedHosts.isEmpty() && diff.addedEndpoints.isEmpty() &&
-                diff.removedEndpoints.isEmpty() && diff.addedMediaUrls.isEmpty() && diff.removedMediaUrls.isEmpty() &&
-                diff.addedCookies.isEmpty() && diff.removedCookies.isEmpty()
-            ) {
-                Text("No structural differences detected between these two sessions.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(modifier = Modifier.height(14.dp))
+            Text("Session Comparison", color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("${diff.leftTitle} -> ${diff.rightTitle}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+            DiffGroupCard("Added Endpoints (+${diff.addedEndpoints.size})", diff.addedEndpoints, Color(0xFF34D399))
+            DiffGroupCard("Removed Endpoints (-${diff.removedEndpoints.size})", diff.removedEndpoints, MaterialTheme.colorScheme.error)
+            DiffGroupCard("Added Streams (+${diff.addedMediaUrls.size})", diff.addedMediaUrls, Color(0xFF38BDF8))
+            DiffGroupCard("Added Hosts (+${diff.addedHosts.size})", diff.addedHosts, MaterialTheme.colorScheme.primary)
         }
     }
 }
 
-// --- Section: SourceMapViewerSheet ---
+@Composable
+private fun DiffGroupCard(title: String, items: List<String>, tint: Color) {
+    GlassCard(accentColor = tint) {
+        Text(title, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        if (items.isEmpty()) {
+            Text("No changes", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+        } else {
+            items.take(20).forEach { item ->
+                Text(item, color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SourceMapViewerSheet(
+fun SourceMapViewerSheet(
     sourceMap: CapturedSourceMap,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var content by remember(sourceMap.blobId) { mutableStateOf("") }
-    var loading by remember(sourceMap.blobId) { mutableStateOf(true) }
-
+    var text by remember(sourceMap.blobId) { mutableStateOf("") }
     LaunchedEffect(sourceMap.blobId) {
-        loading = true
-        content = CaptureStudioEngine.readBlobUtf8Async(sourceMap.blobId, 60_000)
-        loading = false
+        text = CaptureStudioEngine.readBlobUtf8Async(sourceMap.blobId, 120_000)
     }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.background,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Source Map (.js.map)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
-                if (!loading && content.isNotBlank()) {
-                    OutlinedButton(shape = RoundedCornerShape(10.dp), onClick = { copyToClipboard(context, "Source Map", content) }) {
-                        Text("Copy Map", fontSize = 12.sp)
-                    }
-                }
-            }
-            Text(sourceMap.mapUrl, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
-            if (loading) {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else {
-                InfoSectionBox("Source Map Preview (${sourceMap.sizeBytes / 1024} KB)", content.take(24_000))
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-        }
-    }
+    CaptureCodeViewerSheet(
+        title = "Source Map",
+        subtitle = sourceMap.scriptUrl,
+        content = text.ifBlank { "Source map (${sourceMap.sizeBytes}B) not available in temporary spool." },
+        onDismiss = onDismiss,
+    )
 }

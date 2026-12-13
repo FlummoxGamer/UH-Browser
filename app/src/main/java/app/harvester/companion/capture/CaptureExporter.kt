@@ -15,11 +15,11 @@ import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-// --- Section: MultiFormatExporter ---
+// --- Section: CaptureExporter ---
 
 internal object CaptureExporter {
 
-    private const val EXPORT_SUBFOLDER = "Harvester/CaptureStudio"
+    private const val EXPORT_SUBFOLDER = "UH/CaptureStudio"
 
     suspend fun export(
         context: Context,
@@ -28,28 +28,38 @@ internal object CaptureExporter {
         format: CaptureExportFormat,
         redactSecrets: Boolean,
     ): String? = withContext(Dispatchers.IO) {
+        val brain = CaptureSiteBrain.analyze(context, state)
         val intel = CaptureAnalyzer.synthesizeIntelligence(state)
-        val primaryHost = intel.primaryHosts.firstOrNull()
-            ?.replace(Regex("[^a-zA-Z0-9.-]"), "_")
-            ?.take(28)
-            ?: "session"
+        val strict = redactSecrets && state.strictPrivacyMode
+        val primaryHost = brain.primaryHost
+            .ifBlank { intel.primaryHosts.firstOrNull().orEmpty() }
+            .replace(Regex("[^a-zA-Z0-9.-]"), "_")
+            .take(28)
+            .ifBlank { "session" }
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val prefix = if (format == CaptureExportFormat.AI_BRIEFING) "ai_briefing" else "capture"
+        val prefix = when (format) {
+            CaptureExportFormat.SUMMARY_MD -> "summary"
+            CaptureExportFormat.FULL_REPORT_MD -> "report"
+            CaptureExportFormat.COMPACT_ZIP -> "bundle"
+            CaptureExportFormat.STRUCTURED_JSON -> "data"
+            CaptureExportFormat.HAR_1_2 -> "network"
+            CaptureExportFormat.CURL_SCRIPT -> "replay"
+        }
         val filename = "${prefix}_${primaryHost}_$ts.${format.ext}"
 
         val bytes: ByteArray = when (format) {
-            CaptureExportFormat.AI_BRIEFING ->
-                buildAiBriefing(state, intel, redactSecrets).toByteArray(Charsets.UTF_8)
-            CaptureExportFormat.MARKDOWN_REPORT ->
-                buildMarkdownReport(state, intel, redactSecrets).toByteArray(Charsets.UTF_8)
-            CaptureExportFormat.UNIVERSAL_JSON ->
-                buildUniversalJson(state, intel, redactSecrets).toString(2).toByteArray(Charsets.UTF_8)
+            CaptureExportFormat.SUMMARY_MD ->
+                buildSummaryMarkdown(state, brain, intel, redactSecrets, strict).toByteArray(Charsets.UTF_8)
+            CaptureExportFormat.FULL_REPORT_MD ->
+                buildFullConsolidatedReport(state, brain, intel, spool, redactSecrets, strict).toByteArray(Charsets.UTF_8)
+            CaptureExportFormat.COMPACT_ZIP ->
+                buildCompactSixFileZip(state, brain, intel, spool, redactSecrets, strict)
+            CaptureExportFormat.STRUCTURED_JSON ->
+                buildStructuredJson(state, brain, intel, redactSecrets, strict).toString(2).toByteArray(Charsets.UTF_8)
             CaptureExportFormat.HAR_1_2 ->
-                buildHar12Json(state, spool, redactSecrets).toString(2).toByteArray(Charsets.UTF_8)
+                buildHar12Json(state, spool, redactSecrets, strict).toString(2).toByteArray(Charsets.UTF_8)
             CaptureExportFormat.CURL_SCRIPT ->
-                buildCurlScript(state, intel, redactSecrets).toByteArray(Charsets.UTF_8)
-            CaptureExportFormat.SMART_ZIP ->
-                buildSmartZip(state, intel, spool, redactSecrets)
+                buildCurlScript(state, intel, redactSecrets, strict).toByteArray(Charsets.UTF_8)
         }
 
         val ok = DownloadHelper.saveBytesToDownloads(
@@ -62,442 +72,539 @@ internal object CaptureExporter {
         if (ok) "$EXPORT_SUBFOLDER/$filename" else null
     }
 
-    private fun buildSmartZip(
+    // --- Section: CompactSixFileZip ---
+
+    private fun buildCompactSixFileZip(
         state: CaptureSessionState,
+        brain: SiteBrainReport,
         intel: CaptureAnalyzer.UniversalSiteIntelligence,
         spool: CaptureDiskSpool?,
-        redactSecrets: Boolean,
+        redact: Boolean,
+        strict: Boolean,
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->
-            fun putText(path: String, content: String) {
-                zos.putNextEntry(ZipEntry(path))
+            fun putText(name: String, content: String) {
+                zos.putNextEntry(ZipEntry(name))
                 zos.write(content.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
-            fun putBytes(path: String, data: ByteArray) {
-                zos.putNextEntry(ZipEntry(path))
-                zos.write(data)
-                zos.closeEntry()
-            }
-
-            putText("ai-briefing.md", buildAiBriefing(state, intel, redactSecrets))
-            putText("report.md", buildMarkdownReport(state, intel, redactSecrets))
-            putText("intelligence.json", buildUniversalJson(state, intel, redactSecrets).toString(2))
-            putText("network.har", buildHar12Json(state, spool, redactSecrets).toString(2))
-            putText("requests.sh", buildCurlScript(state, intel, redactSecrets))
-
-            if (spool != null) {
-                var manIdx = 1
-                state.mediaItems.forEach { m ->
-                    val data = spool.readBytes(m.manifestBlobId) ?: return@forEach
-                    val ext = if (m.kind == "DASH") "mpd" else "m3u8"
-                    putBytes("assets/manifests/manifest_${manIdx++}_${safeSlug(m.host)}.$ext", data)
-                }
-                var subIdx = 1
-                state.subtitleTracks.forEach { s ->
-                    val data = spool.readBytes(s.blobId) ?: return@forEach
-                    putBytes("assets/subtitles/sub_${subIdx++}.${s.format.lowercase().ifBlank { "vtt" }}", data)
-                }
-                var jsIdx = 1
-                state.networkEntries.filter { "Script" in it.tags && it.bodyBlobId != null }.take(25).forEach { e ->
-                    val data = spool.readBytes(e.bodyBlobId) ?: return@forEach
-                    val slug = safeSlug(e.url.substringBefore('?').substringAfterLast('/'))
-                    putBytes("assets/scripts/script_${jsIdx}_$slug.js", data)
-                    val unpacked = state.deobfuscatedByBlob[e.bodyBlobId]
-                    spool.readBytes(unpacked?.unpackedBlobId)?.let { uData ->
-                        putBytes("assets/scripts_unpacked/script_${jsIdx}_${slug}_unpacked.js", uData)
-                    }
-                    jsIdx++
-                }
-                var mapIdx = 1
-                state.sourceMapsByUrl.values.take(15).forEach { sm ->
-                    val data = spool.readBytes(sm.blobId) ?: return@forEach
-                    putBytes("assets/source_maps/map_${mapIdx++}_${safeSlug(sm.scriptUrl.substringAfterLast('/'))}.map", data)
-                }
-                var wasmIdx = 1
-                state.hookEvents.filter { it.category == "wasm_blob" && it.blobId != null }.take(10).forEach { ev ->
-                    val data = spool.readBytes(ev.blobId) ?: return@forEach
-                    putBytes("assets/wasm/module_${wasmIdx++}.wasm", data)
-                }
-                var segIdx = 1
-                state.segmentProbes.take(12).forEach { probe ->
-                    val data = spool.readBytes(probe.sampleBlobId) ?: return@forEach
-                    putBytes("assets/segment_probes/probe_${segIdx++}_${safeSlug(probe.host)}.bin", data)
-                }
-                var domIdx = 1
-                state.domSnapshots.take(15).forEach { snap ->
-                    val data = spool.readBytes(snap.rawSnapshotBlobId) ?: return@forEach
-                    putBytes("assets/dom_snapshots/snapshot_${domIdx++}_${safeSlug(snap.origin)}.json", data)
-                }
-            }
+            putText("01_summary_briefing.md", buildSummaryMarkdown(state, brain, intel, redact, strict))
+            putText("02_streams_media_downloads.md", buildMediaAndDownloadsSection(state, brain, spool, redact, strict, standalone = true))
+            putText("03_network_apis.md", buildNetworkApisSection(state, spool, redact, strict, standalone = true))
+            putText("04_scripts_and_hooks.md", buildScriptsAndHooksSection(state, spool, redact, strict, standalone = true))
+            putText("05_dom_storage_journey.md", buildDomStorageJourneySection(state, redact, strict, standalone = true))
+            putText("06_structured_data.json", buildStructuredJson(state, brain, intel, redact, strict).toString(2))
         }
         return baos.toByteArray()
     }
 
-    // --- Section: AiReadyBriefing ---
+    // --- Section: SummaryMarkdown ---
 
-    fun buildAiBriefing(
+    fun buildSummaryMarkdown(
         state: CaptureSessionState,
+        brain: SiteBrainReport,
         intel: CaptureAnalyzer.UniversalSiteIntelligence,
-        redactSecrets: Boolean,
+        redact: Boolean,
+        strict: Boolean,
     ): String {
         val sb = StringBuilder()
         val clusters = EndpointClustererAndValueTracer.clusterEndpoints(state.networkEntries)
-        sb.appendLine("# Universal Site Architecture Briefing")
+        sb.appendLine("# Capture Studio — Bloat-Free Summary")
         sb.appendLine()
-        sb.appendLine("> Structured, token-optimized technical summary for building parsers, scrapers, or integrations. Secrets: **${if (redactSecrets) "Redacted" else "Raw"}**.")
-        sb.appendLine()
-        sb.appendLine("## 1. Site Overview")
-        sb.appendLine("- **Hosts**: ${intel.primaryHosts.joinToString(", ") { "`$it`" }.ifBlank { "none" }}")
-        sb.appendLine("- **Totals**: ${state.networkEntries.size} requests (${clusters.size} endpoint templates) · ${state.mediaItems.size} streams · ${state.splitManifestPairs.size} split A/V pairs · ${state.subtitleTracks.size} subtitles · ${state.journeyNodes.size} journey hops · ${state.pickedSelectors.size} CSS selectors")
-        if (intel.playersDetected.isNotEmpty()) sb.appendLine("- **Players**: ${intel.playersDetected.joinToString(", ")}")
-        if (intel.antiBotFindings.isNotEmpty()) sb.appendLine("- **Anti-Bot / Access**: ${intel.antiBotFindings.joinToString(" | ")}")
+        sb.appendLine("- **Site Type**: ${brain.archetypeLabel}")
+        sb.appendLine("- **Primary Host**: `${brain.primaryHost.ifBlank { "unknown" }}`")
+        sb.appendLine("- **Privacy Shield**: ${if (!redact) "Off (Raw)" else if (strict) "Strict Redaction" else "Smart Shield (PII & personal logins masked)"}")
+        sb.appendLine("- **Coverage**: ${brain.collectedCount}/${brain.totalCount} key areas (${brain.progressPercent}%) • ${state.networkEntries.size} requests (${clusters.size} unique endpoints) • ${state.mediaItems.size} streams • ${state.subtitleTracks.size} subtitles • ${brain.downloadLinksCount} downloads")
+        if (brain.detectedPlayers.isNotEmpty()) sb.appendLine("- **Players**: ${brain.detectedPlayers.joinToString(", ")}")
+        if (brain.detectedCdns.isNotEmpty()) sb.appendLine("- **CDNs**: ${brain.detectedCdns.joinToString(", ")}")
+        if (brain.detectedHosters.isNotEmpty()) sb.appendLine("- **Hosters / Embeds**: ${brain.detectedHosters.joinToString(", ")}")
+        if (brain.detectedWafs.isNotEmpty()) sb.appendLine("- **Protection / WAF**: ${brain.detectedWafs.joinToString(", ")}")
+        if (brain.serverMirrors.isNotEmpty()) sb.appendLine("- **Server Mirrors (${brain.serverMirrors.size})**: ${brain.serverMirrors.joinToString(", ") { "`$it`" }}")
         sb.appendLine()
 
-        if (state.journeyNodes.isNotEmpty()) {
-            sb.appendLine("## 2. Navigation & Redirect Chain (${state.journeyNodes.size} hops)")
-            state.journeyNodes.take(40).forEachIndexed { idx, j ->
-                val arrow = if (j.fromUrl.isNotBlank() && j.toUrl.isNotBlank()) "`${j.fromUrl.take(90)}` -> `${j.toUrl.take(110)}`" else "`${(j.toUrl.ifBlank { j.fromUrl }).take(120)}`"
-                val extra = listOfNotNull(j.statusCode.takeIf { it > 0 }?.let { "HTTP $it" }, j.detail.takeIf { it.isNotBlank() }).joinToString(" · ")
-                sb.appendLine("${idx + 1}. **[${j.kind}]** $arrow${if (extra.isNotBlank()) " ($extra)" else ""}")
+        sb.appendLine("## Collection Checklist")
+        brain.checklist.forEach { item ->
+            val mark = if (item.collected) "[x]" else "[ ]"
+            sb.appendLine("- $mark **${item.title}** — ${item.detail}" + if (!item.collected) " _(Next: ${item.nextStep})_" else "")
+        }
+        sb.appendLine()
+
+        if (state.mediaItems.isNotEmpty()) {
+            sb.appendLine("## Video & Audio Streams (${state.mediaItems.size})")
+            state.mediaItems.distinctBy { it.url }.take(35).forEachIndexed { idx, m ->
+                val cleanUrl = CapturePrivacyShield.sanitizeUrl(m.url, redact, strict)
+                sb.appendLine("${idx + 1}. **[${m.kind}]** `$cleanUrl`")
+                if (m.referer.isNotBlank()) sb.appendLine("   - Referer: `${CapturePrivacyShield.sanitizeUrl(m.referer, redact, strict)}`")
+                if (m.variants.isNotEmpty()) {
+                    sb.appendLine("   - Variants: ${m.variants.take(8).joinToString(", ") { it.resolution.ifBlank { it.label }.ifBlank { "stream" } }}")
+                }
+                if (m.encryptionMethod.isNotBlank() || m.drmKeySystem.isNotBlank()) {
+                    sb.appendLine("   - Encryption/DRM: `${m.encryptionMethod.ifBlank { m.drmKeySystem }}`")
+                }
+            }
+            sb.appendLine()
+        }
+
+        if (state.subtitleTracks.isNotEmpty()) {
+            sb.appendLine("## Subtitles (${state.subtitleTracks.size})")
+            state.subtitleTracks.distinctBy { it.url }.take(30).forEach { s ->
+                val lang = s.normalizedLang.ifBlank { s.language }.ifBlank { s.label }.ifBlank { "auto" }
+                sb.appendLine("- **[${s.format} • $lang]** `${CapturePrivacyShield.sanitizeUrl(s.url, redact, strict)}`")
+            }
+            sb.appendLine()
+        }
+
+        val downloads = collectUniqueDownloads(state)
+        if (downloads.isNotEmpty()) {
+            sb.appendLine("## Download & Hoster Links (${downloads.size})")
+            downloads.take(35).forEach { (cat, label, url) ->
+                sb.appendLine("- **[$cat]** ${label.ifBlank { "Link" }} -> `${CapturePrivacyShield.sanitizeUrl(url, redact, strict)}`")
             }
             sb.appendLine()
         }
 
         if (clusters.isNotEmpty()) {
-            sb.appendLine("## 3. Parameterized API & Route Map")
-            clusters.take(35).forEach { c ->
-                val sample = state.networkEntries.firstOrNull { it.id == c.sampleEntryId }
-                val diag = sample?.let { state.replayResults[it.id] }
-                val reqHdrs = diag?.requiredHeaders?.takeIf { it.isNotEmpty() }?.joinToString(", ")
-                sb.appendLine("- `${c.method} ${c.host}${c.templatePath}` · status `${c.statuses.joinToString(",")}` · hits `${c.hitCount}`${if (reqHdrs != null) " · reqHeaders: `$reqHdrs`" else ""}")
+            sb.appendLine("## Key API & Resource Endpoints (${clusters.size})")
+            clusters.take(40).forEach { c ->
+                sb.appendLine("- `${c.method} https://${c.host}${c.templatePath}` (${c.hitCount}x • HTTP ${c.statuses.joinToString("/")})")
             }
             sb.appendLine()
         }
 
-        if (state.mediaItems.isNotEmpty() || state.splitManifestPairs.isNotEmpty() || state.segmentProbes.isNotEmpty()) {
-            sb.appendLine("## 4. Streams, Encryption & Segment Forensics")
-            state.mediaItems.take(20).forEach { m ->
-                sb.appendLine("- **[${m.kind}]** `${m.url}` (Referer: `${m.referer.ifBlank { "none" }}` · Variants: ${m.variants.size}${if (m.encryptionMethod.isNotBlank()) " · Enc: ${m.encryptionMethod}" else ""}${if (m.drmKeySystem.isNotBlank()) " · DRM: ${m.drmKeySystem}" else ""})")
-            }
-            state.splitManifestPairs.take(10).forEach { p ->
-                sb.appendLine("- **Split A/V Pair** (${p.audioLanguage.ifBlank { p.audioLabel }}): Video `${p.videoUrl}` + Audio `${p.audioUrl}`")
-            }
-            state.segmentProbes.take(10).forEach { sp ->
-                val xorInfo = if (sp.derivedXorKeyHex.isNotBlank()) " · Derived XOR Key: `0x${sp.derivedXorKeyHex}` (`${sp.derivedXorAscii}`)" else ""
-                sb.appendLine("- **Segment Probe** `${sp.host}`: ${sp.classification} (offset `${sp.disguiseOffset}`, entropy `${"%.2f".format(sp.entropy)}`)$xorInfo")
-            }
-            if (state.subtitleTracks.isNotEmpty()) {
-                sb.appendLine("- **Subtitles**: " + state.subtitleTracks.take(15).joinToString(", ") { "[${it.normalizedLang.ifBlank { it.language }.ifBlank { it.format }}] `${it.url}`" })
+        val keyCookies = state.cookiesByHost.values.flatten().filter { it.isAuthOrChallenge }.distinctBy { "${it.domain}:${it.name}" }
+        if (keyCookies.isNotEmpty()) {
+            sb.appendLine("## Session & Challenge Cookies (${keyCookies.size})")
+            keyCookies.take(25).forEach { c ->
+                val masked = CapturePrivacyShield.maskCookieValue(c.name, c.value, redact, strict)
+                sb.appendLine("- `${c.domain}` • `${c.name}=${masked.take(64)}`")
             }
             sb.appendLine()
         }
 
         if (state.pickedSelectors.isNotEmpty()) {
-            sb.appendLine("## 5. User-Picked CSS Selectors")
+            sb.appendLine("## Picked CSS Selectors (${state.pickedSelectors.size})")
             state.pickedSelectors.forEach { s ->
-                sb.appendLine("- **${s.role}**: `${s.cssSelector}` (${s.matchCount} matches · sample: `${s.sampleText.take(60)}` ${s.sampleAttr.take(60)})")
+                sb.appendLine("- **${s.role}**: `${s.cssSelector}` (${s.matchCount} matches) — sample: `${s.sampleText.take(60)}`")
             }
             sb.appendLine()
         }
 
-        val forms = state.domSnapshots.flatMap { it.forms }.take(10)
-        val classifiedDl = state.domSnapshots.flatMap { it.classifiedDownloads }.distinctBy { it.href }.take(25)
-        if (forms.isNotEmpty() || classifiedDl.isNotEmpty()) {
-            sb.appendLine("## 6. Download Links, File-Hosters & Forms")
-            classifiedDl.forEach { dl -> sb.appendLine("- **[${dl.category}]** ${dl.text.ifBlank { "Link" }}: `${dl.href}`") }
-            forms.forEach { f ->
-                val hidden = f.hiddenInputs.entries.take(6).joinToString(", ") { "${it.key}=${if (redactSecrets) "***" else it.value.take(36)}" }
-                sb.appendLine("- **Form** `${f.method} ${f.action}` · hidden: `$hidden`")
-            }
-            sb.appendLine()
-        }
+        return sb.toString().trimEnd() + "\n"
+    }
 
-        val decodeHooks = state.hookEvents.filter { it.category in setOf("postmessage", "json_parse", "crypto", "atob", "textdecoder") }.take(20)
-        if (decodeHooks.isNotEmpty()) {
-            sb.appendLine("## 7. Decrypted Payloads & Runtime Hooks")
-            decodeHooks.forEach { h ->
-                val prev = if (redactSecrets) CaptureSecretRedactor.redactInlineTokens(h.preview) else h.preview
-                sb.appendLine("- **[${h.category}]** ${h.summary}: `${prev.replace('\n', ' ').take(180)}`")
-            }
-            sb.appendLine()
-        }
+    // --- Section: FullConsolidatedReport ---
 
-        if (intel.authCookies.isNotEmpty()) {
-            sb.appendLine("## 8. Auth & Challenge Cookies")
-            intel.authCookies.take(20).forEach { c ->
-                sb.appendLine("- `${c.domain}` · `${c.name}` = `${if (redactSecrets) "[REDACTED]" else c.value.take(80)}` (HttpOnly=${c.httpOnly}, Secure=${c.secure})")
-            }
-        }
+    private fun buildFullConsolidatedReport(
+        state: CaptureSessionState,
+        brain: SiteBrainReport,
+        intel: CaptureAnalyzer.UniversalSiteIntelligence,
+        spool: CaptureDiskSpool?,
+        redact: Boolean,
+        strict: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine("# Capture Studio — Single-File Full Consolidated Report")
+        sb.appendLine()
+        sb.appendLine("> Generated by UH Browser ${BuildConfig.VERSION_NAME} • Session `${state.sessionId}` • All sections deduplicated and privacy-checked.")
+        sb.appendLine()
+        sb.appendLine("---")
+        sb.appendLine()
+        sb.appendLine(buildSummaryMarkdown(state, brain, intel, redact, strict))
+        sb.appendLine("---")
+        sb.appendLine()
+        sb.appendLine(buildMediaAndDownloadsSection(state, brain, spool, redact, strict, standalone = false))
+        sb.appendLine("---")
+        sb.appendLine()
+        sb.appendLine(buildNetworkApisSection(state, spool, redact, strict, standalone = false))
+        sb.appendLine("---")
+        sb.appendLine()
+        sb.appendLine(buildScriptsAndHooksSection(state, spool, redact, strict, standalone = false))
+        sb.appendLine("---")
+        sb.appendLine()
+        sb.appendLine(buildDomStorageJourneySection(state, redact, strict, standalone = false))
         return sb.toString()
     }
 
-    // --- Section: FullMarkdownAndUniversalJson ---
+    // --- Section: MergedTopicFiles ---
 
-    fun buildMarkdownReport(
+    private fun buildMediaAndDownloadsSection(
         state: CaptureSessionState,
-        intel: CaptureAnalyzer.UniversalSiteIntelligence,
-        redactSecrets: Boolean,
+        brain: SiteBrainReport,
+        spool: CaptureDiskSpool?,
+        redact: Boolean,
+        strict: Boolean,
+        standalone: Boolean,
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("# Site Intelligence Report")
-        sb.appendLine()
-        sb.appendLine("- **Session ID**: `${state.sessionId}` · **Preset**: `${state.preset.label}` · **Secrets**: `${if (redactSecrets) "Redacted" else "Raw"}`")
-        sb.appendLine("- **Captured**: ${state.networkEntries.size} requests (${state.deduplicatedCount} dupes collapsed, ${state.filteredNoiseCount} noise skipped) · ${state.mediaItems.size} streams · ${state.subtitleTracks.size} subtitles · ${state.hookEvents.size} hooks · ${state.domSnapshots.size} DOM snapshots · ${state.journeyNodes.size} journey hops · ${state.pickedSelectors.size} selectors")
-        if (intel.primaryHosts.isNotEmpty()) sb.appendLine("- **Primary Hosts**: ${intel.primaryHosts.joinToString(", ") { "`$it`" }}")
-        sb.appendLine()
-
-        if (intel.antiBotFindings.isNotEmpty()) {
-            sb.appendLine("## Anti-Bot & Access Signals")
-            intel.antiBotFindings.forEach { sb.appendLine("- $it") }
+        if (standalone) sb.appendLine("# 02 — Streams, Media, Subtitles & Downloads\n") else sb.appendLine("## Detailed Media, Manifests & Downloads\n")
+        if (brain.serverMirrors.isNotEmpty()) {
+            sb.appendLine("### Detected Server Mirrors (${brain.serverMirrors.size})")
+            brain.serverMirrors.forEach { sb.appendLine("- `$it`") }
             sb.appendLine()
         }
-        if (state.journeyNodes.isNotEmpty()) {
-            sb.appendLine("## Navigation & Redirect Chain (${state.journeyNodes.size})")
-            state.journeyNodes.take(50).forEachIndexed { idx, j ->
-                sb.appendLine("${idx + 1}. **[${j.kind}]** `${j.fromUrl.ifBlank { "-" }}` -> `${j.toUrl.ifBlank { "-" }}` ${j.detail}")
-            }
-            sb.appendLine()
-        }
-        if (intel.mediaItems.isNotEmpty()) {
-            sb.appendLine("## Media Manifests & Streams (${intel.mediaItems.size})")
-            intel.mediaItems.forEachIndexed { idx, m ->
-                sb.appendLine("### ${idx + 1}. [${m.kind}] `${m.url}`")
-                if (m.referer.isNotBlank()) sb.appendLine("- **Referer**: `${m.referer}`")
-                if (m.encryptionMethod.isNotBlank()) sb.appendLine("- **Encryption**: `${m.encryptionMethod}` · Key URI: `${m.encryptionKeyUri}` · IV: `${m.encryptionIv}`")
-                if (m.drmKeySystem.isNotBlank() || m.psshBase64.isNotBlank()) sb.appendLine("- **DRM / EME**: `${m.drmKeySystem}` · PSSH: `${m.psshBase64.take(96)}`")
-                m.variants.take(8).forEach { v -> sb.appendLine("  - Variant `${v.label}` (${v.codecs.ifBlank { "default" }}): `${v.url}`") }
+        if (state.mediaItems.isNotEmpty()) {
+            sb.appendLine("### Streams & Parsed Manifests (${state.mediaItems.size})")
+            state.mediaItems.distinctBy { it.url }.forEachIndexed { idx, m ->
+                sb.appendLine("#### Stream ${idx + 1}: [${m.kind}] ${m.host}")
+                sb.appendLine("- URL: `${CapturePrivacyShield.sanitizeUrl(m.url, redact, strict)}`")
+                if (m.referer.isNotBlank()) sb.appendLine("- Referer: `${CapturePrivacyShield.sanitizeUrl(m.referer, redact, strict)}`")
+                if (m.origin.isNotBlank()) sb.appendLine("- Origin: `${m.origin}`")
+                if (m.encryptionMethod.isNotBlank()) sb.appendLine("- Encryption: `${m.encryptionMethod}` key=`${m.encryptionKeyUri}` iv=`${m.encryptionIv}`")
+                if (m.drmKeySystem.isNotBlank()) sb.appendLine("- DRM: `${m.drmKeySystem}`")
+                if (m.variants.isNotEmpty()) {
+                    sb.appendLine("- Variants (${m.variants.size}):")
+                    m.variants.take(16).forEach { v ->
+                        sb.appendLine("  - `${v.resolution.ifBlank { v.label }.ifBlank { "variant" }}` (${v.codecs.ifBlank { v.mimeType }}) -> `${CapturePrivacyShield.sanitizeUrl(v.url, redact, strict)}`")
+                    }
+                }
+                val manifestText = spool?.readUtf8(m.manifestBlobId, 12_000).orEmpty().trim()
+                if (manifestText.isNotBlank()) {
+                    val cleanMan = CapturePrivacyShield.sanitizeText(manifestText, redact, strict)
+                    sb.appendLine("```text\n${cleanMan.take(4000)}\n```")
+                }
                 sb.appendLine()
             }
         }
         if (state.splitManifestPairs.isNotEmpty()) {
-            sb.appendLine("## Split Audio + Video Stream Pairs (${state.splitManifestPairs.size})")
-            state.splitManifestPairs.forEach { p ->
-                sb.appendLine("- **${p.audioLabel}** (`${p.audioLanguage}`): Video `${p.videoUrl}` + Audio `${p.audioUrl}`")
+            sb.appendLine("### Split Video + Audio Pairs (${state.splitManifestPairs.size})")
+            state.splitManifestPairs.forEach { sp ->
+                sb.appendLine("- **${sp.host}** (${sp.audioLabel.ifBlank { sp.audioLanguage }}): video=`${CapturePrivacyShield.sanitizeUrl(sp.videoUrl, redact, strict)}` | audio=`${CapturePrivacyShield.sanitizeUrl(sp.audioUrl, redact, strict)}`")
             }
             sb.appendLine()
         }
         if (state.segmentProbes.isNotEmpty()) {
-            sb.appendLine("## First-Segment Container, Byte Sniffer & XOR Analysis")
+            sb.appendLine("### Segment & XOR Analysis (${state.segmentProbes.size})")
             state.segmentProbes.forEach { p ->
-                sb.appendLine("- **${p.classification}** (`${p.host}`) — magic `${p.magicHex.take(24)}` · offset `${p.disguiseOffset}` — ${p.notes}")
-                if (p.derivedXorKeyHex.isNotBlank()) {
-                    sb.appendLine("  - **Derived Repeating XOR Key**: `0x${p.derivedXorKeyHex}` (ASCII: `${p.derivedXorAscii}`) — ${p.xorNote}")
-                }
+                sb.appendLine("- **${p.host}**: ${p.classification} • magic=`${p.magicHex}` • entropy=${"%.2f".format(p.entropy)}")
+                if (p.derivedXorKeyHex.isNotBlank()) sb.appendLine("  - Derived XOR Key: `${p.derivedXorKeyHex}` (`${p.derivedXorAscii}`) — ${p.xorNote}")
             }
             sb.appendLine()
         }
-        if (intel.subtitleTracks.isNotEmpty()) {
-            sb.appendLine("## Subtitle Tracks (${intel.subtitleTracks.size})")
-            intel.subtitleTracks.forEach { s ->
-                val meta = listOf(s.format, s.normalizedLang.ifBlank { s.language }, s.label).filter { it.isNotBlank() }.joinToString(" / ")
-                sb.appendLine("- [$meta] `${s.url}`")
+        val downloads = collectUniqueDownloads(state)
+        if (downloads.isNotEmpty()) {
+            sb.appendLine("### All Download & File-Hoster Links (${downloads.size})")
+            downloads.forEach { (cat, label, url) ->
+                sb.appendLine("- **[$cat]** ${label.ifBlank { "Download" }} -> `${CapturePrivacyShield.sanitizeUrl(url, redact, strict)}`")
             }
-            sb.appendLine()
-        }
-        if (state.pickedSelectors.isNotEmpty()) {
-            sb.appendLine("## Picked CSS Selectors (${state.pickedSelectors.size})")
-            state.pickedSelectors.forEach { s ->
-                sb.appendLine("- **${s.role}**: `${s.cssSelector}` (${s.matchCount} matches) · `${s.sampleText.take(80)}`")
-            }
-            sb.appendLine()
-        }
-        if (intel.apiEndpoints.isNotEmpty()) {
-            sb.appendLine("## Detected API & Data Endpoints (${intel.apiEndpoints.size})")
-            intel.apiEndpoints.take(50).forEach { e ->
-                val diag = state.replayResults[e.id]
-                val verdictSuffix = diag?.let { " — Replay: **${it.verdict}**" } ?: ""
-                sb.appendLine("- `${e.method} ${e.statusCode}` `${e.url}` (${e.contentType.substringBefore(';').ifBlank { e.resourceType }})$verdictSuffix")
-                if (diag != null && diag.requiredHeaders.isNotEmpty()) sb.appendLine("  - Minimal Required Headers: `${diag.requiredHeaders.joinToString(", ")}`")
-            }
-            sb.appendLine()
-        }
-        if (intel.downloadLinks.isNotEmpty()) {
-            sb.appendLine("## Direct Download & File-Hoster Links (${intel.downloadLinks.size})")
-            intel.downloadLinks.take(40).forEach { (url, label) -> sb.appendLine("- ${label.ifBlank { "Link" }}: `$url`") }
-            sb.appendLine()
-        }
-        if (intel.authCookies.isNotEmpty()) {
-            sb.appendLine("## Session, Auth & Challenge Cookies (${intel.authCookies.size})")
-            intel.authCookies.forEach { c ->
-                sb.appendLine("- `${c.domain}` · `${c.name}` = `${if (redactSecrets) "[REDACTED]" else c.value.take(120)}` (HttpOnly=${c.httpOnly}, Secure=${c.secure})")
-            }
-            sb.appendLine()
-        }
-        if (state.sourceMapsByUrl.isNotEmpty()) {
-            sb.appendLine("## Captured JavaScript Source Maps (${state.sourceMapsByUrl.size})")
-            state.sourceMapsByUrl.values.forEach { sm -> sb.appendLine("- `${sm.scriptUrl}` -> `${sm.mapUrl}` (${sm.sizeBytes / 1024} KB)") }
             sb.appendLine()
         }
         return sb.toString()
     }
 
-    private fun buildUniversalJson(
+    private fun buildNetworkApisSection(
         state: CaptureSessionState,
-        intel: CaptureAnalyzer.UniversalSiteIntelligence,
-        redactSecrets: Boolean,
-    ): JSONObject = JSONObject().apply {
-        put("format", "uh_universal_site_intelligence_v3")
-        put("appVersion", BuildConfig.VERSION_NAME)
-        put("sessionId", state.sessionId)
-        put("exportedAt", System.currentTimeMillis())
-        put("preset", state.preset.id)
-        put("redacted", redactSecrets)
-        put("summary", JSONObject().apply {
-            put("primaryHosts", JSONArray(intel.primaryHosts))
-            put("requestCount", state.networkEntries.size)
-            put("mediaCount", state.mediaItems.size)
-            put("splitPairCount", state.splitManifestPairs.size)
-            put("subtitleCount", state.subtitleTracks.size)
-            put("journeyCount", state.journeyNodes.size)
-            put("selectorCount", state.pickedSelectors.size)
-            put("sourceMapCount", state.sourceMapsByUrl.size)
-            put("antiBotSignals", JSONArray(intel.antiBotFindings))
-            put("playersDetected", JSONArray(intel.playersDetected))
-            put("iframes", JSONArray(intel.iframeChain))
-            put("websockets", JSONArray(intel.websocketUrls))
-        })
-        put("journey", JSONArray().apply {
-            state.journeyNodes.forEach { j ->
-                put(JSONObject().put("kind", j.kind).put("from", j.fromUrl).put("to", j.toUrl).put("status", j.statusCode).put("detail", j.detail))
+        spool: CaptureDiskSpool?,
+        redact: Boolean,
+        strict: Boolean,
+        standalone: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        if (standalone) sb.appendLine("# 03 — Network Requests & API Payloads\n") else sb.appendLine("## Detailed API & Network Requests\n")
+        val relevant = state.networkEntries
+            .filter { "API" in it.tags || "Page" in it.tags || "Auth" in it.tags || "HLS" in it.tags || "DASH" in it.tags || "Download" in it.tags || it.redirects.isNotEmpty() }
+            .ifEmpty { state.networkEntries }
+            .take(100)
+
+        relevant.forEachIndexed { idx, e ->
+            val cleanUrl = CapturePrivacyShield.sanitizeUrl(e.url, redact, strict)
+            sb.appendLine("### ${idx + 1}. ${e.method} ${e.statusCode} — `$cleanUrl`")
+            sb.appendLine("- Tags: ${e.tags.joinToString(", ").ifBlank { e.resourceType }} • Duration: ${e.durationMs}ms • Hits: ${e.hitCount}x")
+            if (e.redirects.isNotEmpty()) {
+                sb.appendLine("- Redirects: ${e.redirects.joinToString(" -> ") { "${it.statusCode} ${CapturePrivacyShield.sanitizeUrl(it.to, redact, strict)}" }}")
             }
-        })
-        put("pickedSelectors", JSONArray().apply {
+            val safeReq = CapturePrivacyShield.sanitizeHeaders(e.reqHeaders, redact, strict)
+            val keyHdrs = safeReq.filterKeys { it.lowercase(Locale.ROOT) in setOf("referer", "origin", "content-type", "authorization", "x-requested-with", "cookie") }
+            if (keyHdrs.isNotEmpty()) {
+                sb.appendLine("- Key Request Headers: ${keyHdrs.entries.joinToString(" | ") { "`${it.key}: ${it.value.take(120)}`" }}")
+            }
+            if (e.reqBodyPreview.isNotBlank()) {
+                val safeBody = CapturePrivacyShield.sanitizeText(e.reqBodyPreview, redact, strict)
+                sb.appendLine("- Request Body: `${safeBody.take(500).replace("\n", " ")}`")
+            }
+            if (e.bodyEncoding == "utf8" && ("API" in e.tags || e.contentType.contains("json", true))) {
+                val preview = spool?.readUtf8(e.bodyBlobId, 3000).orEmpty().trim()
+                if (preview.isNotBlank()) {
+                    sb.appendLine("```json\n${CapturePrivacyShield.sanitizeText(preview, redact, strict).take(2200)}\n```")
+                }
+            }
+            sb.appendLine()
+        }
+        return sb.toString()
+    }
+
+    private fun buildScriptsAndHooksSection(
+        state: CaptureSessionState,
+        spool: CaptureDiskSpool?,
+        redact: Boolean,
+        strict: Boolean,
+        standalone: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        if (standalone) sb.appendLine("# 04 — Scripts, Unpacked Findings & Runtime Hooks\n") else sb.appendLine("## Scripts & Runtime Hooks\n")
+
+        val scripts = state.networkEntries.filter { "Script" in it.tags }.distinctBy { it.url }
+        if (scripts.isNotEmpty()) {
+            sb.appendLine("### Captured Scripts (${scripts.size})")
+            scripts.take(40).forEach { s ->
+                val unpacked = s.bodyBlobId?.let { state.deobfuscatedByBlob[it] }
+                sb.appendLine("- `${CapturePrivacyShield.sanitizeUrl(s.url, redact, strict)}` (${s.bodySizeBytes}B)" +
+                    if (unpacked != null) " • Unpacked stages: ${unpacked.stages.joinToString(", ")}" else "")
+                if (unpacked != null) {
+                    if (unpacked.apiPaths.isNotEmpty()) sb.appendLine("  - Extracted API paths: ${unpacked.apiPaths.take(12).joinToString(", ") { "`$it`" }}")
+                    if (unpacked.urls.isNotEmpty()) sb.appendLine("  - Extracted URLs: ${unpacked.urls.take(8).joinToString(", ") { "`${CapturePrivacyShield.sanitizeUrl(it, redact, strict)}`" }}")
+                    val code = spool?.readUtf8(unpacked.unpackedBlobId, 4000).orEmpty().trim()
+                    if (code.isNotBlank()) {
+                        sb.appendLine("```js\n${CapturePrivacyShield.sanitizeText(code, redact, strict).take(2500)}\n```")
+                    }
+                }
+            }
+            sb.appendLine()
+        }
+
+        if (state.hookEvents.isNotEmpty()) {
+            sb.appendLine("### Runtime Hook Events (${state.hookEvents.size})")
+            state.hookEvents.take(80).forEach { h ->
+                val safePrev = CapturePrivacyShield.sanitizeText(h.preview, redact, strict)
+                sb.appendLine("- **[${h.category}]** ${h.summary} — `${safePrev.take(260).replace("\n", " ")}`")
+            }
+            sb.appendLine()
+        }
+        return sb.toString()
+    }
+
+    private fun buildDomStorageJourneySection(
+        state: CaptureSessionState,
+        redact: Boolean,
+        strict: Boolean,
+        standalone: Boolean,
+    ): String {
+        val sb = StringBuilder()
+        if (standalone) sb.appendLine("# 05 — DOM, Storage, Cookies, Selectors & Journey\n") else sb.appendLine("## DOM, Storage, Cookies & Journey\n")
+
+        if (state.domSnapshots.isNotEmpty()) {
+            sb.appendLine("### DOM Snapshots (${state.domSnapshots.size})")
+            state.domSnapshots.take(15).forEach { d ->
+                sb.appendLine("#### ${d.title.ifBlank { d.url }} (`${CapturePrivacyShield.sanitizeUrl(d.url, redact, strict)}`)")
+                if (d.playersDetected.isNotEmpty()) sb.appendLine("- Players: ${d.playersDetected.joinToString(", ")}")
+                if (d.iframeUrls.isNotEmpty()) {
+                    sb.appendLine("- Iframes (${d.iframeUrls.size}): ${d.iframeUrls.take(12).joinToString(", ") { "`${CapturePrivacyShield.sanitizeUrl(it, redact, strict)}`" }}")
+                }
+                if (d.forms.isNotEmpty()) {
+                    sb.appendLine("- Forms (${d.forms.size}): ${d.forms.take(8).joinToString("; ") { "${it.method} ${it.action} [${it.inputNames.joinToString(",")}]" }}")
+                }
+                val safeLs = CapturePrivacyShield.sanitizeStorageMap(d.localStorage, redact, strict)
+                if (safeLs.isNotEmpty()) {
+                    sb.appendLine("- localStorage (${safeLs.size} keys): ${safeLs.entries.take(15).joinToString(", ") { "`${it.key}=${it.value.take(60)}`" }}")
+                }
+                val safeSs = CapturePrivacyShield.sanitizeStorageMap(d.sessionStorage, redact, strict)
+                if (safeSs.isNotEmpty()) {
+                    sb.appendLine("- sessionStorage (${safeSs.size} keys): ${safeSs.entries.take(10).joinToString(", ") { "`${it.key}=${it.value.take(60)}`" }}")
+                }
+                sb.appendLine()
+            }
+        }
+
+        if (state.cookiesByHost.isNotEmpty()) {
+            sb.appendLine("### Cookies (${state.cookiesByHost.values.sumOf { it.size }})")
+            state.cookiesByHost.forEach { (host, list) ->
+                sb.appendLine("- **$host**: ${list.take(20).joinToString(", ") { "`${it.name}=${CapturePrivacyShield.maskCookieValue(it.name, it.value, redact, strict).take(48)}`" }}")
+            }
+            sb.appendLine()
+        }
+
+        if (state.pickedSelectors.isNotEmpty()) {
+            sb.appendLine("### Picked CSS Selectors (${state.pickedSelectors.size})")
             state.pickedSelectors.forEach { s ->
-                put(JSONObject().put("role", s.role).put("cssSelector", s.cssSelector).put("matchCount", s.matchCount).put("sampleText", s.sampleText).put("sampleAttr", s.sampleAttr).put("pageUrl", s.pageUrl))
+                sb.appendLine("- **${s.role}**: `${s.cssSelector}` (${s.matchCount}x) • `${s.sampleText.take(80)}`")
             }
-        })
-        put("splitManifestPairs", JSONArray().apply {
-            state.splitManifestPairs.forEach { p ->
-                put(JSONObject().put("host", p.host).put("videoUrl", p.videoUrl).put("audioUrl", p.audioUrl).put("audioLanguage", p.audioLanguage).put("audioLabel", p.audioLabel))
+            sb.appendLine()
+        }
+
+        if (state.journeyNodes.isNotEmpty()) {
+            sb.appendLine("### Navigation Journey (${state.journeyNodes.size} hops)")
+            state.journeyNodes.take(80).forEachIndexed { idx, j ->
+                sb.appendLine("${idx + 1}. **[${j.kind}]** `${CapturePrivacyShield.sanitizeUrl(j.toUrl.ifBlank { j.fromUrl }, redact, strict)}` ${if (j.detail.isNotBlank()) "— ${j.detail}" else ""}")
             }
+            sb.appendLine()
+        }
+        return sb.toString()
+    }
+
+    // --- Section: StructuredJsonHarAndCurl ---
+
+    private fun buildStructuredJson(
+        state: CaptureSessionState,
+        brain: SiteBrainReport,
+        intel: CaptureAnalyzer.UniversalSiteIntelligence,
+        redact: Boolean,
+        strict: Boolean,
+    ): JSONObject = JSONObject().apply {
+        put("schemaVersion", 3)
+        put("generator", "UH Browser Capture Studio ${BuildConfig.VERSION_NAME}")
+        put("sessionId", state.sessionId)
+        put("privacyShield", if (!redact) "off" else if (strict) "strict" else "smart")
+        put("siteBrain", JSONObject().apply {
+            put("archetype", brain.archetypeLabel)
+            put("primaryHost", brain.primaryHost)
+            put("progressPercent", brain.progressPercent)
+            put("players", JSONArray(brain.detectedPlayers))
+            put("cdns", JSONArray(brain.detectedCdns))
+            put("hosters", JSONArray(brain.detectedHosters))
+            put("wafs", JSONArray(brain.detectedWafs))
+            put("serverMirrors", JSONArray(brain.serverMirrors))
+            put("subtitleLanguages", JSONArray(brain.subtitleLanguages))
         })
-        put("media", JSONArray().apply {
-            state.mediaItems.forEach { m ->
+        put("streams", JSONArray().apply {
+            state.mediaItems.distinctBy { it.url }.forEach { m ->
                 put(JSONObject().apply {
-                    put("kind", m.kind); put("url", m.url); put("host", m.host); put("referer", m.referer)
-                    put("origin", m.origin); put("encryptionMethod", m.encryptionMethod)
-                    put("encryptionKeyUri", m.encryptionKeyUri); put("encryptionIv", m.encryptionIv)
-                    put("drmKeySystem", m.drmKeySystem); put("psshBase64", m.psshBase64)
+                    put("kind", m.kind)
+                    put("host", m.host)
+                    put("url", CapturePrivacyShield.sanitizeUrl(m.url, redact, strict))
+                    put("referer", CapturePrivacyShield.sanitizeUrl(m.referer, redact, strict))
+                    put("origin", m.origin)
+                    put("encryption", m.encryptionMethod)
+                    put("drm", m.drmKeySystem)
                     put("variants", JSONArray().apply {
                         m.variants.forEach { v ->
-                            put(JSONObject().put("label", v.label).put("url", v.url).put("resolution", v.resolution).put("bandwidth", v.bandwidth).put("codecs", v.codecs))
+                            put(JSONObject().apply {
+                                put("label", v.label); put("resolution", v.resolution); put("codecs", v.codecs)
+                                put("url", CapturePrivacyShield.sanitizeUrl(v.url, redact, strict))
+                            })
                         }
                     })
                 })
             }
         })
         put("subtitles", JSONArray().apply {
-            state.subtitleTracks.forEach { s ->
-                put(JSONObject().put("url", s.url).put("format", s.format).put("language", s.language).put("normalizedLang", s.normalizedLang).put("label", s.label).put("source", s.source))
-            }
-        })
-        put("segmentProbes", JSONArray().apply {
-            state.segmentProbes.forEach { p ->
+            state.subtitleTracks.distinctBy { it.url }.forEach { s ->
                 put(JSONObject().apply {
-                    put("url", p.url); put("host", p.host); put("classification", p.classification)
-                    put("magicHex", p.magicHex); put("disguiseOffset", p.disguiseOffset); put("entropy", p.entropy)
-                    put("notes", p.notes); put("derivedXorKeyHex", p.derivedXorKeyHex); put("derivedXorAscii", p.derivedXorAscii)
+                    put("format", s.format); put("lang", s.normalizedLang.ifBlank { s.language })
+                    put("label", s.label); put("url", CapturePrivacyShield.sanitizeUrl(s.url, redact, strict))
                 })
             }
         })
-        put("requests", JSONArray().apply {
-            state.networkEntries.forEach { e ->
+        put("downloads", JSONArray().apply {
+            collectUniqueDownloads(state).forEach { (cat, label, url) ->
                 put(JSONObject().apply {
-                    put("id", e.id); put("method", e.method); put("url", e.url); put("status", e.statusCode)
-                    put("type", e.resourceType); put("contentType", e.contentType); put("durationMs", e.durationMs)
-                    put("bodySizeBytes", e.bodySizeBytes); put("hitCount", e.hitCount); put("frameId", e.frameId)
-                    put("contentDisposition", e.contentDisposition); put("isAttachmentDownload", e.isAttachmentDownload)
-                    put("tags", JSONArray(e.tags.toList())); put("antiBotSignals", JSONArray(e.antiBotSignals))
-                    put("reqHeaders", JSONObject(CaptureSecretRedactor.maskHeaders(e.reqHeaders, redactSecrets)))
-                    put("resHeaders", JSONObject(CaptureSecretRedactor.maskHeaders(e.resHeaders, redactSecrets)))
-                    if (e.reqBodyPreview.isNotBlank()) {
-                        put("reqBody", if (redactSecrets) CaptureSecretRedactor.redactInlineTokens(e.reqBodyPreview) else e.reqBodyPreview)
-                    }
-                    state.replayResults[e.id]?.let { r ->
-                        put("replayDiagnostic", JSONObject().put("okHttpStatus", r.okHttpStatus).put("verdict", r.verdict).put("requiredHeaders", JSONArray(r.requiredHeaders)))
-                    }
+                    put("category", cat); put("label", label); put("url", CapturePrivacyShield.sanitizeUrl(url, redact, strict))
                 })
             }
         })
-        put("cookies", JSONArray().apply {
-            state.cookiesByHost.values.flatten().forEach { c ->
-                put(JSONObject().put("domain", c.domain).put("name", c.name).put("value", if (redactSecrets) "[REDACTED]" else c.value).put("httpOnly", c.httpOnly).put("secure", c.secure).put("sameSite", c.sameSite).put("isAuthOrChallenge", c.isAuthOrChallenge))
+        put("endpoints", JSONArray().apply {
+            EndpointClustererAndValueTracer.clusterEndpoints(state.networkEntries).forEach { c ->
+                put(JSONObject().apply {
+                    put("method", c.method); put("host", c.host); put("path", c.templatePath)
+                    put("hits", c.hitCount); put("statuses", JSONArray(c.statuses))
+                })
             }
         })
-        put("hooks", JSONArray().apply {
-            state.hookEvents.forEach { h ->
-                put(JSONObject().put("category", h.category).put("pageUrl", h.pageUrl).put("summary", h.summary).put("preview", if (redactSecrets) CaptureSecretRedactor.redactInlineTokens(h.preview) else h.preview).put("metadata", JSONObject(h.metadata)))
+        put("selectors", JSONArray().apply {
+            state.pickedSelectors.forEach { s ->
+                put(JSONObject().apply {
+                    put("role", s.role); put("css", s.cssSelector); put("matches", s.matchCount); put("sample", s.sampleText)
+                })
             }
         })
+        put("hosts", JSONArray(intel.primaryHosts))
     }
 
     private fun buildHar12Json(
         state: CaptureSessionState,
         spool: CaptureDiskSpool?,
-        redactSecrets: Boolean,
+        redact: Boolean,
+        strict: Boolean,
     ): JSONObject {
-        val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         val entries = JSONArray()
-        state.networkEntries.forEach { e ->
-            val reqHdrs = JSONArray()
-            CaptureSecretRedactor.maskHeaders(e.reqHeaders, redactSecrets).forEach { (k, v) -> reqHdrs.put(JSONObject().put("name", k).put("value", v)) }
-            val resHdrs = JSONArray()
-            CaptureSecretRedactor.maskHeaders(e.resHeaders, redactSecrets).forEach { (k, v) -> resHdrs.put(JSONObject().put("name", k).put("value", v)) }
-            val rawBodyText = if (e.bodyEncoding == "utf8") {
-                val raw = spool?.readUtf8(e.bodyBlobId, 120_000).orEmpty()
-                if (redactSecrets) CaptureSecretRedactor.redactInlineTokens(raw) else raw
+        state.networkEntries.reversed().take(300).forEach { e ->
+            val safeReq = CapturePrivacyShield.sanitizeHeaders(e.reqHeaders, redact, strict)
+            val safeRes = CapturePrivacyShield.sanitizeHeaders(e.resHeaders, redact, strict)
+            val bodyText = if (e.bodyEncoding == "utf8") {
+                CapturePrivacyShield.sanitizeText(spool?.readUtf8(e.bodyBlobId, 16_000).orEmpty(), redact, strict)
             } else ""
-
             entries.put(JSONObject().apply {
-                put("startedDateTime", isoFmt.format(Date(e.timestampMs)))
+                put("startedDateTime", iso.format(Date(e.timestampMs)))
                 put("time", e.durationMs)
                 put("request", JSONObject().apply {
-                    put("method", e.method); put("url", e.url); put("httpVersion", "HTTP/1.1")
-                    put("headers", reqHdrs); put("queryString", JSONArray()); put("cookies", JSONArray())
-                    put("headersSize", -1); put("bodySize", e.reqBodyPreview.length)
-                    if (e.reqBodyPreview.isNotBlank()) {
-                        put("postData", JSONObject().put("mimeType", e.reqHeaders.entries.firstOrNull { it.key.equals("content-type", true) }?.value ?: "text/plain").put("text", if (redactSecrets) CaptureSecretRedactor.redactInlineTokens(e.reqBodyPreview) else e.reqBodyPreview))
-                    }
+                    put("method", e.method)
+                    put("url", CapturePrivacyShield.sanitizeUrl(e.url, redact, strict))
+                    put("httpVersion", "HTTP/1.1")
+                    put("headers", mapToHarPairs(safeReq))
+                    put("queryString", JSONArray())
+                    put("cookies", JSONArray())
+                    put("headersSize", -1)
+                    put("bodySize", e.reqBodyPreview.length)
                 })
                 put("response", JSONObject().apply {
-                    put("status", e.statusCode); put("statusText", e.statusLine); put("httpVersion", "HTTP/1.1")
-                    put("headers", resHdrs); put("cookies", JSONArray())
-                    put("content", JSONObject().put("size", e.bodySizeBytes).put("mimeType", e.contentType).apply { if (rawBodyText.isNotEmpty()) put("text", rawBodyText) })
-                    put("redirectURL", e.redirects.lastOrNull()?.to.orEmpty()); put("headersSize", -1); put("bodySize", e.bodySizeBytes)
+                    put("status", e.statusCode)
+                    put("statusText", e.statusLine)
+                    put("httpVersion", "HTTP/1.1")
+                    put("headers", mapToHarPairs(safeRes))
+                    put("cookies", JSONArray())
+                    put("content", JSONObject().apply {
+                        put("size", e.bodySizeBytes)
+                        put("mimeType", e.contentType)
+                        if (bodyText.isNotEmpty()) put("text", bodyText)
+                    })
+                    put("redirectURL", e.redirects.lastOrNull()?.to.orEmpty())
+                    put("headersSize", -1)
+                    put("bodySize", e.bodySizeBytes)
                 })
-                put("cache", JSONObject())
-                put("timings", JSONObject().put("send", 0).put("wait", e.durationMs).put("receive", 0))
             })
         }
-        return JSONObject().put("log", JSONObject().put("version", "1.2").put("creator", JSONObject().put("name", "UH Capture Studio").put("version", BuildConfig.VERSION_NAME)).put("entries", entries))
+        return JSONObject().put("log", JSONObject().apply {
+            put("version", "1.2")
+            put("creator", JSONObject().put("name", "UH Browser Capture Studio").put("version", BuildConfig.VERSION_NAME))
+            put("entries", entries)
+        })
     }
 
     private fun buildCurlScript(
         state: CaptureSessionState,
         intel: CaptureAnalyzer.UniversalSiteIntelligence,
-        redactSecrets: Boolean,
+        redact: Boolean,
+        strict: Boolean,
     ): String {
         val sb = StringBuilder()
         sb.appendLine("#!/usr/bin/env bash")
-        sb.appendLine("# UH Capture Studio — Reproducible Request Script (${state.sessionId})")
+        sb.appendLine("# UH Browser Capture Studio — Replay Script")
+        sb.appendLine("# Hosts: ${intel.primaryHosts.joinToString(", ")}")
         sb.appendLine()
-        val keyEntries = (intel.apiEndpoints + state.networkEntries.filter { "HLS" in it.tags || "DASH" in it.tags || "Subtitle" in it.tags })
-            .distinctBy { it.id }
-            .take(50)
-        keyEntries.forEachIndexed { idx, e ->
-            sb.appendLine("# ${idx + 1}. [${e.tags.joinToString(",")}] ${e.method} ${e.statusCode}")
-            val diag = state.replayResults[e.id]
-            val onlySet = diag?.requiredHeaders?.takeIf { it.isNotEmpty() }?.map { it.lowercase() }?.toSet()
-            sb.appendLine(CaptureReplayEngine.buildCurlCommand(e, redactSecrets, onlySet))
-            sb.appendLine()
+        val picked = state.networkEntries
+            .filter { "API" in it.tags || "HLS" in it.tags || "DASH" in it.tags || "Download" in it.tags }
+            .distinctBy { "${it.method}:${it.url}" }
+            .take(30)
+        picked.forEachIndexed { idx, e ->
+            sb.appendLine("# ${idx + 1}. [${e.tags.joinToString(",")}] HTTP ${e.statusCode}")
+            sb.append("curl -X ${e.method} '${CapturePrivacyShield.sanitizeUrl(e.url, redact, strict).replace("'", "'\\''")}'")
+            val safeHeaders = CapturePrivacyShield.sanitizeHeaders(e.reqHeaders, redact, strict)
+            safeHeaders.entries.take(12).forEach { (k, v) ->
+                sb.append(" \\\n  -H '${k.replace("'", "")}: ${v.replace("'", "'\\''")}'")
+            }
+            if (e.reqBodyPreview.isNotBlank() && e.method != "GET") {
+                val safeBody = CapturePrivacyShield.sanitizeText(e.reqBodyPreview, redact, strict)
+                sb.append(" \\\n  --data-raw '${safeBody.take(1000).replace("'", "'\\''")}'")
+            }
+            sb.appendLine("\n")
         }
         return sb.toString()
     }
 
-    private fun safeSlug(raw: String): String =
-        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36).ifBlank { "asset" }
+    private fun mapToHarPairs(map: Map<String, String>): JSONArray = JSONArray().apply {
+        map.forEach { (k, v) -> put(JSONObject().put("name", k).put("value", v)) }
+    }
+
+    private fun collectUniqueDownloads(state: CaptureSessionState): List<Triple<String, String, String>> {
+        val seen = LinkedHashMap<String, Triple<String, String, String>>()
+        state.networkEntries.filter { "Download" in it.tags || it.isAttachmentDownload }.forEach { e ->
+            seen.putIfAbsent(e.url, Triple("network", e.contentDisposition.ifBlank { e.host }, e.url))
+        }
+        state.domSnapshots.forEach { snap ->
+            snap.classifiedDownloads.forEach { d ->
+                seen.putIfAbsent(d.href, Triple(d.category, d.text, d.href))
+            }
+        }
+        return seen.values.toList()
+    }
 }

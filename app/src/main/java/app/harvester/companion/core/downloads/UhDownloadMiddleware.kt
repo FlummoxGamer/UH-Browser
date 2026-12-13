@@ -223,11 +223,15 @@ class UhDownloadMiddleware(
     }
 
     private fun removeStatusBarNotification(store: Store<BrowserState, BrowserAction>, download: DownloadState) {
-        download.notificationId?.let {
-            val intent = Intent(applicationContext, downloadServiceClass)
-            intent.action = ACTION_REMOVE_PRIVATE_DOWNLOAD
-            intent.putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, download.id)
-            applicationContext.startService(intent)
+        download.notificationId?.let { notifId ->
+            runCatching {
+                androidx.core.app.NotificationManagerCompat.from(applicationContext).cancel(notifId)
+            }
+            val intent = Intent(applicationContext, downloadServiceClass).apply {
+                action = ACTION_REMOVE_PRIVATE_DOWNLOAD
+                putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, download.id)
+            }
+            runCatching { applicationContext.startService(intent) }
             store.dispatch(DownloadAction.DismissDownloadNotificationAction(download.id))
         }
     }

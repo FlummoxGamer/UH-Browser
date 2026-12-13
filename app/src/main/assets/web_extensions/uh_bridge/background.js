@@ -172,16 +172,23 @@
         if (message.type === "UH_MEDIA_STATE") {
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STATE_UPDATE",
+                active: message.active !== false,
                 title: message.title || "",
                 artist: message.artist || "",
                 artworkUrl: message.artworkUrl || "",
                 pageUrl: message.pageUrl || "",
+                streamUrl: message.streamUrl || "",
                 playing: message.playing === true,
+                muted: message.muted === true,
+                playbackRate: Number(message.playbackRate) || 1,
+                aspectMode: String(message.aspectMode || "fit"),
                 hasVideo: message.hasVideo === true,
                 durationSec: Number(message.durationSec) || 0,
                 positionSec: Number(message.positionSec) || 0,
                 videoWidth: Number(message.videoWidth) || 0,
-                videoHeight: Number(message.videoHeight) || 0
+                videoHeight: Number(message.videoHeight) || 0,
+                subtitles: Array.isArray(message.subtitles) ? message.subtitles : [],
+                audioTracks: Array.isArray(message.audioTracks) ? message.audioTracks : []
             }).catch(() => {});
             return Promise.resolve(true);
         }

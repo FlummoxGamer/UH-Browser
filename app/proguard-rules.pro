@@ -92,9 +92,11 @@
 -dontwarn java.lang.invoke.**
 -dontwarn coil.**
 
-# Media3 / ExoPlayer (relies on Media3 consumer ProGuard rules + keeps core video renderer hooks)
+# Media3 / ExoPlayer (relies on Media3 consumer ProGuard rules + keeps reflective factories & video renderer hooks)
 -keep class androidx.media3.exoplayer.video.** { <init>(...); }
 -keep class androidx.media3.exoplayer.mediacodec.** { <init>(...); }
+-keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.dash.DashMediaSource$Factory { <init>(...); }
 -dontwarn androidx.media3.**
 
 # LeakCanary & Shark (dev flavor optimized release builds)
