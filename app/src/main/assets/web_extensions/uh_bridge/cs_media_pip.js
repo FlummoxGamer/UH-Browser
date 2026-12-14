@@ -254,6 +254,17 @@
         }
     }
 
+    let fsHudObserver = null;
+    let fsHudObservedEl = null;
+    let lastWebSubConfig = null;
+
+    function resumeAudioBoostContextIfSuspended(el) {
+        const entry = el ? audioBoostNodes.get(el) : null;
+        if (entry && entry.ctx && entry.ctx.state === "suspended" && typeof entry.ctx.resume === "function") {
+            entry.ctx.resume().catch(() => {});
+        }
+    }
+
     function applyWebAudioBoost(el, boostPercent) {
         const clamped = Math.max(100, Math.min(200, Math.round(Number(boostPercent) || 100)));
         if (!el) return false;
@@ -273,15 +284,33 @@
                 const ctx = new AudioCtx();
                 const source = ctx.createMediaElementSource(el);
                 const gain = ctx.createGain();
-                source.connect(gain);
-                gain.connect(ctx.destination);
-                entry = { ctx, source, gain };
+                // Speaker-safe dynamics compressor acts as a smooth soft-clipping limiter above -6 dB
+                const limiter = typeof ctx.createDynamicsCompressor === "function" ? ctx.createDynamicsCompressor() : null;
+                if (limiter) {
+                    limiter.threshold.setValueAtTime(-6, ctx.currentTime);
+                    limiter.knee.setValueAtTime(12, ctx.currentTime);
+                    limiter.ratio.setValueAtTime(12, ctx.currentTime);
+                    limiter.attack.setValueAtTime(0.003, ctx.currentTime);
+                    limiter.release.setValueAtTime(0.15, ctx.currentTime);
+                    source.connect(gain);
+                    gain.connect(limiter);
+                    limiter.connect(ctx.destination);
+                } else {
+                    source.connect(gain);
+                    gain.connect(ctx.destination);
+                }
+                entry = { ctx, source, gain, limiter };
                 audioBoostNodes.set(el, entry);
             }
-            if (entry.ctx && entry.ctx.state === "suspended" && typeof entry.ctx.resume === "function") {
-                entry.ctx.resume().catch(() => {});
+            resumeAudioBoostContextIfSuspended(el);
+            // Perceptual loudness curve: 100% -> 1.0x, 150% -> 1.75x, 200% -> 2.5x protected by limiter
+            const t = (clamped - 100) / 100;
+            const targetGain = 1 + (t * 1.5);
+            if (entry.gain.gain.setTargetAtTime && entry.ctx) {
+                entry.gain.gain.setTargetAtTime(targetGain, entry.ctx.currentTime, 0.025);
+            } else {
+                entry.gain.gain.value = targetGain;
             }
-            entry.gain.gain.value = clamped / 100;
             currentBoostPercent = clamped;
             return true;
         } catch (_e) {
@@ -289,6 +318,146 @@
             return false;
         }
     }
+
+    function detectPlayerControlsVisible(el) {
+        if (!el || el.tagName !== "VIDEO") return true;
+        try {
+            if (el.paused) return true;
+            const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+            const root = (fsEl && fsEl !== document.body && fsEl !== document.documentElement)
+                ? fsEl
+                : findEnclosingPlayerContainer(el);
+            const candidates = [root, el.parentElement, document.querySelector(".html5-video-player, .video-js, .jwplayer, .plyr")];
+            for (let i = 0; i < candidates.length; i++) {
+                const node = candidates[i];
+                if (!node || !node.classList) continue;
+                if (
+                    node.classList.contains("ytp-autohide") ||
+                    node.classList.contains("vjs-user-inactive") ||
+                    node.classList.contains("jw-state-idle") ||
+                    node.classList.contains("jw-flag-user-inactive") ||
+                    node.classList.contains("plyr--hide-controls") ||
+                    node.getAttribute("data-controls-visible") === "false"
+                ) {
+                    return false;
+                }
+                if (
+                    node.classList.contains("vjs-user-active") ||
+                    node.classList.contains("jw-state-playing") && !node.classList.contains("jw-flag-user-inactive") && node.classList.contains("jw-user-active")
+                ) {
+                    return true;
+                }
+                const ytChrome = node.querySelector && node.querySelector(".ytp-chrome-bottom, .player-controls-content");
+                if (ytChrome) {
+                    const st = window.getComputedStyle(ytChrome);
+                    if (st && (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.15)) {
+                        return false;
+                    }
+                    if (st && parseFloat(st.opacity || "1") > 0.5) {
+                        return true;
+                    }
+                }
+                const shaka = node.querySelector && node.querySelector(".shaka-controls-container");
+                if (shaka) {
+                    return shaka.getAttribute("shown") === "true";
+                }
+            }
+        } catch (_e) {}
+        return (Date.now() - lastInteractedAtMs) < 3500;
+    }
+
+    function syncFullscreenHudObserver() {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        const target = fsEl
+            ? (fsEl.querySelector && fsEl.querySelector(".html5-video-player, .video-js, .jwplayer, .plyr") || fsEl)
+            : null;
+        if (target === fsHudObservedEl) return;
+        if (fsHudObserver) {
+            try { fsHudObserver.disconnect(); } catch (_e) {}
+            fsHudObserver = null;
+        }
+        fsHudObservedEl = target;
+        if (!target || typeof MutationObserver !== "function") return;
+        try {
+            fsHudObserver = new MutationObserver(() => {
+                scheduleMediaReport(30);
+            });
+            fsHudObserver.observe(target, {
+                attributes: true,
+                attributeFilter: ["class", "style", "shown", "data-controls-visible"]
+            });
+        } catch (_e) {}
+    }
+
+    function applyWebSubtitleStyle(cfg) {
+        lastWebSubConfig = cfg || null;
+        const styleId = "__uh_web_sub_style";
+        const existing = document.getElementById(styleId);
+        if (!cfg || cfg.enabled !== true) {
+            if (existing) existing.remove();
+            return;
+        }
+        const host = C.currentNormalizedHost();
+        const bypassRaw = String(cfg.bypassHosts || "");
+        if (host && bypassRaw) {
+            const bypassed = bypassRaw.split(",").some((h) => h.trim().toLowerCase() === host);
+            if (bypassed) {
+                if (existing) existing.remove();
+                return;
+            }
+        }
+        const fontScale = Math.max(70, Math.min(200, Math.round(Number(cfg.fontScale) || 100)));
+        const colorKey = String(cfg.textColor || "white").toLowerCase();
+        const colorHex = colorKey === "yellow" ? "#FFEA61"
+            : colorKey === "cyan" ? "#7DF9FF"
+                : colorKey === "green" ? "#98FB98"
+                    : "#FFFFFF";
+        const bgKey = String(cfg.bgStyle || "pill").toLowerCase();
+        const bottomOffset = Math.max(0, Math.min(35, Math.round(Number(cfg.bottomOffset) || 8)));
+        const bgCss = bgKey === "solid"
+            ? "background-color: rgba(0, 0, 0, 0.92) !important; text-shadow: none !important; padding: 2px 8px !important; border-radius: 3px !important;"
+            : bgKey === "pill"
+                ? "background-color: rgba(0, 0, 0, 0.64) !important; text-shadow: none !important; padding: 2px 10px !important; border-radius: 10px !important;"
+                : bgKey === "shadow"
+                    ? "background-color: transparent !important; text-shadow: 0 2px 5px rgba(0,0,0,0.95), 1px 1px 2px rgba(0,0,0,0.95) !important;"
+                    : "background-color: transparent !important; text-shadow: none !important;";
+        const cueBg = bgKey === "solid"
+            ? "rgba(0, 0, 0, 0.92)"
+            : bgKey === "pill"
+                ? "rgba(0, 0, 0, 0.64)"
+                : "transparent";
+        const cueShadow = bgKey === "shadow" ? "0 2px 5px rgba(0,0,0,0.95)" : "none";
+        const fontEm = (fontScale / 100).toFixed(2);
+        const css = [
+            "video::cue {",
+            "  color: " + colorHex + " !important;",
+            "  font-size: " + fontScale + "% !important;",
+            "  background-color: " + cueBg + " !important;",
+            "  text-shadow: " + cueShadow + " !important;",
+            "}",
+            ".ytp-caption-segment, .vjs-text-track-cue > div, .jw-text-track-cue, .plyr__caption, .shaka-text-container span {",
+            "  color: " + colorHex + " !important;",
+            "  font-size: calc(1em * " + fontEm + ") !important;",
+            "  " + bgCss,
+            "}",
+            ".ytp-caption-window-container, .vjs-text-track-display, .jw-captions, .plyr__captions, .shaka-text-container {",
+            "  bottom: " + bottomOffset + "% !important;",
+            "}"
+        ].join("\n");
+        let st = existing;
+        if (!st) {
+            st = document.createElement("style");
+            st.id = styleId;
+            (document.head || document.documentElement).appendChild(st);
+        }
+        st.textContent = css;
+    }
+
+    try {
+        api.runtime.sendMessage({ type: "UH_GET_WEB_SUBTITLE_STYLE" })
+            .then((cfg) => { if (cfg) applyWebSubtitleStyle(cfg); })
+            .catch(() => {});
+    } catch (_e) {}
 
     function reportMediaStateNow() {
         const el = (activeMediaEl && activeMediaEl.isConnected) ? activeMediaEl : findPrimaryMediaElement();
@@ -326,6 +495,7 @@
             audioBoostSupported: isWebAudioBoostSafe(el),
             hasVideo: isVideo,
             videoReady: videoReady,
+            playerControlsVisible: detectPlayerControlsVisible(el),
             isDocumentFullscreen: isFs,
             videoRect: vRect,
             durationSec: dur,
@@ -378,6 +548,7 @@
                 activeMediaEl = t;
                 if (evt === "play" || evt === "playing" || evt === "loadedmetadata") {
                     lastInteractedAtMs = Date.now();
+                    resumeAudioBoostContextIfSuspended(t);
                     if (evt === "loadedmetadata" || evt === "playing") {
                         scanPerformanceMediaStreams(false);
                     }
@@ -420,6 +591,7 @@
             activeMediaEl = v;
             isScrollingNow = false;
             lastInteractedAtMs = Date.now();
+            resumeAudioBoostContextIfSuspended(v);
             scheduleRafRectReport();
         }
     }, { passive: true, capture: true });
@@ -451,6 +623,8 @@
             // Re-apply aspect cleanly for inline layout (avoid stale fullscreen sizing).
             applyAspectMode(activeMediaEl, currentAspectMode);
         }
+        syncFullscreenHudObserver();
+        if (lastWebSubConfig) applyWebSubtitleStyle(lastWebSubConfig);
         scheduleRafRectReport();
     }, true);
 
@@ -469,6 +643,7 @@
             st.id = id;
             st.textContent = [
                 "video[data-uh-aspect='fill'] { object-fit: cover !important; width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; }",
+                "video[data-uh-aspect='fill']::-webkit-media-text-track-container { max-height: 86% !important; }",
                 "video[data-uh-aspect='stretch'] { object-fit: fill !important; width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; }"
             ].join("\n");
             (document.head || document.documentElement).appendChild(st);
@@ -802,6 +977,9 @@
             document.documentElement.classList.add("__uh_pip_active");
             attachPipClassesToVideo(video);
             startPipRebindWatcher();
+            requestAnimationFrame(() => {
+                api.runtime.sendMessage({ type: "UH_PIP_ISOLATED", enabled: true }).catch(() => {});
+            });
         } else {
             pipActive = false;
             stopPipRebindWatcher();
@@ -834,4 +1012,5 @@
 
     C.handleMediaControlAction = handleMediaControlAction;
     C.setPipVideoIsolation = setPipVideoIsolation;
+    C.applyWebSubtitleStyle = applyWebSubtitleStyle;
 })(globalThis.__uhCs);

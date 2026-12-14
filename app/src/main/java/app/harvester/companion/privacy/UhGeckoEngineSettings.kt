@@ -57,7 +57,7 @@ internal object UhGeckoEngineSettings {
             downloadDelegate = downloadDelegate,
             preferredColorScheme = buildPreferredColorScheme(ctx),
             automaticFontSizeAdjustment = SettingsPrefs.isTextScaleAuto(ctx),
-            fontInflationEnabled = SettingsPrefs.isTextScaleAuto(ctx),
+            fontInflationEnabled = false,
             suspendMediaWhenInactive = !backgroundPlay,
             forceUserScalableContent = true,
             loginAutofillEnabled = false,

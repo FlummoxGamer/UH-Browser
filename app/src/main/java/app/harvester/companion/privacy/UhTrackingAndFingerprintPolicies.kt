@@ -318,7 +318,7 @@ internal object UhWebRtcAndTrackingPolicy {
             try {
                 val s = eng.settings
                 s.automaticFontSizeAdjustment = auto
-                s.fontInflationEnabled = auto
+                s.fontInflationEnabled = false
                 s.fontSizeFactor = if (auto) null else (scalePercent / 100f)
             } catch (e: Exception) {
                 UHLog.w("privacy", "Failed applying text scale: ${e.message}")

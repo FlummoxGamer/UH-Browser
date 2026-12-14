@@ -14,9 +14,11 @@ import android.util.Rational
 import androidx.media3.common.C
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.Renderer
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.UhSystemIconHelper
+import java.util.Locale
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -29,6 +31,7 @@ internal data class NativeTrackChoice(
     val label: String,
     val selected: Boolean,
     val language: String = "",
+    val detail: String = "",
 )
 
 internal data class NativeQualityChoice(
@@ -65,6 +68,8 @@ data class SubtitleCueItem(
 data class PlayerSubtitleConfig(
     val fontScalePercent: Int = 100,
     val bgStyle: String = "none", // "none" | "shadow" | "pill" | "solid"
+    val textColor: String = "white", // "white" | "yellow" | "cyan" | "green"
+    val bottomOffsetPercent: Int = 8, // 0..35
     val offsetMs: Long = 0L,
     val localLabel: String = "",
 )
@@ -492,28 +497,60 @@ internal object UhPlayerTrackHelper {
                     for (tIdx in 0 until group.length) {
                         if (!group.isTrackSupported(tIdx)) continue
                         val fmt = group.getTrackFormat(tIdx)
-                        val lang = fmt.language?.uppercase().orEmpty()
+                        val langName = formatLanguageDisplayName(fmt.language)
+                        val rawLabel = fmt.label?.trim().orEmpty()
+                        val title = when {
+                            langName.isNotBlank() && rawLabel.isNotBlank() && !rawLabel.equals(langName, ignoreCase = true) && !rawLabel.equals(fmt.language, ignoreCase = true) ->
+                                "$langName ($rawLabel)"
+                            langName.isNotBlank() -> langName
+                            rawLabel.isNotBlank() -> rawLabel
+                            else -> "Audio Track ${audio.size + 1}"
+                        }
                         val ch = when (fmt.channelCount) {
                             6 -> "5.1"
                             8 -> "7.1"
                             2 -> "Stereo"
                             1 -> "Mono"
-                            else -> ""
+                            else -> if (fmt.channelCount > 2) "${fmt.channelCount}ch" else ""
                         }
-                        val base = fmt.label?.takeIf { it.isNotBlank() }
-                            ?: if (lang.isNotBlank()) lang else "Audio ${audio.size + 1}"
-                        val label = if (ch.isNotBlank() && !base.contains(ch, ignoreCase = true)) "$base • $ch" else base
-                        audio.add(NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx), fmt.language.orEmpty()))
+                        val codec = formatAudioCodec(fmt.sampleMimeType, fmt.codecs)
+                        val detail = listOf(ch, codec).filter { it.isNotBlank() }.joinToString(" • ")
+                        audio.add(
+                            NativeTrackChoice(
+                                groupIndex = gIdx,
+                                trackIndex = tIdx,
+                                label = title,
+                                selected = group.isTrackSelected(tIdx),
+                                language = fmt.language.orEmpty(),
+                                detail = detail,
+                            ),
+                        )
                     }
                 }
                 C.TRACK_TYPE_TEXT -> {
                     for (tIdx in 0 until group.length) {
                         if (!group.isTrackSupported(tIdx)) continue
                         val fmt = group.getTrackFormat(tIdx)
-                        val lang = fmt.language?.uppercase().orEmpty()
-                        val label = fmt.label?.takeIf { it.isNotBlank() }
-                            ?: if (lang.isNotBlank()) lang else "Subtitle ${subs.size + 1}"
-                        subs.add(NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx), fmt.language.orEmpty()))
+                        val langName = formatLanguageDisplayName(fmt.language)
+                        val rawLabel = fmt.label?.trim().orEmpty()
+                        val title = when {
+                            langName.isNotBlank() && rawLabel.isNotBlank() && !rawLabel.equals(langName, ignoreCase = true) && !rawLabel.equals(fmt.language, ignoreCase = true) ->
+                                "$langName ($rawLabel)"
+                            langName.isNotBlank() -> langName
+                            rawLabel.isNotBlank() -> rawLabel
+                            else -> "Subtitle ${subs.size + 1}"
+                        }
+                        val formatTag = formatSubtitleCodec(fmt.sampleMimeType)
+                        subs.add(
+                            NativeTrackChoice(
+                                groupIndex = gIdx,
+                                trackIndex = tIdx,
+                                label = title,
+                                selected = group.isTrackSelected(tIdx),
+                                language = fmt.language.orEmpty(),
+                                detail = formatTag,
+                            ),
+                        )
                     }
                 }
             }
@@ -523,6 +560,72 @@ internal object UhPlayerTrackHelper {
             .sortedWith(compareByDescending<NativeQualityChoice> { it.height }.thenByDescending { it.bitrate })
             .distinctBy { "${it.height}_${it.bitrate}" }
         return ExtractedTracks(sortedQualities, audio, subs)
+    }
+
+    fun formatLanguageDisplayName(rawLang: String?): String {
+        val tag = rawLang?.trim().orEmpty()
+        if (tag.isBlank() || tag.equals("und", ignoreCase = true) || tag.equals("unknown", ignoreCase = true)) {
+            return ""
+        }
+        val normalized = tag.replace('_', '-')
+        val locale = runCatching { Locale.forLanguageTag(normalized) }.getOrNull() ?: return tag.uppercase(Locale.ROOT)
+        val langDisplay = locale.getDisplayLanguage(Locale.getDefault()).trim()
+        if (langDisplay.isBlank() || langDisplay.equals("und", ignoreCase = true)) {
+            return tag.uppercase(Locale.ROOT)
+        }
+        val prettyLang = langDisplay.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+        }
+        val countryDisplay = locale.getDisplayCountry(Locale.getDefault()).trim()
+        return if (countryDisplay.isNotBlank() && normalized.contains('-')) {
+            "$prettyLang ($countryDisplay)"
+        } else {
+            prettyLang
+        }
+    }
+
+    private fun formatAudioCodec(mime: String?, codecs: String?): String {
+        val m = mime?.lowercase(Locale.ROOT).orEmpty()
+        val c = codecs?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            m.contains("eac3") || c.startsWith("ec-3") -> "EAC-3"
+            m.contains("ac3") || c.startsWith("ac-3") -> "AC-3"
+            m.contains("opus") || c.contains("opus") -> "Opus"
+            m.contains("vorbis") -> "Vorbis"
+            m.contains("flac") -> "FLAC"
+            m.contains("mp4a") || m.contains("aac") || c.startsWith("mp4a") -> "AAC"
+            m.contains("mpeg") || m.contains("mp3") -> "MP3"
+            m.contains("dts") -> "DTS"
+            m.contains("truehd") -> "TrueHD"
+            else -> ""
+        }
+    }
+
+    private fun formatSubtitleCodec(mime: String?): String {
+        val m = mime?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            m.contains("vtt") -> "WebVTT"
+            m.contains("subrip") || m.contains("srt") -> "SRT"
+            m.contains("ssa") || m.contains("ass") -> "ASS"
+            m.contains("ttml") -> "TTML"
+            m.contains("cea-608") || m.contains("cea-708") -> "CC"
+            else -> ""
+        }
+    }
+}
+
+/**
+ * Delegates to Media3's TextRenderer while applying a live bidirectional subtitle sync offset.
+ * Positive offset delays subtitles; negative offset advances subtitles earlier.
+ */
+@UnstableApi
+internal class UhOffsetTextRenderer(
+    private val delegate: Renderer,
+    private val offsetUsProvider: () -> Long,
+) : Renderer by delegate {
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        val shifted = (positionUs - offsetUsProvider()).coerceAtLeast(0L)
+        delegate.render(shifted, elapsedRealtimeUs)
     }
 }
 

@@ -8,6 +8,8 @@ import app.harvester.companion.GeckoWebExtensionBridge
 import app.harvester.companion.SessionService
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHLog
+import app.harvester.companion.browser.tabs.TabHistoryStore
+import app.harvester.companion.browser.tabs.TabMetaStore
 import app.harvester.companion.browser.tabs.TabPreviewCache
 import app.harvester.companion.components.Components
 import coil.Coil
@@ -24,8 +26,8 @@ import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Manages background tab sleep timers, Gecko session activation, memory-pressure trimming,
- * and application-wide child-process kill tracking while the UI is backgrounded.
+ * Manages optional background tab sleep timers, Gecko session activation, critical memory-pressure
+ * trimming, and application-wide child-process kill tracking without force-reloading healthy live tabs.
  */
 internal class TabSleepController(
     private val app: Application,
@@ -35,8 +37,7 @@ internal class TabSleepController(
     private val onWakeAutomations: () -> Unit,
 ) {
     companion object {
-        private const val DEFAULT_SLEEP_DELAY_SEC = 90
-        private const val PROLONGED_BG_RECOVERY_MS = 10 * 60_000L
+        private const val DEFAULT_SLEEP_DELAY_SEC = 0
     }
 
     @Volatile
@@ -45,9 +46,6 @@ internal class TabSleepController(
 
     @Volatile
     private var backgroundedAtMs: Long = 0L
-
-    @Volatile
-    private var trimOccurredInBackground: Boolean = false
 
     @Volatile
     private var activePipTabId: String? = null
@@ -181,9 +179,10 @@ internal class TabSleepController(
             withContext(Dispatchers.Main) {
                 val state = components.store.state
                 val selectedId = state.selectedTabId
+                val pinnedIds = TabMetaStore.pinnedIdsFlow.value
                 state.tabs.forEach { tab ->
-                    setGeckoSessionActive(tab.engineState.engineSession, false)
-                    if (tab.id != selectedId && tab.engineState.engineSession != null) {
+                    if (tab.id != selectedId && tab.id !in pinnedIds && tab.engineState.engineSession != null) {
+                        setGeckoSessionActive(tab.engineState.engineSession, false)
                         components.store.dispatch(EngineAction.SuspendEngineSessionAction(tab.id))
                     }
                 }
@@ -195,16 +194,15 @@ internal class TabSleepController(
     fun wakeFromSleepMode() {
         sleepJob?.cancel()
         sleepJob = null
-        val elapsedBg = if (backgroundedAtMs > 0L) SystemClock.elapsedRealtime() - backgroundedAtMs else 0L
-        val prolongedWake = elapsedBg >= PROLONGED_BG_RECOVERY_MS || trimOccurredInBackground || isSleeping
         backgroundedAtMs = 0L
-        trimOccurredInBackground = false
         isSleeping = false
         scope.launch(Dispatchers.Main) {
             GeckoWebExtensionBridge.ensureExtensionsHealthy(components.runtime)
             val state = components.store.state
             val selectedTab = state.tabs.firstOrNull { it.id == state.selectedTabId }
-            if (selectedTab != null && (prolongedWake || selectedTab.engineState.engineSession == null)) {
+            // Only recover the selected tab if its engine session actually died or crashed in background;
+            // never force-reload healthy live tabs after returning from another app or lock screen.
+            if (selectedTab != null && (selectedTab.engineState.engineSession == null || selectedTab.engineState.crashed)) {
                 pendingRecoveryTabIds.add(selectedTab.id)
             }
             setGeckoSessionActive(selectedTab?.engineState?.engineSession, true)
@@ -223,7 +221,6 @@ internal class TabSleepController(
         sleepJob?.cancel()
         sleepJob = null
         backgroundedAtMs = 0L
-        trimOccurredInBackground = false
         isSleeping = false
         GeckoWebExtensionBridge.ensureExtensionsHealthy(components.runtime)
         val state = components.store.state
@@ -233,37 +230,26 @@ internal class TabSleepController(
 
     fun handleTrimMemory(level: Int, startedActivities: Int) {
         val isUiHidden = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        val isBackgroundPressure = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        val isSevereBgTrim = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        val isModerateBgTrim = level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
         @Suppress("DEPRECATION")
-        val isLegacyRunningPressure = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE && (
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            )
+        val isCriticalRunningTrim = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
         when {
-            isBackgroundPressure || isLegacyRunningPressure -> {
-                if (startedActivities == 0) {
-                    trimOccurredInBackground = true
-                }
+            isSevereBgTrim || isCriticalRunningTrim -> {
                 runCatching {
                     Coil.imageLoader(app).memoryCache?.clear()
                     TabPreviewCache.trimMemory(level)
                 }
-                if (startedActivities == 0) {
-                    sleepJob?.cancel()
-                    enterSleepMode(startedActivities)
-                } else {
-                    scope.launch(Dispatchers.Main) {
-                        val state = components.store.state
-                        val selectedId = state.selectedTabId
-                        val pipId = activePipTabId
-                        state.tabs
-                            .filter { it.id != selectedId && it.id != pipId && it.engineState.engineSession != null }
-                            .forEach {
-                                components.store.dispatch(EngineAction.SuspendEngineSessionAction(it.id))
-                            }
-                    }
+                suspendOldestInactiveBackgroundTabs(keepRecentCount = if (isSevereBgTrim) 0 else 1)
+            }
+            isModerateBgTrim && startedActivities == 0 -> {
+                runCatching {
+                    Coil.imageLoader(app).memoryCache?.clear()
+                    TabPreviewCache.trimMemory(level)
                 }
+                suspendOldestInactiveBackgroundTabs(keepRecentCount = 2)
             }
             isUiHidden -> {
                 runCatching { TabPreviewCache.trimMemory(level) }
@@ -272,6 +258,35 @@ internal class TabSleepController(
                         snapshotManager.saveNormalSnapshot(flushEngine = true)
                     }
                 }
+            }
+        }
+    }
+
+    private fun suspendOldestInactiveBackgroundTabs(keepRecentCount: Int) {
+        scope.launch(Dispatchers.Main) {
+            val state = components.store.state
+            val selectedId = state.selectedTabId
+            val pipId = activePipTabId
+            val pinnedIds = TabMetaStore.pinnedIdsFlow.value
+            val lastAccessed = TabHistoryStore.lastAccessedFlow.value
+            val sortedCandidates = state.tabs
+                .filter { tab ->
+                    tab.id != selectedId &&
+                        tab.id != pipId &&
+                        tab.id !in pinnedIds &&
+                        tab.engineState.engineSession != null
+                }
+                .sortedBy { tab -> lastAccessed[tab.id] ?: tab.createdAt }
+            val toSuspend = if (keepRecentCount > 0 && sortedCandidates.size > keepRecentCount) {
+                sortedCandidates.dropLast(keepRecentCount)
+            } else if (keepRecentCount > 0) {
+                emptyList()
+            } else {
+                sortedCandidates
+            }
+            toSuspend.forEach { tab ->
+                setGeckoSessionActive(tab.engineState.engineSession, false)
+                components.store.dispatch(EngineAction.SuspendEngineSessionAction(tab.id))
             }
         }
     }

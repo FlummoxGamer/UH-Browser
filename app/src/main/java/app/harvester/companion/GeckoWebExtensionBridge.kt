@@ -450,6 +450,33 @@ object GeckoWebExtensionBridge {
         }
     }
 
+    fun pushWebSubtitleStyleConfig(ctx: Context? = appContext) {
+        val targetCtx = (ctx ?: appContext)?.applicationContext ?: return
+        val port = activeBridgePort ?: return
+        val enabled = SettingsPrefs.getBool(targetCtx, SettingsPrefs.K_WEB_SUB_OVERRIDE_ENABLED, false)
+        val fontScale = SettingsPrefs.getInt(targetCtx, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 100).coerceIn(70, 200)
+        val textColor = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_TEXT_COLOR, "white")
+        val bgStyle = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BG_STYLE, "pill")
+        val bottomOffset = SettingsPrefs.getInt(targetCtx, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8).coerceIn(0, 35)
+        val bypassHosts = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BYPASS_HOSTS, "")
+        val payload = JSONObject().apply {
+            put("action", "APPLY_WEB_SUBTITLE_STYLE")
+            put("enabled", enabled)
+            put("fontScale", fontScale)
+            put("textColor", textColor)
+            put("bgStyle", bgStyle)
+            put("bottomOffset", bottomOffset)
+            put("bypassHosts", bypassHosts)
+        }
+        mainHandler.post {
+            try {
+                port.postMessage(payload)
+            } catch (e: Exception) {
+                UHLog.w("media", "Failed pushing APPLY_WEB_SUBTITLE_STYLE: ${e.message}")
+            }
+        }
+    }
+
     private fun handleCaptureMessage(json: JSONObject) {
         when (json.optString("type")) {
             "CAPTURE_EXT_READY" -> CaptureStudioEngine.pushConfigToExtension()
@@ -527,6 +554,7 @@ object GeckoWebExtensionBridge {
             appContext?.let { ctx ->
                 privacyDelegate.syncInitialRules(ctx) { activeBridgePort }
                 userscriptDelegate.syncUserscriptRegistry(ctx) { activeBridgePort }
+                pushWebSubtitleStyleConfig(ctx)
             }
         }
 
@@ -541,6 +569,10 @@ object GeckoWebExtensionBridge {
 
             if (type == "MEDIA_STATE_UPDATE") {
                 UhMediaController.onWebMediaState(json)
+                return GeckoResult.fromValue(true)
+            }
+            if (type == "PIP_ISOLATION_ACK") {
+                UhMediaController.onPipIsolationAck()
                 return GeckoResult.fromValue(true)
             }
             if (type == "MEDIA_STREAM_DETECTED") {

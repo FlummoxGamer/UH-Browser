@@ -25,7 +25,9 @@ import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.UhSystemIconHelper
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import mozilla.components.browser.state.selector.selectedTab
 
 // --- Section: HomeIntentRouter ---
@@ -149,6 +151,7 @@ class HomePipController(
     private var lockedPipAspectRatio: android.util.Rational? = null
     @Volatile
     private var activePipTabId: String? = null
+    private var scopeRef: LifecycleCoroutineScope? = null
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -162,6 +165,7 @@ class HomePipController(
     }
 
     fun register(scope: LifecycleCoroutineScope) {
+        scopeRef = scope
         try {
             val filter = IntentFilter().apply {
                 addAction(ACTION_PIP_REPLAY_10)
@@ -299,7 +303,8 @@ class HomePipController(
         lockedPipAspectRatio = ratio
         activePipTabId = tab.id
         app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(tab.id)
-        // Hide browser chrome and isolate the video layer BEFORE entering PiP so the toolbar never flashes in PiP.
+        val needsFreshIsolation = !pipIsolationApplied
+        val ackBefore = UhMediaController.pipIsolationAckTick.value
         onPipChromeHidden(true)
         browserViewModel.setPipMode(true)
         applyIsolationIfChanged(true)
@@ -319,11 +324,21 @@ class HomePipController(
         }
 
         if (isManualRequest) {
-            val decor = activity.window?.decorView
-            if (decor != null) {
-                decor.postOnAnimation { decor.postDelayed({ enterNow() }, 24L) }
+            val activeScope = scopeRef
+            if (needsFreshIsolation && activeScope != null) {
+                activeScope.launch {
+                    withTimeoutOrNull(140L) {
+                        UhMediaController.pipIsolationAckTick.first { it > ackBefore }
+                    }
+                    enterNow()
+                }
             } else {
-                enterNow()
+                val decor = activity.window?.decorView
+                if (decor != null) {
+                    decor.postOnAnimation { enterNow() }
+                } else {
+                    enterNow()
+                }
             }
         } else {
             enterNow()

@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -14,16 +15,23 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -31,21 +39,27 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.HomeActivity
@@ -67,6 +81,8 @@ internal data class WebFsGestureHudState(
     val holdBoostLabel: String? = null,
     val gaugeMode: GaugeMode = GaugeMode.NONE,
     val gaugePercent: Int = 50,
+    val gaugeMaxPercent: Int = 100,
+    val gaugeSeq: Long = 0L,
     val seekPreviewMs: Long? = null,
     val seekDeltaMs: Long = 0L,
     val isTouchLocked: Boolean = false,
@@ -75,10 +91,10 @@ internal data class WebFsGestureHudState(
 )
 
 /**
- * Non-invasive touch gesture controller for webpage HTML5 fullscreen videos.
- * Supports two-finger pinch (Fit <-> Fill), left/right vertical swipes for brightness
- * and volume, optional outer-edge double-tap skip / hold-to-boost / horizontal seek,
- * Touch Lock, and waking the auto-hiding top-right fullscreen quick pill.
+ * Non-invasive touch and hardware-key gesture controller for webpage HTML5 fullscreen videos.
+ * Supports two-finger pinch (Fit <-> Fill), smooth continuous left/right vertical swipes for real
+ * brightness (0..100%) and unified volume + speaker-safe boost (0..200%), hardware Volume Up/Down
+ * boost stepping past system max, outer-edge double-tap skip, hold-to-boost, and horizontal seek.
  */
 object UhWebFullscreenGestureController {
 
@@ -87,11 +103,11 @@ object UhWebFullscreenGestureController {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var clearBadgeRunnable: Runnable? = null
+    private var clearGaugeRunnable: Runnable? = null
     private var holdBoostRunnable: Runnable? = null
 
     private var downX = 0f
     private var downY = 0f
-    private var lastY = 0f
     private var downTimeMs = 0L
     private var lastTapUpTimeMs = 0L
     private var lastTapUpX = 0f
@@ -106,7 +122,9 @@ object UhWebFullscreenGestureController {
     private var cancelledUnderlying = false
     private var preBoostRate = 1f
     private var dragSideBrightness = false
-    private var verticalAccum = 0f
+    private var dragStartY = 0f
+    private var dragStartPercent = 50
+    private var lastAppliedGaugePercent = -1
     private var horizBaseMs = 0L
     private var horizTargetMs = 0L
 
@@ -143,6 +161,50 @@ object UhWebFullscreenGestureController {
 
     fun showBadge(text: String) {
         showTransientBadge(text)
+    }
+
+    fun onHardwareVolumeKey(activity: HomeActivity, directionUp: Boolean): Boolean {
+        val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val snap = UhMediaController.state.value
+        val boostAllowed = snap.audioBoostSupported &&
+            SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_AUDIO_BOOST_ENABLED, true)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val curBoost = snap.audioBoostPercent.coerceIn(100, 200)
+
+        val resultingPct = if (directionUp) {
+            if (cur < max) {
+                val nextIdx = (cur + 1).coerceAtMost(max)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, nextIdx, 0)
+                ((nextIdx.toFloat() / max.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+            } else if (boostAllowed) {
+                val nextBoost = (curBoost + 10).coerceAtMost(200)
+                if (nextBoost != curBoost) UhMediaController.setWebAudioBoost(nextBoost)
+                nextBoost
+            } else {
+                100
+            }
+        } else {
+            if (curBoost > 100) {
+                val nextBoost = (curBoost - 10).coerceAtLeast(100)
+                UhMediaController.setWebAudioBoost(nextBoost)
+                nextBoost
+            } else {
+                val nextIdx = (cur - 1).coerceAtLeast(0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, nextIdx, 0)
+                ((nextIdx.toFloat() / max.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+            }
+        }
+
+        val curHud = _hudState.value
+        _hudState.value = curHud.copy(
+            gaugeMode = GaugeMode.VOLUME,
+            gaugePercent = resultingPct,
+            gaugeMaxPercent = if (boostAllowed || resultingPct > 100) 200 else 100,
+            gaugeSeq = curHud.gaugeSeq + 1L,
+        )
+        scheduleClearGauge()
+        return true
     }
 
     fun onDispatchTouchEvent(
@@ -247,12 +309,10 @@ object UhWebFullscreenGestureController {
                 pokeQuickPill()
                 downX = ev.rawX
                 downY = ev.rawY
-                lastY = downY
                 downTimeMs = ev.eventTime
                 activeVerticalDrag = false
                 activeHorizontalDrag = false
                 cancelledUnderlying = false
-                verticalAccum = 0f
 
                 if (holdBoostOn && downY > screenH * 0.18f && downY < screenH * 0.80f) {
                     val boostSpeed = SettingsPrefs.getString(activity, SettingsPrefs.K_VIDEO_HOLD_BOOST_SPEED, "2.0")
@@ -286,12 +346,18 @@ object UhWebFullscreenGestureController {
                 if (!activeVerticalDrag && !activeHorizontalDrag) {
                     val inTopOrBottomControlBand = downY < screenH * 0.16f || downY > screenH * 0.82f
                     if (!inTopOrBottomControlBand && swipeBrVolOn && abs(dy) > slopPx && abs(dy) > abs(dx) * 1.5f) {
-                        val onLeft = downX < screenW * 0.36f
-                        val onRight = downX > screenW * 0.64f
+                        val onLeft = downX < screenW * 0.42f
+                        val onRight = downX > screenW * 0.58f
                         if (onLeft || onRight) {
                             activeVerticalDrag = true
                             dragSideBrightness = onLeft
-                            lastY = ev.rawY
+                            dragStartY = ev.rawY
+                            dragStartPercent = if (onLeft) {
+                                readCurrentBrightnessPercent(activity)
+                            } else {
+                                readUnifiedVolumePercent(activity)
+                            }
+                            lastAppliedGaugePercent = dragStartPercent
                             emitCancelOnce(ev)
                         }
                     } else if (!inTopOrBottomControlBand && swipeSeekOn && abs(dx) > slopPx * 1.4f && abs(dx) > abs(dy) * 1.6f) {
@@ -304,16 +370,29 @@ object UhWebFullscreenGestureController {
                 }
 
                 if (activeVerticalDrag) {
-                    val stepDy = ev.rawY - lastY
-                    lastY = ev.rawY
-                    verticalAccum += -stepDy / screenH
-                    if (abs(verticalAccum) >= 0.025f) {
-                        val delta = verticalAccum
-                        verticalAccum = 0f
-                        val pct = if (dragSideBrightness) adjustBrightness(activity, delta) else adjustVolume(activity, delta)
-                        _hudState.value = _hudState.value.copy(
+                    val snap = UhMediaController.state.value
+                    val boostAllowed = !dragSideBrightness &&
+                        snap.audioBoostSupported &&
+                        SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_AUDIO_BOOST_ENABLED, true)
+                    val maxRange = if (dragSideBrightness) 100f else if (boostAllowed) 200f else 100f
+                    val travelPx = (screenH * 0.58f).coerceAtLeast(180f)
+                    val totalDragY = ev.rawY - dragStartY
+                    val target = (dragStartPercent + (-totalDragY / travelPx) * maxRange)
+                        .roundToInt()
+                        .coerceIn(if (dragSideBrightness) 1 else 0, maxRange.toInt())
+                    if (target != lastAppliedGaugePercent) {
+                        lastAppliedGaugePercent = target
+                        val appliedPct = if (dragSideBrightness) {
+                            setAbsoluteBrightnessPercent(activity, target)
+                        } else {
+                            setUnifiedVolumePercent(activity, target, boostAllowed)
+                        }
+                        val curHud = _hudState.value
+                        _hudState.value = curHud.copy(
                             gaugeMode = if (dragSideBrightness) GaugeMode.BRIGHTNESS else GaugeMode.VOLUME,
-                            gaugePercent = pct,
+                            gaugePercent = appliedPct,
+                            gaugeMaxPercent = maxRange.toInt(),
+                            gaugeSeq = curHud.gaugeSeq + 1L,
                         )
                     }
                     return true
@@ -416,11 +495,14 @@ object UhWebFullscreenGestureController {
     }
 
     private fun scheduleClearGauge() {
-        mainHandler.postDelayed({
+        clearGaugeRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
             if (!activeVerticalDrag) {
                 _hudState.value = _hudState.value.copy(gaugeMode = GaugeMode.NONE)
             }
-        }, 780L)
+        }
+        clearGaugeRunnable = r
+        mainHandler.postDelayed(r, 950L)
     }
 
     private fun cancelHoldTimer() {
@@ -430,6 +512,8 @@ object UhWebFullscreenGestureController {
 
     private fun resetGestureState(restoreBoost: Boolean, clearLock: Boolean) {
         cancelHoldTimer()
+        clearGaugeRunnable?.let { mainHandler.removeCallbacks(it) }
+        clearBadgeRunnable?.let { mainHandler.removeCallbacks(it) }
         if (restoreBoost && isHoldBoosting) {
             UhMediaController.setPlaybackRate(preBoostRate, persistPreference = false)
         }
@@ -444,32 +528,70 @@ object UhWebFullscreenGestureController {
         _hudState.value = WebFsGestureHudState(isTouchLocked = keepLock, quickPillVisible = !keepLock)
     }
 
-    private fun adjustBrightness(activity: HomeActivity, delta: Float): Int {
+    private fun readCurrentBrightnessPercent(activity: HomeActivity): Int {
         val lp = activity.window.attributes
-        val current = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.5f
-        val next = (current + delta).coerceIn(0.02f, 1f)
-        lp.screenBrightness = next
-        activity.window.attributes = lp
-        return (next * 100f).roundToInt()
+        if (lp.screenBrightness in 0f..1f) {
+            return (lp.screenBrightness * 100f).roundToInt().coerceIn(1, 100)
+        }
+        val sysRaw = runCatching {
+            Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        }.getOrDefault(128)
+        val resId = activity.resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+        val maxVal = runCatching {
+            if (resId != 0) activity.resources.getInteger(resId) else 255
+        }.getOrDefault(255)
+            .let { if (sysRaw > it) maxOf(sysRaw, 255) else it }
+            .coerceAtLeast(255)
+        return ((sysRaw.toFloat() / maxVal.toFloat()) * 100f).roundToInt().coerceIn(5, 100)
     }
 
-    private fun adjustVolume(activity: HomeActivity, delta: Float): Int {
+    private fun setAbsoluteBrightnessPercent(activity: HomeActivity, percent: Int): Int {
+        val clamped = percent.coerceIn(1, 100)
+        val lp = activity.window.attributes
+        lp.screenBrightness = (clamped / 100f).coerceIn(0.01f, 1f)
+        activity.window.attributes = lp
+        return clamped
+    }
+
+    private fun readUnifiedVolumePercent(activity: HomeActivity): Int {
         val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 50
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val next = (cur + (delta * max).roundToInt()).coerceIn(0, max)
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-        return ((next.toFloat() / max.toFloat()) * 100f).roundToInt()
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val sysPct = ((cur.toFloat() / max.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        val boost = UhMediaController.state.value.audioBoostPercent.coerceIn(100, 200)
+        return if (cur >= max && boost > 100) boost else sysPct
+    }
+
+    private fun setUnifiedVolumePercent(activity: HomeActivity, targetPercent: Int, boostAllowed: Boolean): Int {
+        val maxPct = if (boostAllowed) 200 else 100
+        val clamped = targetPercent.coerceIn(0, maxPct)
+        val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return clamped
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curBoost = UhMediaController.state.value.audioBoostPercent
+        if (clamped <= 100) {
+            val volIdx = ((clamped / 100f) * max).roundToInt().coerceIn(0, max)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, volIdx, 0)
+            if (curBoost != 100) {
+                UhMediaController.setWebAudioBoost(100)
+            }
+        } else {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+            if (curBoost != clamped) {
+                UhMediaController.setWebAudioBoost(clamped)
+            }
+        }
+        return clamped
     }
 }
 
-// --- Section: FullscreenQuickPillAndHud ---
+// --- Section: FullscreenCollapsibleStripAndHud ---
 
 /**
- * Monochrome fullscreen overlay providing:
- * 1. Auto-hiding top-right Quick Pill (Aspect, Lock, Speed/Boost, PiP, Rotate).
+ * Monochrome webpage HTML5 fullscreen overlay providing:
+ * 1. Mid-right collapsible vertical handle (draggable vertically along right edge) expanding into a
+ *    compact quick strip (Aspect, Lock, Speed & Boost, Subtitles, PiP, Rotate) synced with site HUD controls.
  * 2. Fullscreen Touch Lock shield blocking accidental taps until unlocked.
- * 3. Gesture HUD feedback (pinch aspect badges, brightness/volume gauges, hold boost).
+ * 3. Non-overlapping gesture feedback (top Slim Floating Pill Gauge, bottom-center status badge).
  */
 @Composable
 fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
@@ -487,19 +609,30 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
     val hud by UhWebFullscreenGestureController.hudState.collectAsState()
     val media by UhMediaController.state.collectAsState()
 
+    val showQuickStrip = SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_FS_QUICK_STRIP, true)
+    var stripExpanded by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
     var unlockPillVisible by remember { mutableStateOf(true) }
     var unlockPokeSeq by remember { mutableStateOf(0L) }
+    var stripYPct by remember {
+        mutableFloatStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_FS_STRIP_Y_PCT, 50).coerceIn(18, 82).toFloat())
+    }
 
-    LaunchedEffect(hud.quickPillVisible, hud.quickPillPokeSeq, speedMenuOpen, hud.isTouchLocked) {
-        if (hud.quickPillVisible && !speedMenuOpen && !hud.isTouchLocked) {
-            delay(3_600L)
+    val controlsVisible = hud.quickPillVisible || media.playerControlsVisible || !media.isPlaying || stripExpanded || speedMenuOpen
+
+    LaunchedEffect(hud.quickPillVisible, hud.quickPillPokeSeq, stripExpanded, speedMenuOpen, hud.isTouchLocked) {
+        if (!hud.isTouchLocked && !speedMenuOpen && (hud.quickPillVisible || stripExpanded)) {
+            delay(4_000L)
+            stripExpanded = false
             UhWebFullscreenGestureController.hideQuickPill()
         }
     }
 
     LaunchedEffect(hud.isTouchLocked, unlockPokeSeq) {
         if (hud.isTouchLocked) {
+            stripExpanded = false
+            speedMenuOpen = false
             unlockPillVisible = true
             delay(2_800L)
             unlockPillVisible = false
@@ -508,8 +641,11 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
 
     val aspectOrder = remember { listOf("fit", "fill", "stretch") }
     val normalizedAspect = UhWebVideoPrefs.normalizeAspect(media.aspectMode)
+    val density = LocalDensity.current
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val totalHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(240f)
+
         // Touch Lock shield consumes all taps, swipes, and pinches except the top-right Unlock pill.
         if (hud.isTouchLocked) {
             Box(
@@ -566,127 +702,201 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                     }
                 }
             }
-        } else {
-            // Auto-hiding top-right Quick Pill: Aspect, Lock, Speed (+Boost), PiP, Rotate.
+        } else if (showQuickStrip && !showSubtitleSheet) {
+            val anchorYPx = ((stripYPct / 100f) * totalHeightPx).coerceIn(totalHeightPx * 0.18f, totalHeightPx * 0.82f)
+            val panelHalfPx = with(density) { if (stripExpanded) 132.dp.toPx() else 28.dp.toPx() }
+            val topMarginPx = with(density) { 42.dp.toPx() }
+            val bottomMarginPx = totalHeightPx - with(density) { 42.dp.toPx() }
+            val offsetY = (anchorYPx - panelHalfPx)
+                .coerceIn(topMarginPx, (bottomMarginPx - panelHalfPx * 2f).coerceAtLeast(topMarginPx))
+                .roundToInt()
+
             AnimatedVisibility(
-                visible = hud.quickPillVisible || speedMenuOpen,
+                visible = controlsVisible,
                 enter = fadeIn() + scaleIn(initialScale = 0.94f),
                 exit = fadeOut() + scaleOut(targetScale = 0.94f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
                     .displayCutoutPadding()
-                    .padding(top = 12.dp, end = 12.dp),
+                    .offset { IntOffset(0, offsetY) },
             ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xB80E0E0E),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                    shadowElevation = 6.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(1.dp),
-                    ) {
-                        // 1. Aspect Mode (Fit -> Fill -> Stretch)
-                        IconButton(
-                            onClick = {
-                                val nextIdx = (aspectOrder.indexOf(normalizedAspect) + 1) % aspectOrder.size
-                                val nextMode = aspectOrder[nextIdx]
-                                UhMediaController.setAspectMode(nextMode)
-                                val label = when (nextMode) {
-                                    "fill" -> "Fill"
-                                    "stretch" -> "Stretch"
-                                    else -> "Fit"
-                                }
-                                UhWebFullscreenGestureController.showBadge(label)
+                if (!stripExpanded) {
+                    // Collapsed sleek draggable right-edge grip handle
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+                        color = Color(0xC20D0D0D),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.26f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .pointerInput(totalHeightPx) {
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val nextPct = (stripYPct + (dragAmount / totalHeightPx) * 100f).coerceIn(18f, 82f)
+                                        stripYPct = nextPct
+                                        UhWebFullscreenGestureController.pokeQuickPill()
+                                    },
+                                    onDragEnd = {
+                                        SettingsPrefs.setInt(
+                                            context,
+                                            SettingsPrefs.K_VIDEO_FS_STRIP_Y_PCT,
+                                            stripYPct.roundToInt().coerceIn(18, 82),
+                                        )
+                                    },
+                                )
+                            }
+                            .clickable {
+                                stripExpanded = true
                                 UhWebFullscreenGestureController.pokeQuickPill()
                             },
-                            modifier = Modifier.size(38.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier.width(20.dp).height(56.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                painter = uhIconPainter(UhIconId.UH_IC_VIDEO_ASPECT_24),
-                                contentDescription = "Aspect mode",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.88f)),
                             )
                         }
-
-                        // 2. Touch Lock
-                        IconButton(
-                            onClick = {
-                                speedMenuOpen = false
-                                UhWebFullscreenGestureController.setTouchLocked(true)
-                            },
-                            modifier = Modifier.size(38.dp),
+                    }
+                } else {
+                    // Expanded mid-right vertical strip: Aspect, Lock, Speed/Boost, Subtitles, PiP, Rotate
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xD90E0E0E),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.padding(end = 10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(
-                                painter = uhIconPainter(UhIconId.UH_IC_LOCK_OPEN),
-                                contentDescription = "Lock screen",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-
-                        // 3. Speed (+ Audio Boost & Global Default menu)
-                        Box {
+                            // 1. Aspect Mode (Fit -> Fill -> Stretch)
                             IconButton(
                                 onClick = {
-                                    speedMenuOpen = true
+                                    val nextIdx = (aspectOrder.indexOf(normalizedAspect) + 1) % aspectOrder.size
+                                    val nextMode = aspectOrder[nextIdx]
+                                    UhMediaController.setAspectMode(nextMode)
+                                    val label = when (nextMode) {
+                                        "fill" -> "Fill"
+                                        "stretch" -> "Stretch"
+                                        else -> "Fit"
+                                    }
+                                    UhWebFullscreenGestureController.showBadge("Aspect: $label")
+                                    stripExpanded = false
                                     UhWebFullscreenGestureController.pokeQuickPill()
                                 },
                                 modifier = Modifier.size(38.dp),
                             ) {
                                 Icon(
-                                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24),
-                                    contentDescription = "Speed & audio boost",
+                                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_ASPECT_24),
+                                    contentDescription = "Aspect mode",
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
 
-                            FullscreenSpeedBoostMenu(
-                                expanded = speedMenuOpen,
-                                onDismiss = {
+                            // 2. Touch Lock
+                            IconButton(
+                                onClick = {
                                     speedMenuOpen = false
+                                    stripExpanded = false
+                                    UhWebFullscreenGestureController.setTouchLocked(true)
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = uhIconPainter(UhIconId.UH_IC_LOCK_OPEN),
+                                    contentDescription = "Lock screen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            // 3. Speed & Audio Boost
+                            Box {
+                                IconButton(
+                                    onClick = {
+                                        speedMenuOpen = true
+                                        UhWebFullscreenGestureController.pokeQuickPill()
+                                    },
+                                    modifier = Modifier.size(38.dp),
+                                ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24),
+                                        contentDescription = "Speed and audio boost",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+
+                                FullscreenSpeedBoostMenu(
+                                    expanded = speedMenuOpen,
+                                    onDismiss = {
+                                        speedMenuOpen = false
+                                        UhWebFullscreenGestureController.pokeQuickPill()
+                                    },
+                                    media = media,
+                                    normalizedAspect = normalizedAspect,
+                                )
+                            }
+
+                            // 4. Web Subtitle Style
+                            IconButton(
+                                onClick = {
+                                    speedMenuOpen = false
+                                    stripExpanded = false
+                                    showSubtitleSheet = true
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_SUBTITLE_24),
+                                    contentDescription = "Subtitles style",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            // 5. Picture-in-Picture
+                            IconButton(
+                                onClick = {
+                                    speedMenuOpen = false
+                                    stripExpanded = false
+                                    activity?.requestWebPipOnly()
+                                },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24),
+                                    contentDescription = "Picture-in-Picture",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+
+                            // 6. Rotate orientation
+                            IconButton(
+                                onClick = {
+                                    stripExpanded = false
+                                    activity?.toggleFullscreenOrientation()
                                     UhWebFullscreenGestureController.pokeQuickPill()
                                 },
-                                media = media,
-                                normalizedAspect = normalizedAspect,
-                            )
-                        }
-
-                        // 4. Picture-in-Picture
-                        IconButton(
-                            onClick = {
-                                speedMenuOpen = false
-                                activity?.requestWebPipOnly()
-                            },
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                painter = uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24),
-                                contentDescription = "Picture-in-Picture",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-
-                        // 5. Rotate orientation
-                        IconButton(
-                            onClick = {
-                                activity?.toggleFullscreenOrientation()
-                                UhWebFullscreenGestureController.pokeQuickPill()
-                            },
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                painter = uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24),
-                                contentDescription = "Rotate screen",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(
+                                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_ROTATE_24),
+                                    contentDescription = "Rotate screen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -696,9 +906,9 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
         // Hold-boost indicator
         hud.holdBoostLabel?.let { lbl ->
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xCC000000),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xDC000000),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.34f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -724,8 +934,8 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
         hud.seekPreviewMs?.let { targetMs ->
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xCC000000),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                color = Color(0xDC000000),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Column(
@@ -743,35 +953,51 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
             }
         }
 
-        // Brightness / Volume vertical swipe gauges
+        // Top-center slim floating pill bar gauge for continuous brightness & 0..200% volume/boost
         if (hud.gaugeMode != GaugeMode.NONE && hud.seekPreviewMs == null) {
-            VerticalGestureGauge(
+            SlimGesturePillGauge(
                 mode = hud.gaugeMode,
                 percent = hud.gaugePercent,
+                maxPercent = hud.gaugeMaxPercent,
                 modifier = Modifier
-                    .align(if (hud.gaugeMode == GaugeMode.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
-                    .padding(horizontal = 24.dp),
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 56.dp),
             )
         }
 
-        // Transient center badge (Fit / Fill / Stretch / -10s / +10s / Screen Locked)
+        // Bottom-center non-overlapping status badge (never collides with center controls)
         hud.badgeText?.let { badge ->
             if (hud.seekPreviewMs == null && hud.gaugeMode == GaugeMode.NONE) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xCC000000),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
-                    modifier = Modifier.align(Alignment.Center),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xDC000000),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 86.dp),
                 ) {
                     Text(
                         text = badge,
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                 }
             }
+        }
+
+        if (showSubtitleSheet) {
+            UhWebSubtitleStyleSheet(
+                pageUrl = media.pageUrl,
+                isPrivate = media.isPrivate,
+                onDismiss = {
+                    showSubtitleSheet = false
+                    UhWebFullscreenGestureController.pokeQuickPill()
+                },
+            )
         }
     }
 }
@@ -812,12 +1038,36 @@ private fun FullscreenSpeedBoostMenu(
                 }
             }
 
-            Text(
-                text = if (media.audioBoostSupported) "Audio Boost" else "Audio Boost (site-restricted)",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (media.audioBoostSupported) "Volume Boost" else "Volume Boost (site-restricted)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "${media.audioBoostPercent}%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            if (media.audioBoostSupported) {
+                Slider(
+                    value = media.audioBoostPercent.toFloat().coerceIn(100f, 200f),
+                    onValueChange = { raw ->
+                        val snapped = ((raw.roundToInt() / 5) * 5).coerceIn(100, 200)
+                        if (snapped != media.audioBoostPercent) {
+                            UhMediaController.setWebAudioBoost(snapped)
+                        }
+                    },
+                    valueRange = 100f..200f,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(100, 125, 150, 200).forEach { pct ->
                     VideoOptionChip(

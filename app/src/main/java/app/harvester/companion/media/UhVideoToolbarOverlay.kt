@@ -95,6 +95,7 @@ fun UhWebVideoToolbar(
     var hiddenForSessionKey by remember { mutableStateOf("") }
     var hiddenHostsVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
 
     val sessionKey = "${media.tabId}|${media.pageUrl}"
     var hasUserDragged by remember(sessionKey) { mutableStateOf(false) }
@@ -316,11 +317,20 @@ fun UhWebVideoToolbar(
                                     )
                                     hiddenHostsVersion++
                                 },
+                                onOpenSubtitleStyle = { showSubtitleSheet = true },
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (showSubtitleSheet) {
+            UhWebSubtitleStyleSheet(
+                pageUrl = tabUrl.ifBlank { media.pageUrl },
+                isPrivate = media.isPrivate,
+                onDismiss = { showSubtitleSheet = false },
+            )
         }
     }
 }
@@ -337,6 +347,7 @@ private fun UhWebVideoOverflowMenu(
     onResetPosition: () -> Unit,
     onHideForVideo: () -> Unit,
     onHideOnHost: () -> Unit,
+    onOpenSubtitleStyle: () -> Unit,
 ) {
     val context = LocalContext.current
     val normalizedAspect = UhWebVideoPrefs.normalizeAspect(media.aspectMode)
@@ -480,6 +491,20 @@ private fun UhWebVideoOverflowMenu(
                 },
             )
         }
+        DropdownMenuItem(
+            text = { Text("Web Subtitle Style") },
+            leadingIcon = {
+                Icon(
+                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_SUBTITLE_24),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onOpenSubtitleStyle()
+            },
+        )
         DropdownMenuItem(
             text = { Text("Video Options") },
             onClick = {

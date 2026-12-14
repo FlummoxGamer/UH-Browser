@@ -151,6 +151,16 @@ class VideoOptionsActivity : AppCompatActivity() {
                         }
                         UhSettingsDivider()
                         SettingsSwitchRow(
+                            title = "Show Fullscreen Quick Strip",
+                            subtitle = "Collapsible right-edge strip with Aspect, Lock, Speed, Subtitles, PiP & Rotate",
+                            key = SettingsPrefs.K_VIDEO_FS_QUICK_STRIP,
+                            default = true,
+                            iconRes = UhIconId.UH_IC_VIDEO_ASPECT_24,
+                            insideCard = true,
+                        )
+                        FullscreenStripPreviewCard()
+                        UhSettingsDivider()
+                        SettingsSwitchRow(
                             title = "Auto-Rotate Fullscreen Video",
                             subtitle = "Rotate wide videos to landscape and keep vertical videos in portrait",
                             key = SettingsPrefs.K_VIDEO_AUTO_ROTATE,
@@ -493,6 +503,133 @@ private fun VideoToolbarPreviewCard() {
         Spacer(Modifier.height(8.dp))
         Text(
             text = "Display a translucent floating toolbar when interacting with or playing webpage videos. Hold and drag to reposition.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun FullscreenStripPreviewCard() {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Collapsed state preview
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ComposeColor(0xFF14161A)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(ComposeColor(0xFF2B2E35)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_PLAY_24), null, tint = ComposeColor(0xFF14161A), modifier = Modifier.size(16.dp))
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp),
+                            color = ComposeColor(0xCC0D0D0D),
+                            border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(12.dp)
+                                .height(42.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(20.dp)
+                                        .clip(CircleShape)
+                                        .background(ComposeColor.White.copy(alpha = 0.85f)),
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Collapsed edge handle",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Expanded strip preview
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ComposeColor(0xFF14161A)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(ComposeColor(0xFF2B2E35)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_PLAY_24), null, tint = ComposeColor(0xFF14161A), modifier = Modifier.size(16.dp))
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ComposeColor(0xD90E0E0E),
+                            border = BorderStroke(1.dp, ComposeColor.White.copy(alpha = 0.24f)),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 6.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 5.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_ASPECT_24), null, tint = ComposeColor.White, modifier = Modifier.size(10.dp))
+                                Icon(uhIconPainter(UhIconId.UH_IC_LOCK_OPEN), null, tint = ComposeColor.White, modifier = Modifier.size(10.dp))
+                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), null, tint = ComposeColor.White, modifier = Modifier.size(10.dp))
+                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SUBTITLE_24), null, tint = ComposeColor.White, modifier = Modifier.size(10.dp))
+                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), null, tint = ComposeColor.White, modifier = Modifier.size(10.dp))
+                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_ROTATE_24), null, tint = ComposeColor.White, modifier = Modifier.size(10.dp))
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Expanded control strip",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Syncs with fullscreen player controls and auto-collapses back to the right edge. Drag vertically to adjust placement.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

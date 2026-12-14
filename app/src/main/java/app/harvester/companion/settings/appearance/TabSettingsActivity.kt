@@ -73,7 +73,7 @@ class TabSettingsActivity : AppCompatActivity() {
 
                 var showSleepPicker by remember { mutableStateOf(false) }
                 var sleepSeconds by remember {
-                    mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_TAB_SLEEP_SECONDS, 120))
+                    mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_TAB_SLEEP_SECONDS, 0))
                 }
                 var showInactivePicker by remember { mutableStateOf(false) }
                 var inactiveDays by remember {

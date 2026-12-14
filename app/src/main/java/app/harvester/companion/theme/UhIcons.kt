@@ -182,6 +182,12 @@ object UhIconId {
     const val UH_IC_VIDEO_ASPECT_24 = -1163
     const val UH_IC_VIDEO_SUBTITLE_STYLE_24 = -1164
     const val UH_IC_CAPTURE_VPN_24 = -1165
+    const val UH_IC_VIDEO_TRACKS_24 = -1166
+    const val UH_IC_VIDEO_BG_AUDIO_24 = -1167
+    const val UH_IC_VIDEO_EQ_24 = -1168
+    const val UH_IC_VIDEO_AB_LOOP_24 = -1169
+    const val UH_IC_VIDEO_ROTATE_24 = -1170
+    const val UH_IC_VIDEO_SUBTITLE_24 = -1171
 }
 
 // --- Section: UhIconPainter ---

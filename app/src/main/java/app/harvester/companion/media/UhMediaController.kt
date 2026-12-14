@@ -68,6 +68,8 @@ data class UhMediaSnapshot(
     val hasVideo: Boolean = false,
     val videoReady: Boolean = false,
     val isDocumentFullscreen: Boolean = false,
+    val isInPipMode: Boolean = false,
+    val playerControlsVisible: Boolean = true,
     val videoRect: NormalizedVideoRect? = null,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
@@ -142,8 +144,28 @@ object UhMediaController {
     @Volatile
     private var lastAppliedPrefSessionKey: String = ""
 
+    @Volatile
+    private var pipActiveFlag: Boolean = false
+
+    private val _pipIsolationAckTick = MutableStateFlow(0L)
+    val pipIsolationAckTick: StateFlow<Long> = _pipIsolationAckTick.asStateFlow()
+
     private val _state = MutableStateFlow(UhMediaSnapshot())
     val state: StateFlow<UhMediaSnapshot> = _state.asStateFlow()
+
+    fun setPipActive(inPip: Boolean) {
+        pipActiveFlag = inPip
+        val cur = _state.value
+        if (cur.isActive) {
+            publishSnapshot(cur.copy(isInPipMode = inPip, updatedAtMs = System.currentTimeMillis()))
+        } else if (cur.isInPipMode != inPip) {
+            _state.update { it.copy(isInPipMode = inPip) }
+        }
+    }
+
+    fun onPipIsolationAck() {
+        _pipIsolationAckTick.value = System.currentTimeMillis()
+    }
 
     fun init(ctx: Context, store: BrowserStore) {
         if (!initialized.compareAndSet(false, true)) return
@@ -381,6 +403,7 @@ object UhMediaController {
             hasVideo = json.optBoolean("hasVideo", false),
             videoReady = json.optBoolean("videoReady", json.optBoolean("hasVideo", false)),
             isDocumentFullscreen = json.optBoolean("isDocumentFullscreen", false),
+            playerControlsVisible = json.optBoolean("playerControlsVisible", true),
             videoRect = rect,
             durationMs = if (durSec.isFinite() && durSec > 0.0) (durSec * 1000.0).toLong() else 0L,
             positionMs = if (posSec.isFinite() && posSec >= 0.0) (posSec * 1000.0).toLong() else 0L,
@@ -503,11 +526,18 @@ object UhMediaController {
     }
 
     private fun publishSnapshot(snapshot: UhMediaSnapshot) {
-        val prev = _state.value
-        _state.value = snapshot
+        val normalized = if (snapshot.isInPipMode == pipActiveFlag) {
+            snapshot
+        } else {
+            snapshot.copy(isInPipMode = pipActiveFlag)
+        }
+        _state.value = normalized
+        // When the service is already running, its live StateFlow collector renders the
+        // updated notification immediately without risking Android 12+ background startService errors.
+        if (UhMediaSessionService.isRunning) return
         val ctx = appContext ?: return
         try {
-            val useForegroundStart = snapshot.isPlaying && !prev.isPlaying
+            val useForegroundStart = normalized.isPlaying || normalized.isInPipMode
             val intent = Intent(ctx, UhMediaSessionService::class.java).apply {
                 action = UhMediaSessionService.ACTION_SYNC_STATE
                 putExtra(UhMediaSessionService.EXTRA_STARTED_IN_FOREGROUND, useForegroundStart)
@@ -518,7 +548,7 @@ object UhMediaController {
                 ctx.startService(intent)
             }
         } catch (e: Exception) {
-            UHLog.w("media", "Failed notifying UhMediaSessionService: ${e.message}")
+            UHLog.w("media", "Failed starting UhMediaSessionService: ${e.message}")
         }
     }
 
@@ -526,12 +556,6 @@ object UhMediaController {
         val cur = _state.value
         if (!cur.isActive || cur.isPrivate || cur.isNativePlayer) return
         _state.update { it.copy(artworkBitmap = bitmap, updatedAtMs = System.currentTimeMillis()) }
-        val ctx = appContext ?: return
-        try {
-            ctx.startService(Intent(ctx, UhMediaSessionService::class.java).apply {
-                action = UhMediaSessionService.ACTION_SYNC_STATE
-            })
-        } catch (_: Exception) {}
     }
 
     private fun fetchArtworkAsync(url: String) {

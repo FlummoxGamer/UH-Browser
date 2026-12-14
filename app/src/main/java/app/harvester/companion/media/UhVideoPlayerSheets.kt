@@ -74,6 +74,8 @@ internal fun PlayerModalHost(
     audioBoostEnabled: Boolean,
     audioBoostPercent: Int,
     audioDelayMs: Long,
+    monoDownmix: Boolean,
+    dialogueBoost: Boolean,
     eqEnabled: Boolean,
     eqPreset: EqPreset,
     eqBands: List<EqBandUi>,
@@ -88,6 +90,8 @@ internal fun PlayerModalHost(
     onUpdateSubtitleConfig: (PlayerSubtitleConfig) -> Unit,
     onSetAudioBoostPercent: (Int) -> Unit,
     onSetAudioDelayMs: (Long) -> Unit,
+    onToggleMonoDownmix: (Boolean) -> Unit,
+    onToggleDialogueBoost: (Boolean) -> Unit,
     onToggleEqEnabled: (Boolean) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
     onSetEqBandLevel: (Int, Int) -> Unit,
@@ -101,7 +105,6 @@ internal fun PlayerModalHost(
     onSetAspectMode: (String) -> Unit,
     onSetZoomScale: (Float) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
-    onShare: () -> Unit,
     onOpenCustomize: () -> Unit,
 ) {
     when (activeSheet) {
@@ -119,7 +122,6 @@ internal fun PlayerModalHost(
                     onNavigate = onNavigateSheet,
                     onToggleRepeatOne = onToggleRepeatOne,
                     onPlayAsAudio = onPlayAsAudio,
-                    onShare = onShare,
                     onOpenCustomize = onOpenCustomize,
                 )
             }
@@ -137,10 +139,14 @@ internal fun PlayerModalHost(
             eqBands = eqBands,
             audioBoostEnabled = audioBoostEnabled,
             audioBoostPercent = audioBoostPercent,
+            monoDownmix = monoDownmix,
+            dialogueBoost = dialogueBoost,
             onToggleEqEnabled = onToggleEqEnabled,
             onSelectEqPreset = onSelectEqPreset,
             onSetEqBandLevel = onSetEqBandLevel,
             onSetAudioBoostPercent = onSetAudioBoostPercent,
+            onToggleMonoDownmix = onToggleMonoDownmix,
+            onToggleDialogueBoost = onToggleDialogueBoost,
             onDismiss = onDismiss,
         )
 
@@ -154,10 +160,25 @@ internal fun PlayerModalHost(
             audioTracks = audioTracks,
             subtitleTracks = subtitleTracks,
             subtitleConfig = subtitleConfig,
+            audioBoostEnabled = audioBoostEnabled,
+            audioBoostPercent = audioBoostPercent,
+            audioDelayMs = audioDelayMs,
+            monoDownmix = monoDownmix,
+            dialogueBoost = dialogueBoost,
+            eqEnabled = eqEnabled,
+            eqPreset = eqPreset,
+            eqBands = eqBands,
             onSelectTrack = onSelectTrack,
             onLoadLocalSubtitle = onLoadLocalSubtitle,
             onClearLocalSubtitle = onClearLocalSubtitle,
             onUpdateSubtitleConfig = onUpdateSubtitleConfig,
+            onSetAudioBoostPercent = onSetAudioBoostPercent,
+            onSetAudioDelayMs = onSetAudioDelayMs,
+            onToggleMonoDownmix = onToggleMonoDownmix,
+            onToggleDialogueBoost = onToggleDialogueBoost,
+            onToggleEqEnabled = onToggleEqEnabled,
+            onSelectEqPreset = onSelectEqPreset,
+            onSetEqBandLevel = onSetEqBandLevel,
             onDismiss = onDismiss,
         )
 
@@ -223,7 +244,6 @@ private fun PlayerToolsGridContent(
     onNavigate: (PlayerSheetMode) -> Unit,
     onToggleRepeatOne: () -> Unit,
     onPlayAsAudio: () -> Unit,
-    onShare: () -> Unit,
     onOpenCustomize: () -> Unit,
 ) {
     val tiles = listOf(
@@ -235,7 +255,7 @@ private fun PlayerToolsGridContent(
             onClick = { onNavigate(PlayerSheetMode.SPEED) },
         ),
         ToolTileSpec(
-            iconId = UhIconId.UH_IC_VIDEO_AUDIO_24,
+            iconId = UhIconId.UH_IC_VIDEO_EQ_24,
             label = "Equalizer",
             badge = if (audioBoostPercent > 100) "${audioBoostPercent}%" else if (eqEnabled) "On" else "",
             active = eqEnabled || audioBoostPercent > 100,
@@ -249,8 +269,8 @@ private fun PlayerToolsGridContent(
             onClick = { onNavigate(PlayerSheetMode.AUDIO_DELAY) },
         ),
         ToolTileSpec(
-            iconId = UhIconId.UH_IC_CAPTURE_SUBTITLES_24,
-            label = "Tracks & CC",
+            iconId = UhIconId.UH_IC_VIDEO_TRACKS_24,
+            label = "Tracks",
             onClick = { onNavigate(PlayerSheetMode.TRACKS) },
         ),
         ToolTileSpec(
@@ -266,21 +286,22 @@ private fun PlayerToolsGridContent(
             onClick = { onNavigate(PlayerSheetMode.JUMP_TIME) },
         ),
         ToolTileSpec(
-            iconId = UhIconId.UH_IC_VIDEO_LOOP_24,
-            label = "A-B Repeat",
+            iconId = UhIconId.UH_IC_VIDEO_AB_LOOP_24,
+            label = "A-B Loop",
             badge = if (abLoop.isActive) "Active" else "",
             active = abLoop.isActive,
             onClick = { onNavigate(PlayerSheetMode.AB_LOOP) },
         ),
         ToolTileSpec(
             iconId = UhIconId.UH_IC_RELOAD_24,
-            label = if (repeatOne) "Repeat: One" else "Repeat: Off",
+            label = "Repeat",
+            badge = if (repeatOne) "One" else "Off",
             active = repeatOne,
             onClick = onToggleRepeatOne,
         ),
         ToolTileSpec(
-            iconId = UhIconId.UH_IC_FILE_AUDIO_24,
-            label = "Play as Audio",
+            iconId = UhIconId.UH_IC_VIDEO_BG_AUDIO_24,
+            label = "Bg Audio",
             onClick = onPlayAsAudio,
         ),
         ToolTileSpec(
@@ -289,11 +310,6 @@ private fun PlayerToolsGridContent(
             badge = if (zoomScale > 1.05f) UhPlayerMathHelper.formatZoomScale(zoomScale) else "",
             active = zoomScale > 1.05f,
             onClick = { onNavigate(PlayerSheetMode.ZOOM_ASPECT) },
-        ),
-        ToolTileSpec(
-            iconId = UhIconId.UH_IC_SHARE_24,
-            label = "Share",
-            onClick = onShare,
         ),
         ToolTileSpec(
             iconId = UhIconId.UH_IC_VIDEO_CUSTOMIZE_24,
@@ -352,6 +368,9 @@ private fun PlayerToolsGridContent(
                         }
                     }
                 }
+                repeat(3 - rowTiles.size) {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
     }
@@ -367,7 +386,13 @@ fun SubtitleOverlayText(
     modifier: Modifier = Modifier,
 ) {
     val baseSp = if (inPip) 11f else 16f
-    val fontSizeSp = (baseSp * (config.fontScalePercent.coerceIn(70, 180) / 100f)).sp
+    val fontSizeSp = (baseSp * (config.fontScalePercent.coerceIn(60, 200) / 100f)).sp
+    val textColor = when (config.textColor) {
+        "yellow" -> Color(0xFFFFEA61)
+        "cyan" -> Color(0xFF7DF9FF)
+        "green" -> Color(0xFF98FB98)
+        else -> Color.White
+    }
     val bgColor = when (config.bgStyle) {
         "solid" -> Color(0xEC000000)
         "pill" -> Color(0x9E000000)
@@ -385,7 +410,7 @@ fun SubtitleOverlayText(
     ) {
         Text(
             text = text,
-            color = Color.White,
+            color = textColor,
             style = TextStyle(
                 fontSize = fontSizeSp,
                 fontWeight = FontWeight.Medium,
@@ -401,48 +426,67 @@ fun SubtitleOverlayText(
     }
 }
 
+/**
+ * Slim floating monochrome pill bar with icon, smooth horizontal progress track, and live percentage.
+ * Supports 0..100% for brightness and seamless 0..200% for volume + speaker-safe boost.
+ */
 @Composable
-internal fun VerticalGestureGauge(
+internal fun SlimGesturePillGauge(
     mode: GaugeMode,
     percent: Int,
+    maxPercent: Int = if (mode == GaugeMode.VOLUME && percent > 100) 200 else 100,
     modifier: Modifier = Modifier,
 ) {
+    val safeMax = maxPercent.coerceAtLeast(100)
+    val clamped = percent.coerceIn(0, safeMax)
+    val isBoosted = mode == GaugeMode.VOLUME && clamped > 100
+    val iconId = when {
+        mode == GaugeMode.BRIGHTNESS -> UhIconId.UH_IC_VIDEO_BRIGHTNESS_24
+        clamped == 0 -> UhIconId.UH_IC_VOLUME_OFF_24
+        else -> UhIconId.UH_IC_VOLUME_ON_24
+    }
+    val fillFraction = (clamped.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
+
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color(0xCC000000),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xDC000000),
+        border = BorderStroke(1.dp, if (isBoosted) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.24f)),
         modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                painter = uhIconPainter(
-                    if (mode == GaugeMode.BRIGHTNESS) UhIconId.UH_IC_VIDEO_BRIGHTNESS_24 else UhIconId.UH_IC_VOLUME_ON_24,
-                ),
+                painter = uhIconPainter(iconId),
                 contentDescription = null,
                 tint = Color.White,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
             Box(
                 modifier = Modifier
-                    .width(5.dp)
-                    .height(104.dp)
+                    .width(126.dp)
+                    .height(5.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.24f)),
-                contentAlignment = Alignment.BottomCenter,
+                    .background(Color.White.copy(alpha = 0.22f)),
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight((percent.coerceIn(0, 100) / 100f))
+                        .fillMaxHeight()
+                        .fillMaxWidth(fillFraction)
                         .clip(RoundedCornerShape(4.dp))
                         .background(Color.White),
                 )
             }
-            Text("$percent%", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (isBoosted) "$clamped%" else "$clamped%",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = if (isBoosted) FontWeight.Bold else FontWeight.SemiBold,
+                modifier = Modifier.width(38.dp),
+                textAlign = TextAlign.End,
+            )
         }
     }
 }
@@ -471,6 +515,66 @@ internal fun MonochromeActionChip(
                 fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             )
+        }
+    }
+}
+
+/**
+ * Neutral permanent button name paired with a subtle compact state tag (e.g., "Quality · Auto", "Speed · 1.5x").
+ */
+@Composable
+internal fun MonochromeTaggedChip(
+    label: String,
+    tag: String = "",
+    iconId: Int? = null,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) Color.White else Color(0x99000000),
+        border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.22f)),
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (iconId != null) {
+                Icon(
+                    painter = uhIconPainter(iconId),
+                    contentDescription = null,
+                    tint = if (active) Color.Black else Color.White,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = label,
+                color = if (active) Color.Black else Color.White,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+            if (tag.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (active) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.16f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = tag,
+                        color = if (active) Color.Black else Color.White.copy(alpha = 0.90f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }
@@ -508,7 +612,12 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
 }
 
 @Composable
-internal fun PickerChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun PickerChoiceRow(
+    label: String,
+    selected: Boolean,
+    subtitle: String = "",
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -519,13 +628,23 @@ internal fun PickerChoiceRow(label: String, selected: Boolean, onClick: () -> Un
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.82f),
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 13.sp,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                color = if (selected) Color.White else Color.White.copy(alpha = 0.86f),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 13.sp,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = Color.White.copy(alpha = 0.56f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (selected) {
             Icon(uhIconPainter(UhIconId.UH_IC_CHECK_24), contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
         }

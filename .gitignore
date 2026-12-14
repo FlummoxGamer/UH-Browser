@@ -1,0 +1,25 @@
+# Gradle & Build Artifacts
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+.externalNativeBuild/
+
+# AI Studio & IDE Metadata
+.aistudio/
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Local & Signing Secrets
+local.properties
+debug.keystore.base64
+*.jks
+*.keystore
+
+# Crash Dumps & OS Files
+*.hprof
+.DS_Store
+Thumbs.db

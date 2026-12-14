@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import androidx.activity.SystemBarStyle
@@ -43,6 +44,8 @@ import app.harvester.companion.home.host.UhRoute
 import app.harvester.companion.home.host.resolveHomeSystemBarOverrides
 import app.harvester.companion.library.bookmarks.BookmarksScreen
 import app.harvester.companion.library.history.HistoryScreen
+import app.harvester.companion.media.UhMediaController
+import app.harvester.companion.media.UhWebFullscreenGestureController
 import app.harvester.companion.privacy.UhPrivacyController
 import app.harvester.companion.settings.update.UpdateAvailableBottomSheet
 import app.harvester.companion.splash.ComposeSplashScreen
@@ -134,6 +137,7 @@ class HomeActivity : AppCompatActivity() {
         )
         pipController = HomePipController(this, browserViewModel) { hidden ->
             isInPipMode = hidden
+            UhMediaController.setPipActive(hidden)
         }.also { it.register(lifecycleScope) }
         warmupCoordinator = StartupWarmupCoordinator(
             activity = this,
@@ -359,7 +363,7 @@ class HomeActivity : AppCompatActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
         if (isHtml5Fs && !isInPipMode) {
-            if (app.harvester.companion.media.UhWebFullscreenGestureController.onDispatchTouchEvent(
+            if (UhWebFullscreenGestureController.onDispatchTouchEvent(
                     activity = this,
                     ev = ev,
                     isHtml5Fullscreen = true,
@@ -468,9 +472,33 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::windowController.isInitialized) {
+            windowController.reapplyImmersiveIfFullscreen()
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
+        if (isHtml5Fs && !isInPipMode &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if (UhWebFullscreenGestureController.onHardwareVolumeKey(
+                    activity = this,
+                    directionUp = keyCode == KeyEvent.KEYCODE_VOLUME_UP,
+                )
+            ) {
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+        UhMediaController.setPipActive(isInPictureInPictureMode)
         if (::pipController.isInitialized) pipController.onPipModeChanged(isInPictureInPictureMode)
     }
 

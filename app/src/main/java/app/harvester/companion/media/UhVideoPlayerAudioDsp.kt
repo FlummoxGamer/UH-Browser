@@ -1,60 +1,196 @@
 package app.harvester.companion.media
 
 import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.tanh
 
-// --- Section: AudioBoostController ---
+// --- Section: SoftwarePcmGainAndSafetyLimiter ---
 
-internal class UhAudioBoostController {
-    private var enhancer: LoudnessEnhancer? = null
-    private var attachedSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private var currentPercent: Int = 100
+/**
+ * Speaker-safe software PCM audio processor providing 100%-200% loudness boost,
+ * optional mono downmix, and optional dialogue clarity boost with C1-continuous
+ * soft-clipping limiting so audio never clips harshly or harms device speakers.
+ */
+@UnstableApi
+internal class UhPcmGainLimiterProcessor : BaseAudioProcessor() {
 
-    fun attach(audioSessionId: Int) {
-        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
-        if (attachedSessionId == audioSessionId && enhancer != null) {
-            applyPercent(currentPercent)
+    @Volatile
+    private var boostPercent: Int = 100
+
+    @Volatile
+    private var monoDownmix: Boolean = false
+
+    @Volatile
+    private var dialogueBoost: Boolean = false
+
+    private var channelCount: Int = 2
+    private var encoding: Int = C.ENCODING_PCM_16BIT
+    private var currentGain: Float = 1.0f
+    private var hpAlpha: Float = 0.98f
+    private var prevIn: FloatArray = FloatArray(2)
+    private var prevOut: FloatArray = FloatArray(2)
+    private var frameScratch: FloatArray = FloatArray(8)
+
+    fun setBoostPercent(percent: Int) {
+        boostPercent = percent.coerceIn(100, 200)
+    }
+
+    fun setMonoDownmix(enabled: Boolean) {
+        monoDownmix = enabled
+    }
+
+    fun setDialogueBoost(enabled: Boolean) {
+        dialogueBoost = enabled
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
+            inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT
+        ) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        encoding = inputAudioFormat.encoding
+        val sr = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        hpAlpha = exp(-2.0 * PI * 140.0 / sr.toDouble()).toFloat().coerceIn(0.85f, 0.995f)
+        if (prevIn.size < channelCount) {
+            prevIn = FloatArray(channelCount)
+            prevOut = FloatArray(channelCount)
+        }
+        if (frameScratch.size < channelCount) {
+            frameScratch = FloatArray(channelCount)
+        }
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining == 0) return
+
+        val pct = boostPercent
+        val mono = monoDownmix && channelCount >= 2
+        val voice = dialogueBoost
+        val baseGain = 1.0f + ((pct - 100) / 100f) * 1.5f
+        val targetGain = if (voice) baseGain * 1.22f else baseGain
+
+        // Fast zero-overhead pass-through when all DSP stages are idle.
+        if (pct <= 100 && !mono && !voice && abs(currentGain - 1.0f) < 0.001f) {
+            currentGain = 1.0f
+            val out = replaceOutputBuffer(remaining)
+            out.put(inputBuffer)
+            out.flip()
             return
         }
-        release()
-        attachedSessionId = audioSessionId
-        runCatching {
-            enhancer = LoudnessEnhancer(audioSessionId).also {
-                it.setTargetGain(percentToMillibels(currentPercent))
-                it.enabled = currentPercent > 100
+
+        val ch = channelCount
+        val out = replaceOutputBuffer(remaining)
+        if (encoding == C.ENCODING_PCM_16BIT) {
+            val bytesPerFrame = ch * 2
+            val frameCount = remaining / bytesPerFrame
+            for (f in 0 until frameCount) {
+                currentGain += (targetGain - currentGain) * 0.0025f
+                if (mono) {
+                    var sum = 0f
+                    for (c in 0 until ch) {
+                        sum += inputBuffer.getShort().toFloat() / 32768f
+                    }
+                    var sample = sum / ch.toFloat()
+                    if (voice) {
+                        val hp = hpAlpha * (prevOut[0] + sample - prevIn[0])
+                        prevIn[0] = sample
+                        prevOut[0] = hp
+                        sample = hp
+                    }
+                    val limited = softLimit(sample * currentGain)
+                    val s16 = (limited * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+                    for (c in 0 until ch) {
+                        out.putShort(s16)
+                    }
+                } else {
+                    for (c in 0 until ch) {
+                        var sample = inputBuffer.getShort().toFloat() / 32768f
+                        if (voice) {
+                            val hp = hpAlpha * (prevOut[c] + sample - prevIn[c])
+                            prevIn[c] = sample
+                            prevOut[c] = hp
+                            sample = hp
+                        }
+                        val limited = softLimit(sample * currentGain)
+                        val s16 = (limited * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+                        out.putShort(s16)
+                    }
+                }
             }
-        }.onFailure {
-            enhancer = null
+            while (inputBuffer.hasRemaining()) {
+                out.put(inputBuffer.get())
+            }
+        } else {
+            val bytesPerFrame = ch * 4
+            val frameCount = remaining / bytesPerFrame
+            for (f in 0 until frameCount) {
+                currentGain += (targetGain - currentGain) * 0.0025f
+                if (mono) {
+                    var sum = 0f
+                    for (c in 0 until ch) {
+                        sum += inputBuffer.getFloat()
+                    }
+                    var sample = sum / ch.toFloat()
+                    if (voice) {
+                        val hp = hpAlpha * (prevOut[0] + sample - prevIn[0])
+                        prevIn[0] = sample
+                        prevOut[0] = hp
+                        sample = hp
+                    }
+                    val limited = softLimit(sample * currentGain)
+                    for (c in 0 until ch) {
+                        out.putFloat(limited)
+                    }
+                } else {
+                    for (c in 0 until ch) {
+                        var sample = inputBuffer.getFloat()
+                        if (voice) {
+                            val hp = hpAlpha * (prevOut[c] + sample - prevIn[c])
+                            prevIn[c] = sample
+                            prevOut[c] = hp
+                            sample = hp
+                        }
+                        out.putFloat(softLimit(sample * currentGain))
+                    }
+                }
+            }
+            while (inputBuffer.hasRemaining()) {
+                out.put(inputBuffer.get())
+            }
         }
+        out.flip()
     }
 
-    fun applyPercent(percent: Int) {
-        currentPercent = percent.coerceIn(100, 200)
-        val fx = enhancer ?: return
-        runCatching {
-            fx.setTargetGain(percentToMillibels(currentPercent))
-            fx.enabled = currentPercent > 100
-        }
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        prevIn.fill(0f)
+        prevOut.fill(0f)
     }
 
-    fun release() {
-        runCatching { enhancer?.release() }
-        enhancer = null
-        attachedSessionId = C.AUDIO_SESSION_ID_UNSET
+    override fun onReset() {
+        prevIn.fill(0f)
+        prevOut.fill(0f)
+        currentGain = 1.0f
     }
 
-    companion object {
-        fun percentToMillibels(percent: Int): Int {
-            val clamped = percent.coerceIn(100, 200)
-            return (clamped - 100) * 10
-        }
+    private fun softLimit(x: Float): Float {
+        val ax = abs(x)
+        if (ax <= 0.75f) return x
+        val excess = ax - 0.75f
+        val limited = 0.75f + 0.22f * tanh((excess / 0.22f).toDouble()).toFloat()
+        return if (x >= 0f) limited else -limited
     }
 }
 

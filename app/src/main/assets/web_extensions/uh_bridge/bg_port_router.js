@@ -78,7 +78,8 @@
         const broadcastAll = (
             msg.action === "APPLY_GLOBAL_ZOOM" ||
             msg.action === "SET_PIP_ISOLATION" ||
-            msg.action === "CANCEL_ONLINE_TRANSLATION"
+            msg.action === "CANCEL_ONLINE_TRANSLATION" ||
+            msg.action === "APPLY_WEB_SUBTITLE_STYLE"
         );
         if (requireAck) {
             emitStageLog(
@@ -181,6 +182,9 @@
                         B.syncUserscriptRegistry(msg.registry);
                     }
                     return;
+                }
+                if (msg.action === "APPLY_WEB_SUBTITLE_STYLE") {
+                    B.webSubtitleStyleConfig = msg;
                 }
                 routeNativeMessageToTabs(msg);
             });

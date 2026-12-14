@@ -58,6 +58,10 @@ class UhMediaSessionService : Service() {
         const val ACTION_NEXT = "app.harvester.companion.media.NEXT"
         const val ACTION_STOP = "app.harvester.companion.media.STOP"
         const val EXTRA_STARTED_IN_FOREGROUND = "extra_started_in_foreground"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -97,6 +101,7 @@ class UhMediaSessionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         ensureChannel()
 
         mediaSession = MediaSessionCompat(this, "UHBrowserMedia").apply {
@@ -140,11 +145,6 @@ class UhMediaSessionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Satisfy Android's foreground service contract before any early exit if started via startForegroundService.
-        if (intent?.getBooleanExtra(EXTRA_STARTED_IN_FOREGROUND, false) == true && !isForeground) {
-            promoteToForegroundSafely(buildNotification(UhMediaController.state.value))
-        }
-
         when (intent?.action) {
             ACTION_PREV -> UhMediaController.previousTrack()
             ACTION_REPLAY_10 -> UhMediaController.seekRelative(-10L)
@@ -152,6 +152,9 @@ class UhMediaSessionService : Service() {
             ACTION_FORWARD_10 -> UhMediaController.seekRelative(10L)
             ACTION_NEXT -> UhMediaController.nextTrack()
             ACTION_STOP -> {
+                if (intent.getBooleanExtra(EXTRA_STARTED_IN_FOREGROUND, false) && !isForeground) {
+                    promoteToForegroundSafely(buildNotification(UhMediaController.state.value))
+                }
                 UhMediaController.stopAndDismiss()
                 teardownNotificationAndStop()
                 return START_NOT_STICKY
@@ -159,6 +162,11 @@ class UhMediaSessionService : Service() {
         }
 
         val snap = UhMediaController.state.value
+        // Satisfy Android's foreground service contract using the freshly updated snapshot.
+        if (intent?.getBooleanExtra(EXTRA_STARTED_IN_FOREGROUND, false) == true && !isForeground) {
+            promoteToForegroundSafely(buildNotification(snap))
+        }
+
         if (snap.isActive) {
             renderSnapshot(snap)
         } else {
@@ -171,12 +179,14 @@ class UhMediaSessionService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        if (!UhMediaController.state.value.isPlaying) {
+        val snap = UhMediaController.state.value
+        if (!snap.isPlaying && !snap.isInPipMode) {
             teardownNotificationAndStop()
         }
     }
 
     override fun onDestroy() {
+        isRunning = false
         serviceScope.cancel()
         abandonWebAudioFocus()
         if (noisyReceiverRegistered) {
@@ -228,9 +238,10 @@ class UhMediaSessionService : Service() {
     private fun renderSnapshot(snapshot: UhMediaSnapshot) {
         syncWebAudioFocus(snapshot)
         updateMediaSession(snapshot)
+        val keepForeground = snapshot.isPlaying || snapshot.isInPipMode
         val artHash = if (!snapshot.isPrivate && snapshot.artworkBitmap != null) System.identityHashCode(snapshot.artworkBitmap) else 0
-        val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
-        val fgMismatch = (snapshot.isPlaying && !isForeground) || (!snapshot.isPlaying && isForeground)
+        val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isInPipMode}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
+        val fgMismatch = (keepForeground && !isForeground) || (!keepForeground && isForeground)
         if (notifKey == lastNotificationKey && !fgMismatch) {
             return
         }
@@ -240,7 +251,7 @@ class UhMediaSessionService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         try {
-            if (snapshot.isPlaying) {
+            if (keepForeground) {
                 if (!isForeground) {
                     promoteToForegroundSafely(notification)
                 } else {
@@ -412,10 +423,11 @@ class UhMediaSessionService : Service() {
             serviceActionIntent(ACTION_NEXT, 105),
         )
 
+        val keepOngoing = snapshot.isPlaying || snapshot.isInPipMode
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(
                 UhSystemIconHelper.notificationSmallIconRes(
-                    if (snapshot.isPlaying) UhIconId.UH_IC_MEDIA_PLAY_24 else UhIconId.UH_IC_MEDIA_PAUSE_24,
+                    if (snapshot.isPlaying) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24,
                 )
             )
             .setContentTitle(snapshot.title.ifBlank { "Playing Media" })
@@ -426,7 +438,7 @@ class UhMediaSessionService : Service() {
                 if (snapshot.isPrivate) NotificationCompat.VISIBILITY_PRIVATE
                 else NotificationCompat.VISIBILITY_PUBLIC
             )
-            .setOngoing(snapshot.isPlaying)
+            .setOngoing(keepOngoing)
             .setSilent(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)

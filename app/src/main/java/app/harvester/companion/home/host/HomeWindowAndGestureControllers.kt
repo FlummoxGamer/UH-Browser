@@ -2,6 +2,8 @@ package app.harvester.companion.home.host
 
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
@@ -10,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.LifecycleCoroutineScope
@@ -261,8 +264,34 @@ internal class HomeWindowController(
     private var privacyObserverStarted = false
     private val _isHtml5Fullscreen = kotlinx.coroutines.flow.MutableStateFlow(false)
     val isHtml5Fullscreen: kotlinx.coroutines.flow.StateFlow<Boolean> = _isHtml5Fullscreen
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val rehideSystemBarsRunnable = Runnable {
+        if (_isHtml5Fullscreen.value && !activity.isInPictureInPictureMode) {
+            reapplyImmersiveIfFullscreen()
+        }
+    }
+
+    fun reapplyImmersiveIfFullscreen() {
+        val html5Fs = _isHtml5Fullscreen.value
+        val readerSt = ReaderModeManager.state.value
+        val hideNav = browserViewModel.isImmersiveFullscreen.value ||
+            (readerSt.isActive && readerSt.prefs.isFullscreen) ||
+            html5Fs
+        if ((hideNav || html5Fs) && !activity.isInPictureInPictureMode) {
+            applySystemBarsImmersive(hideNav = hideNav, hideStatus = html5Fs)
+        }
+    }
 
     fun observeImmersiveFullscreen(scope: LifecycleCoroutineScope) {
+        ViewCompat.setOnApplyWindowInsetsListener(activity.window.decorView) { view, insets ->
+            val barsVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars()) ||
+                insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+            if (_isHtml5Fullscreen.value && barsVisible && !activity.isInPictureInPictureMode) {
+                mainHandler.removeCallbacks(rehideSystemBarsRunnable)
+                mainHandler.postDelayed(rehideSystemBarsRunnable, 2200L)
+            }
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
         scope.launch {
             combine(
                 browserViewModel.isImmersiveFullscreen,
@@ -274,6 +303,7 @@ internal class HomeWindowController(
             }
                 .distinctUntilChanged()
                 .collect { (hideNav, hideStatus) ->
+                    if (!hideStatus) mainHandler.removeCallbacks(rehideSystemBarsRunnable)
                     applySystemBarsImmersive(hideNav = hideNav, hideStatus = hideStatus)
                 }
         }

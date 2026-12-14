@@ -107,6 +107,8 @@ internal fun NativePlayerScreen(
     audioBoostEnabled: Boolean,
     audioBoostPercent: Int,
     audioDelayMs: Long,
+    monoDownmix: Boolean,
+    dialogueBoost: Boolean,
     eqEnabled: Boolean,
     eqPreset: EqPreset,
     eqBands: List<EqBandUi>,
@@ -116,6 +118,8 @@ internal fun NativePlayerScreen(
     customConfig: PlayerUiCustomConfig,
     seekStepSec: Int,
     holdBoostSpeed: Float,
+    hardwareVolumePercent: Int,
+    hardwareVolumeTick: Long,
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -129,7 +133,6 @@ internal fun NativePlayerScreen(
     onToggleMute: () -> Unit,
     onToggleRotate: () -> Unit,
     onEnterPip: () -> Unit,
-    onShare: () -> Unit,
     onSelectQuality: (NativeQualityChoice?) -> Unit,
     onSelectTrack: (Boolean, NativeTrackChoice?) -> Unit,
     onLoadLocalSubtitle: () -> Unit,
@@ -137,6 +140,8 @@ internal fun NativePlayerScreen(
     onUpdateSubtitleConfig: (PlayerSubtitleConfig) -> Unit,
     onSetAudioBoostPercent: (Int) -> Unit,
     onSetAudioDelayMs: (Long) -> Unit,
+    onToggleMonoDownmix: (Boolean) -> Unit,
+    onToggleDialogueBoost: (Boolean) -> Unit,
     onToggleEqEnabled: (Boolean) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
     onSetEqBandLevel: (Int, Int) -> Unit,
@@ -145,8 +150,10 @@ internal fun NativePlayerScreen(
     onSetAbPointB: (Long) -> Unit,
     onClearAbLoop: () -> Unit,
     onSaveCustomConfig: (PlayerUiCustomConfig) -> Unit,
-    onAdjustBrightness: (Float) -> Int,
-    onAdjustVolume: (Float) -> Int,
+    onGetBrightnessPercent: () -> Int,
+    onSetBrightnessPercent: (Int) -> Int,
+    onGetVolumePercent: () -> Int,
+    onSetVolumePercent: (Int) -> Int,
     onVideoRectChanged: (android.graphics.Rect) -> Unit,
 ) {
     var hudVisible by remember { mutableStateOf(true) }
@@ -164,6 +171,7 @@ internal fun NativePlayerScreen(
     var hudBadge by remember { mutableStateOf<String?>(null) }
     var gaugeMode by remember { mutableStateOf(GaugeMode.NONE) }
     var gaugePercent by remember { mutableIntStateOf(50) }
+    var gaugeTick by remember { mutableLongStateOf(0L) }
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
     val latestZoom by rememberUpdatedState(zoomScale)
 
@@ -198,14 +206,22 @@ internal fun NativePlayerScreen(
 
     LaunchedEffect(hudBadge) {
         if (hudBadge != null) {
-            delay(1100L)
+            delay(1200L)
             hudBadge = null
         }
     }
 
-    LaunchedEffect(gaugeMode, gaugePercent) {
+    LaunchedEffect(hardwareVolumeTick) {
+        if (hardwareVolumeTick > 0L) {
+            gaugeMode = GaugeMode.VOLUME
+            gaugePercent = hardwareVolumePercent
+            gaugeTick = hardwareVolumeTick
+        }
+    }
+
+    LaunchedEffect(gaugeMode, gaugePercent, gaugeTick) {
         if (gaugeMode != GaugeMode.NONE) {
-            delay(950L)
+            delay(1050L)
             gaugeMode = GaugeMode.NONE
         }
     }
@@ -304,32 +320,42 @@ internal fun NativePlayerScreen(
                     onDragCancel = { isHorizontalSeeking = false },
                 )
             }
-            .pointerInput(screenLocked, customConfig.swipeBrVolEnabled) {
+            .pointerInput(screenLocked, customConfig.swipeBrVolEnabled, audioBoostEnabled) {
                 if (screenLocked || !customConfig.swipeBrVolEnabled) return@pointerInput
-                var dragStartX = 0f
-                var accum = 0f
+                var isBrightnessSide = true
+                var startPercent = 50
+                var totalDragY = 0f
+                var lastApplied = -1
                 detectVerticalDragGestures(
-                    onDragStart = { pos -> dragStartX = pos.x; accum = 0f },
+                    onDragStart = { pos ->
+                        isBrightnessSide = pos.x < containerSize.width * 0.5f
+                        startPercent = if (isBrightnessSide) onGetBrightnessPercent() else onGetVolumePercent()
+                        totalDragY = 0f
+                        lastApplied = startPercent
+                    },
                     onVerticalDrag = { _, dragAmount ->
+                        totalDragY += dragAmount
                         val h = containerSize.height.coerceAtLeast(1).toFloat()
-                        accum += -dragAmount / h
-                        if (abs(accum) >= 0.025f) {
-                            val step = accum
-                            accum = 0f
-                            if (dragStartX < containerSize.width * 0.5f) {
-                                gaugePercent = onAdjustBrightness(step)
+                        val maxRange = if (isBrightnessSide) 100f else if (audioBoostEnabled) 200f else 100f
+                        val travelPx = (h * 0.58f).coerceAtLeast(180f)
+                        val target = (startPercent + (-totalDragY / travelPx) * maxRange).roundToInt()
+                            .coerceIn(0, maxRange.toInt())
+                        if (target != lastApplied) {
+                            lastApplied = target
+                            if (isBrightnessSide) {
+                                gaugePercent = onSetBrightnessPercent(target)
                                 gaugeMode = GaugeMode.BRIGHTNESS
                             } else {
-                                gaugePercent = onAdjustVolume(step)
+                                gaugePercent = onSetVolumePercent(target)
                                 gaugeMode = GaugeMode.VOLUME
                             }
+                            gaugeTick = System.nanoTime()
                         }
                     },
                 )
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Exact fitted surface bounds so portrait and landscape videos never clip in Fit / 16:9 / 4:3 modes
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
@@ -357,17 +383,20 @@ internal fun NativePlayerScreen(
                         }
                     },
             )
-        }
 
-        if (activeSubtitleText.isNotBlank()) {
-            SubtitleOverlayText(
-                text = activeSubtitleText,
-                config = subtitleConfig,
-                inPip = inPip,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp, vertical = if (inPip) 8.dp else if (hudVisible && !screenLocked) 124.dp else 28.dp),
-            )
+            if (activeSubtitleText.isNotBlank()) {
+                val baseBottomDp = if (inPip) 8 else if (hudVisible && !screenLocked) 128 else 24
+                val offsetDp = (maxHeight.value * (subtitleConfig.bottomOffsetPercent.coerceIn(0, 35) / 100f)).roundToInt()
+                val bottomPad = maxOf(baseBottomDp, offsetDp).dp
+                SubtitleOverlayText(
+                    text = activeSubtitleText,
+                    config = subtitleConfig,
+                    inPip = inPip,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 24.dp, end = 24.dp, bottom = bottomPad),
+                )
+            }
         }
 
         if (isBuffering && errorMessage == null) {
@@ -375,19 +404,6 @@ internal fun NativePlayerScreen(
         }
 
         if (!inPip) {
-            PlayerStatusBadges(
-                errorMessage = errorMessage,
-                streamUrl = streamUrl,
-                isHoldBoosting = isHoldBoosting,
-                holdBoostSpeed = holdBoostSpeed,
-                isHorizontalSeeking = isHorizontalSeeking,
-                horizSeekBaseMs = horizSeekBaseMs,
-                horizSeekTargetMs = horizSeekTargetMs,
-                gaugeMode = gaugeMode,
-                gaugePercent = gaugePercent,
-                hudBadge = hudBadge,
-            )
-
             AnimatedVisibility(visible = hudVisible && !isHorizontalSeeking, enter = fadeIn(), exit = fadeOut()) {
                 if (screenLocked) {
                     Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.CenterStart) {
@@ -443,7 +459,6 @@ internal fun NativePlayerScreen(
                         },
                         onToggleRotate = onToggleRotate,
                         onEnterPip = onEnterPip,
-                        onShare = onShare,
                         onOpenSheet = { activeSheet = it },
                         onCycleAspect = {
                             onCycleAspect()
@@ -465,6 +480,21 @@ internal fun NativePlayerScreen(
                 }
             }
 
+            PlayerStatusBadges(
+                errorMessage = errorMessage,
+                streamUrl = streamUrl,
+                isHoldBoosting = isHoldBoosting,
+                holdBoostSpeed = holdBoostSpeed,
+                isHorizontalSeeking = isHorizontalSeeking,
+                horizSeekBaseMs = horizSeekBaseMs,
+                horizSeekTargetMs = horizSeekTargetMs,
+                gaugeMode = gaugeMode,
+                gaugePercent = gaugePercent,
+                audioBoostEnabled = audioBoostEnabled,
+                hudVisible = hudVisible && !screenLocked,
+                hudBadge = hudBadge,
+            )
+
             PlayerModalHost(
                 activeSheet = activeSheet,
                 currentPosMs = player.currentPosition.coerceAtLeast(0L),
@@ -481,6 +511,8 @@ internal fun NativePlayerScreen(
                 audioBoostEnabled = audioBoostEnabled,
                 audioBoostPercent = audioBoostPercent,
                 audioDelayMs = audioDelayMs,
+                monoDownmix = monoDownmix,
+                dialogueBoost = dialogueBoost,
                 eqEnabled = eqEnabled,
                 eqPreset = eqPreset,
                 eqBands = eqBands,
@@ -495,6 +527,8 @@ internal fun NativePlayerScreen(
                 onUpdateSubtitleConfig = onUpdateSubtitleConfig,
                 onSetAudioBoostPercent = onSetAudioBoostPercent,
                 onSetAudioDelayMs = onSetAudioDelayMs,
+                onToggleMonoDownmix = onToggleMonoDownmix,
+                onToggleDialogueBoost = onToggleDialogueBoost,
                 onToggleEqEnabled = onToggleEqEnabled,
                 onSelectEqPreset = onSelectEqPreset,
                 onSetEqBandLevel = onSetEqBandLevel,
@@ -512,7 +546,6 @@ internal fun NativePlayerScreen(
                 onSetAspectMode = onSetAspectMode,
                 onSetZoomScale = onSetZoomScale,
                 onSelectSleepTimer = onSelectSleepTimer,
-                onShare = { activeSheet = PlayerSheetMode.NONE; onShare() },
                 onOpenCustomize = { activeSheet = PlayerSheetMode.NONE; showCustomizeDialog = true },
             )
 
@@ -570,7 +603,6 @@ private fun PlayerHudControls(
     onSkipRelative: (Int) -> Unit,
     onToggleRotate: () -> Unit,
     onEnterPip: () -> Unit,
-    onShare: () -> Unit,
     onOpenSheet: (PlayerSheetMode) -> Unit,
     onCycleAspect: () -> Unit,
     onToggleRepeatOne: () -> Unit,
@@ -579,7 +611,7 @@ private fun PlayerHudControls(
     onLockScreen: () -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        // Top translucent black scrim + clean monochrome header
+        // Top translucent black scrim + clean monochrome header (single 3-dot More menu)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -619,17 +651,12 @@ private fun PlayerHudControls(
             }
             if (customConfig.isVisible(PlayerBtnId.ROTATE)) {
                 IconButton(onClick = onToggleRotate, modifier = Modifier.size(44.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_ROTATE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
             if (customConfig.isVisible(PlayerBtnId.PIP)) {
                 IconButton(onClick = onEnterPip, modifier = Modifier.size(44.dp)) {
                     Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
-                }
-            }
-            if (customConfig.isVisible(PlayerBtnId.SHARE)) {
-                IconButton(onClick = onShare, modifier = Modifier.size(44.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_SHARE_24), contentDescription = "Share", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
             IconButton(onClick = { onOpenSheet(PlayerSheetMode.TOOLS_GRID) }, modifier = Modifier.size(44.dp)) {
@@ -665,7 +692,7 @@ private fun PlayerHudControls(
             }
         }
 
-        // Bottom monochrome timeline + icon-first controls (and Pro power strip when active)
+        // Bottom monochrome timeline + permanent neutral-named action chips with mini state tags
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -715,85 +742,104 @@ private fun PlayerHudControls(
                     }
                     if (customConfig.isVisible(PlayerBtnId.TRACKS)) {
                         val subActive = subtitleConfig.localLabel.isNotBlank() || subtitleTracks.any { it.selected }
-                        MonochromeActionChip(
-                            label = if (subActive) "CC On" else "Tracks",
-                            active = subActive,
+                        MonochromeTaggedChip(
+                            label = "Tracks",
+                            tag = if (subActive) "CC" else "",
+                            iconId = UhIconId.UH_IC_VIDEO_TRACKS_24,
+                            active = false,
                             onClick = { onOpenSheet(PlayerSheetMode.TRACKS) },
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.SPEED)) {
-                        MonochromeActionChip(
-                            label = UhPlayerMathHelper.formatSpeed(playbackSpeed),
+                        MonochromeTaggedChip(
+                            label = "Speed",
+                            tag = UhPlayerMathHelper.formatSpeed(playbackSpeed),
                             active = abs(playbackSpeed - 1f) > 0.02f,
                             onClick = { onOpenSheet(PlayerSheetMode.SPEED) },
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.ASPECT)) {
-                        MonochromeActionChip(
-                            label = aspectMode.replaceFirstChar { it.uppercase() },
+                        MonochromeTaggedChip(
+                            label = "Aspect",
+                            tag = aspectMode.replaceFirstChar { it.uppercase() },
                             active = aspectMode != "fit",
                             onClick = onCycleAspect,
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.EQUALIZER)) {
-                        MonochromeActionChip(
-                            label = if (audioBoostPercent > 100) "EQ ${audioBoostPercent}%" else "EQ",
+                        val eqTag = when {
+                            audioBoostPercent > 100 -> "${audioBoostPercent}%"
+                            eqEnabled -> "On"
+                            else -> ""
+                        }
+                        MonochromeTaggedChip(
+                            label = "EQ",
+                            tag = eqTag,
+                            iconId = UhIconId.UH_IC_VIDEO_EQ_24,
                             active = eqEnabled || audioBoostPercent > 100,
                             onClick = { onOpenSheet(PlayerSheetMode.EQUALIZER) },
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.AB_LOOP)) {
-                        MonochromeActionChip(
-                            label = if (abLoop.isActive) "A-B On" else "A-B",
+                        MonochromeTaggedChip(
+                            label = "A-B",
+                            tag = if (abLoop.isActive) "On" else "",
+                            iconId = UhIconId.UH_IC_VIDEO_AB_LOOP_24,
                             active = abLoop.isActive,
                             onClick = { onOpenSheet(PlayerSheetMode.AB_LOOP) },
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.REPEAT)) {
-                        MonochromeActionChip(
-                            label = if (repeatOne) "1× Loop" else "Repeat",
+                        MonochromeTaggedChip(
+                            label = "Repeat",
+                            tag = if (repeatOne) "1×" else "",
                             active = repeatOne,
                             onClick = onToggleRepeatOne,
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.AUDIO_ONLY)) {
-                        MonochromeActionChip(
-                            label = "Audio",
+                        MonochromeTaggedChip(
+                            label = "Bg Audio",
+                            tag = if (playAsAudio) "On" else "",
+                            iconId = UhIconId.UH_IC_VIDEO_BG_AUDIO_24,
                             active = playAsAudio,
                             onClick = onPlayAsAudio,
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.SLEEP_TIMER)) {
-                        MonochromeActionChip(
-                            label = if (sleepTimer != SleepTimerOption.OFF) "Sleep On" else "Sleep",
+                        val sleepTag = when {
+                            sleepTimer == SleepTimerOption.END_OF_VIDEO -> "End"
+                            sleepTimer != SleepTimerOption.OFF && sleepRemainingSec > 0L -> "${(sleepRemainingSec + 59) / 60}m"
+                            sleepTimer != SleepTimerOption.OFF -> "On"
+                            else -> ""
+                        }
+                        MonochromeTaggedChip(
+                            label = "Sleep",
+                            tag = sleepTag,
                             active = sleepTimer != SleepTimerOption.OFF,
                             onClick = { onOpenSheet(PlayerSheetMode.SLEEP_TIMER) },
                         )
                     }
                     if (customConfig.isVisible(PlayerBtnId.QUALITY) && qualities.isNotEmpty()) {
-                        val qLabel = if (isAutoQuality) "Auto"
-                        else qualities.firstOrNull { it.selected }?.let { if (it.height > 0) "${it.height}p" else "HD" } ?: "Quality"
-                        MonochromeActionChip(
-                            label = qLabel,
+                        val qTag = if (isAutoQuality) "Auto"
+                        else qualities.firstOrNull { it.selected }?.let { if (it.height > 0) "${it.height}p" else "HD" } ?: "Auto"
+                        MonochromeTaggedChip(
+                            label = "Quality",
+                            tag = qTag,
                             active = !isAutoQuality,
                             onClick = { onOpenSheet(PlayerSheetMode.QUALITY) },
                         )
                     }
                 }
-                Spacer(Modifier.width(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (customConfig.isVisible(PlayerBtnId.MUTE)) {
-                        IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                uhIconPainter(if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24),
-                                contentDescription = "Mute",
-                                tint = Color.White,
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-                    IconButton(onClick = { onOpenSheet(PlayerSheetMode.TOOLS_GRID) }, modifier = Modifier.size(40.dp)) {
-                        Icon(uhIconPainter(UhIconId.UH_IC_MORE_24), contentDescription = "Tools", tint = Color.White, modifier = Modifier.size(20.dp))
+                if (customConfig.isVisible(PlayerBtnId.MUTE)) {
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            uhIconPainter(if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24),
+                            contentDescription = "Mute",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp),
+                        )
                     }
                 }
             }
@@ -831,6 +877,8 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
     horizSeekTargetMs: Long,
     gaugeMode: GaugeMode,
     gaugePercent: Int,
+    audioBoostEnabled: Boolean,
+    hudVisible: Boolean,
     hudBadge: String?,
 ) {
     if (errorMessage != null) {
@@ -838,7 +886,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
             shape = RoundedCornerShape(18.dp),
             color = Color(0xE6000000),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.align(Alignment.Center).padding(24.dp),
         ) {
             Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Playback Error", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
@@ -851,10 +899,10 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
     }
     if (isHoldBoosting) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(999.dp),
             color = Color(0xE0000000),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.40f)),
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 18.dp),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -871,6 +919,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
             shape = RoundedCornerShape(16.dp),
             color = Color(0xE0000000),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+            modifier = Modifier.align(Alignment.Center),
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(formatPlayerTime(horizSeekTargetMs), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -884,26 +933,33 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
         }
     }
     if (gaugeMode != GaugeMode.NONE && !isHorizontalSeeking) {
-        VerticalGestureGauge(
+        val maxPct = if (gaugeMode == GaugeMode.VOLUME && (audioBoostEnabled || gaugePercent > 100)) 200 else 100
+        SlimGesturePillGauge(
             mode = gaugeMode,
             percent = gaugePercent,
+            maxPercent = maxPct,
             modifier = Modifier
-                .align(if (gaugeMode == GaugeMode.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 24.dp),
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp),
         )
     }
     if (hudBadge != null && !isHorizontalSeeking && gaugeMode == GaugeMode.NONE) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(999.dp),
             color = Color(0xE0000000),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (hudVisible) 118.dp else 30.dp),
         ) {
             Text(
                 text = hudBadge,
                 color = Color.White,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }

@@ -115,6 +115,18 @@ object SettingsPrefs {
                 editor.putInt(K_VIDEO_HUD_TIMEOUT_MS, 3000)
             }
         }
+        if (currentVer < 7) {
+            // Migrate untouched Auto-Sleep defaults (90s / 120s) to 0 (Never) so active/recent tabs stay alive.
+            if (!prefs.getBoolean(K_USER_TOUCHED_TAB_SLEEP, false)) {
+                val existingSleep = prefs.getInt(K_TAB_SLEEP_SECONDS, 0)
+                if (existingSleep == 90 || existingSleep == 120 || !prefs.contains(K_TAB_SLEEP_SECONDS)) {
+                    editor.putInt(K_TAB_SLEEP_SECONDS, 0)
+                }
+            }
+            if (!prefs.contains(K_VIDEO_FS_QUICK_STRIP)) {
+                editor.putBoolean(K_VIDEO_FS_QUICK_STRIP, true)
+            }
+        }
         editor.putInt(K_DEFAULTS_MIGRATION_VER, CURRENT_DEFAULTS_MIGRATION_VER)
         editor.apply()
     }
@@ -234,6 +246,7 @@ object SettingsPrefs {
     fun setInt(ctx: Context, key: String, v: Int) {
         val edit = p(ctx).edit().putInt(key, v)
         if (key == K_ADV_DOH_PROVIDER) edit.putBoolean(K_USER_TOUCHED_DOH, true)
+        if (key == K_TAB_SLEEP_SECONDS) edit.putBoolean(K_USER_TOUCHED_TAB_SLEEP, true)
         edit.apply()
         when (key) {
             K_ADDRESS_BAR_POSITION -> _addressBarBottomFlow.value = (v == 1)
@@ -283,9 +296,19 @@ object SettingsPrefs {
     const val K_VIDEO_RESUME_MEMORY = "video_resume_memory_enabled"
     const val K_VIDEO_RESUME_MAP_JSON = "video_resume_positions_json"
     const val K_VIDEO_AUDIO_BOOST_ENABLED = "video_audio_boost_enabled"
-    const val K_VIDEO_SUB_FONT_SCALE = "video_subtitle_font_scale" // 70..180
+    const val K_VIDEO_SUB_FONT_SCALE = "video_subtitle_font_scale" // 60..200
     const val K_VIDEO_SUB_BG_STYLE = "video_subtitle_bg_style" // "none" | "shadow" | "pill" | "solid"
+    const val K_VIDEO_SUB_TEXT_COLOR = "video_subtitle_text_color" // "white" | "yellow" | "cyan" | "green"
+    const val K_VIDEO_SUB_BOTTOM_OFFSET = "video_subtitle_bottom_offset" // 0..35 (%)
     const val K_VIDEO_PREFER_NATIVE_PIP = "video_prefer_native_pip"
+    const val K_VIDEO_FS_QUICK_STRIP = "video_fs_quick_strip_enabled"
+    const val K_VIDEO_FS_STRIP_Y_PCT = "video_fs_strip_y_pct" // 18..82 (%)
+    const val K_WEB_SUB_OVERRIDE_ENABLED = "web_sub_override_enabled" // default false (off)
+    const val K_WEB_SUB_FONT_SCALE = "web_sub_font_scale" // 70..200 (%)
+    const val K_WEB_SUB_TEXT_COLOR = "web_sub_text_color" // "white" | "yellow" | "cyan" | "green"
+    const val K_WEB_SUB_BG_STYLE = "web_sub_bg_style" // "none" | "shadow" | "pill" | "solid"
+    const val K_WEB_SUB_BOTTOM_OFFSET = "web_sub_bottom_offset" // 0..35 (%)
+    const val K_WEB_SUB_BYPASS_HOSTS = "web_sub_bypass_hosts" // hosts using site default
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
     const val K_TEXT_SCALE = "text_scale"
@@ -606,7 +629,7 @@ object SettingsPrefs {
     const val K_PULL_TO_REFRESH = "pull_to_refresh"
 
     const val K_DEFAULTS_MIGRATION_VER = "defaults_migration_ver"
-    const val CURRENT_DEFAULTS_MIGRATION_VER = 6
+    const val CURRENT_DEFAULTS_MIGRATION_VER = 7
     private const val K_USER_TOUCHED_AUTO_HIDE = "user_touched_auto_hide_bar"
     private const val K_USER_TOUCHED_SWIPE_FULLSCREEN = "user_touched_swipe_fullscreen"
     private const val K_USER_TOUCHED_DOH = "user_touched_doh"
@@ -615,6 +638,7 @@ object SettingsPrefs {
     private const val K_USER_TOUCHED_VIDEO_NATIVE_PIP = "user_touched_video_native_pip"
     private const val K_USER_TOUCHED_SWIPE_BR_VOL = "user_touched_swipe_br_vol"
     private const val K_USER_TOUCHED_SUB_BG_STYLE = "user_touched_sub_bg_style"
+    private const val K_USER_TOUCHED_TAB_SLEEP = "user_touched_tab_sleep"
 
     const val K_SEARCH_SUGGESTIONS = "search_suggestions"
     const val K_SEARCH_SUGGESTIONS_PRIVATE = "search_suggestions_private"

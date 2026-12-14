@@ -55,7 +55,6 @@ enum class PlayerPreset(
         label = "Standard",
         description = "Clean everyday player HUD; extra tools stay one tap away in More",
         hiddenButtons = setOf(
-            PlayerBtnId.SHARE,
             PlayerBtnId.QUALITY,
             PlayerBtnId.EQUALIZER,
             PlayerBtnId.AB_LOOP,
@@ -68,7 +67,7 @@ enum class PlayerPreset(
     PRO(
         id = "pro",
         label = "Pro",
-        description = "Power-user HUD with Speed, Equalizer, A-B Loop, Repeat, Audio-Only, and Sleep shortcuts on screen",
+        description = "Power-user HUD with Speed, Equalizer, A-B Loop, Repeat, Bg Audio, and Sleep shortcuts on screen",
         hiddenButtons = emptySet(),
         hudTimeoutMs = 5000L,
     ),
@@ -93,7 +92,6 @@ enum class PlayerPreset(
 object PlayerBtnId {
     const val ROTATE = "rotate"
     const val PIP = "pip"
-    const val SHARE = "share"
     const val TRACKS = "tracks"
     const val QUALITY = "quality"
     const val ASPECT = "aspect"
@@ -131,15 +129,14 @@ object UhPlayerCustomStore {
     val allButtonOptions = listOf(
         PlayerButtonOption(PlayerBtnId.ROTATE, "Rotate screen"),
         PlayerButtonOption(PlayerBtnId.PIP, "Picture-in-Picture"),
-        PlayerButtonOption(PlayerBtnId.SHARE, "Share video"),
-        PlayerButtonOption(PlayerBtnId.TRACKS, "Audio & Subtitles"),
+        PlayerButtonOption(PlayerBtnId.TRACKS, "Tracks (Audio & Subtitles)"),
         PlayerButtonOption(PlayerBtnId.QUALITY, "Video quality"),
         PlayerButtonOption(PlayerBtnId.ASPECT, "Aspect ratio"),
         PlayerButtonOption(PlayerBtnId.SPEED, "Playback speed"),
         PlayerButtonOption(PlayerBtnId.EQUALIZER, "Equalizer & boost"),
         PlayerButtonOption(PlayerBtnId.AB_LOOP, "A-B repeat loop"),
         PlayerButtonOption(PlayerBtnId.REPEAT, "Repeat video"),
-        PlayerButtonOption(PlayerBtnId.AUDIO_ONLY, "Play as audio"),
+        PlayerButtonOption(PlayerBtnId.AUDIO_ONLY, "Bg Audio"),
         PlayerButtonOption(PlayerBtnId.SLEEP_TIMER, "Sleep timer"),
         PlayerButtonOption(PlayerBtnId.MUTE, "Mute audio"),
         PlayerButtonOption(PlayerBtnId.LOCK, "Screen lock"),
@@ -157,7 +154,7 @@ object UhPlayerCustomStore {
         SettingsPrefs.runDefaultsMigrationIfNeeded(context)
         val presetId = SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_PLAYER_PRESET, PlayerPreset.STANDARD.id)
         val preset = PlayerPreset.fromId(presetId)
-        val storedHidden = SettingsPrefs.getStringSet(context, SettingsPrefs.K_VIDEO_PLAYER_HIDDEN_BTNS)
+        val storedHidden = SettingsPrefs.getStringSet(context, SettingsPrefs.K_VIDEO_PLAYER_HIDDEN_BTNS) - "share"
         val hidden = if (preset == PlayerPreset.CUSTOM) {
             storedHidden
         } else {
@@ -357,10 +354,14 @@ data class NativePlayerSavedPrefs(
     val isMuted: Boolean = false,
     val audioBoostPercent: Int = 100,
     val audioDelayMs: Long = 0L,
+    val monoDownmix: Boolean = false,
+    val dialogueBoost: Boolean = false,
     val eqEnabled: Boolean = false,
     val eqPreset: String = "Flat",
     val eqBands: List<Int> = listOf(0, 0, 0, 0, 0),
     val subtitleOffsetMs: Long = 0L,
+    val subtitleTextColor: String = "white",
+    val subtitleBottomOffsetPct: Int = 8,
     val preferredAudioLang: String = "",
     val preferredSubtitleLang: String = "",
 )
@@ -376,10 +377,14 @@ object UhNativePlayerPrefs {
     private const val K_MUTED = "is_muted"
     private const val K_BOOST = "audio_boost_pct"
     private const val K_AUDIO_DELAY = "audio_delay_ms"
+    private const val K_MONO_DOWNMIX = "audio_mono_downmix"
+    private const val K_DIALOGUE_BOOST = "audio_dialogue_boost"
     private const val K_EQ_ENABLED = "eq_enabled"
     private const val K_EQ_PRESET = "eq_preset"
     private const val K_EQ_BANDS = "eq_bands_csv"
     private const val K_SUB_OFFSET = "sub_offset_ms"
+    private const val K_SUB_COLOR = "sub_text_color"
+    private const val K_SUB_BOTTOM_OFFSET = "sub_bottom_offset_pct"
     private const val K_AUDIO_LANG = "pref_audio_lang"
     private const val K_SUB_LANG = "pref_sub_lang"
 
@@ -387,6 +392,11 @@ object UhNativePlayerPrefs {
         "fill", "cover" -> "fill"
         "stretch" -> "stretch"
         else -> "fit"
+    }
+
+    fun normalizeSubtitleColor(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "yellow", "cyan", "green" -> raw.trim().lowercase()
+        else -> "white"
     }
 
     fun load(context: Context): NativePlayerSavedPrefs {
@@ -397,17 +407,23 @@ object UhNativePlayerPrefs {
             .mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1500, 1500) }
             .take(5)
             .let { if (it.size == 5) it else listOf(0, 0, 0, 0, 0) }
+        val fallbackSubColor = SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_SUB_TEXT_COLOR, "white")
+        val fallbackSubBottom = SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_SUB_BOTTOM_OFFSET, 8)
         return NativePlayerSavedPrefs(
             aspectMode = normalizeAspect(sp.getString(K_ASPECT, fallbackAspect)),
             playbackSpeed = sp.getFloat(K_SPEED, 1.0f).coerceIn(0.25f, 4.0f),
             repeatOne = sp.getBoolean(K_REPEAT, false),
             isMuted = sp.getBoolean(K_MUTED, false),
             audioBoostPercent = sp.getInt(K_BOOST, 100).coerceIn(100, 200),
-            audioDelayMs = sp.getLong(K_AUDIO_DELAY, 0L).coerceIn(-3000L, 3000L),
+            audioDelayMs = sp.getLong(K_AUDIO_DELAY, 0L).coerceIn(-2000L, 2000L),
+            monoDownmix = sp.getBoolean(K_MONO_DOWNMIX, false),
+            dialogueBoost = sp.getBoolean(K_DIALOGUE_BOOST, false),
             eqEnabled = sp.getBoolean(K_EQ_ENABLED, false),
             eqPreset = sp.getString(K_EQ_PRESET, "Flat").orEmpty().ifBlank { "Flat" },
             eqBands = parsedBands,
             subtitleOffsetMs = sp.getLong(K_SUB_OFFSET, 0L).coerceIn(-5000L, 5000L),
+            subtitleTextColor = normalizeSubtitleColor(sp.getString(K_SUB_COLOR, fallbackSubColor)),
+            subtitleBottomOffsetPct = sp.getInt(K_SUB_BOTTOM_OFFSET, fallbackSubBottom).coerceIn(0, 35),
             preferredAudioLang = sp.getString(K_AUDIO_LANG, "").orEmpty(),
             preferredSubtitleLang = sp.getString(K_SUB_LANG, "").orEmpty(),
         )
@@ -416,20 +432,28 @@ object UhNativePlayerPrefs {
     fun save(context: Context, prefs: NativePlayerSavedPrefs) {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val bandsCsv = prefs.eqBands.take(5).joinToString(",") { it.coerceIn(-1500, 1500).toString() }
+        val safeColor = normalizeSubtitleColor(prefs.subtitleTextColor)
+        val safeBottom = prefs.subtitleBottomOffsetPct.coerceIn(0, 35)
         sp.edit()
             .putString(K_ASPECT, normalizeAspect(prefs.aspectMode))
             .putFloat(K_SPEED, prefs.playbackSpeed.coerceIn(0.25f, 4.0f))
             .putBoolean(K_REPEAT, prefs.repeatOne)
             .putBoolean(K_MUTED, prefs.isMuted)
             .putInt(K_BOOST, prefs.audioBoostPercent.coerceIn(100, 200))
-            .putLong(K_AUDIO_DELAY, prefs.audioDelayMs.coerceIn(-3000L, 3000L))
+            .putLong(K_AUDIO_DELAY, prefs.audioDelayMs.coerceIn(-2000L, 2000L))
+            .putBoolean(K_MONO_DOWNMIX, prefs.monoDownmix)
+            .putBoolean(K_DIALOGUE_BOOST, prefs.dialogueBoost)
             .putBoolean(K_EQ_ENABLED, prefs.eqEnabled)
             .putString(K_EQ_PRESET, prefs.eqPreset.ifBlank { "Flat" })
             .putString(K_EQ_BANDS, bandsCsv)
             .putLong(K_SUB_OFFSET, prefs.subtitleOffsetMs.coerceIn(-5000L, 5000L))
+            .putString(K_SUB_COLOR, safeColor)
+            .putInt(K_SUB_BOTTOM_OFFSET, safeBottom)
             .putString(K_AUDIO_LANG, prefs.preferredAudioLang)
             .putString(K_SUB_LANG, prefs.preferredSubtitleLang)
             .apply()
+        SettingsPrefs.setString(context, SettingsPrefs.K_VIDEO_SUB_TEXT_COLOR, safeColor)
+        SettingsPrefs.setInt(context, SettingsPrefs.K_VIDEO_SUB_BOTTOM_OFFSET, safeBottom)
     }
 }
 

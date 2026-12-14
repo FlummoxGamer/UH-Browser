@@ -77,6 +77,8 @@
             if (typeof C.setPipVideoIsolation === "function") C.setPipVideoIsolation(msg.enabled === true);
         } else if (msg.action === "MEDIA_CONTROL_ACTION") {
             if (typeof C.handleMediaControlAction === "function") C.handleMediaControlAction(msg);
+        } else if (msg.action === "APPLY_WEB_SUBTITLE_STYLE") {
+            if (typeof C.applyWebSubtitleStyle === "function") C.applyWebSubtitleStyle(msg);
         } else if (msg.action === "RUN_MENU_COMMAND" && msg.commandId) {
             if (typeof C.runMenuCommand === "function" && C.runMenuCommand(msg.commandId)) {
                 return;

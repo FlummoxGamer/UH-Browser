@@ -13,7 +13,11 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -26,7 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -49,14 +53,18 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.core.network.UhHttpClient
 import app.harvester.companion.theme.UHTheme
-import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -72,9 +80,15 @@ import org.json.JSONObject
 class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     private val playerState = mutableStateOf<ExoPlayer?>(null)
-    private val audioBoost = UhAudioBoostController()
+    private val pcmGainLimiter = UhPcmGainLimiterProcessor()
     private val equalizerController = UhEqualizerController()
     private val audioDelayProcessor = UhAudioDelayProcessor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val rehideSystemBarsRunnable = Runnable {
+        if (!inPipModeState.value && !isFinishing && !isDestroyed) {
+            applyImmersiveFullscreen()
+        }
+    }
 
     private var monitorJob: Job? = null
     private var titleJob: Job? = null
@@ -113,6 +127,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     private val subtitleConfigState = mutableStateOf(PlayerSubtitleConfig())
     private val audioBoostPercentState = mutableIntStateOf(100)
     private val audioDelayMsState = mutableLongStateOf(0L)
+    private val monoDownmixState = mutableStateOf(false)
+    private val dialogueBoostState = mutableStateOf(false)
     private val eqEnabledState = mutableStateOf(false)
     private val eqPresetState = mutableStateOf(EqPreset.FLAT)
     private val eqBandsState = mutableStateOf<List<EqBandUi>>(emptyList())
@@ -120,6 +136,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     private val sleepRemainingSecState = mutableLongStateOf(0L)
     private val abLoopState = mutableStateOf(AbLoopState())
     private val customConfigState = mutableStateOf(PlayerUiCustomConfig())
+    private val hardwareVolumePercentState = mutableIntStateOf(50)
+    private val hardwareVolumeTickState = mutableLongStateOf(0L)
     private var preferredAudioLang: String = ""
     private var preferredSubtitleLang: String = ""
 
@@ -146,6 +164,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
         applyImmersiveFullscreen()
+        installSystemBarRehideWatcher()
         if (SettingsPrefs.getBool(this, SettingsPrefs.K_VIDEO_KEEP_AWAKE, true)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
@@ -158,6 +177,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         isMutedState.value = savedPlayerPrefs.isMuted
         audioBoostPercentState.intValue = savedPlayerPrefs.audioBoostPercent
         audioDelayMsState.longValue = savedPlayerPrefs.audioDelayMs
+        monoDownmixState.value = savedPlayerPrefs.monoDownmix
+        dialogueBoostState.value = savedPlayerPrefs.dialogueBoost
         eqEnabledState.value = savedPlayerPrefs.eqEnabled
         eqPresetState.value = EqPreset.entries.firstOrNull {
             it.label.equals(savedPlayerPrefs.eqPreset, ignoreCase = true)
@@ -165,11 +186,15 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         preferredAudioLang = savedPlayerPrefs.preferredAudioLang
         preferredSubtitleLang = savedPlayerPrefs.preferredSubtitleLang
         subtitleConfigState.value = PlayerSubtitleConfig(
-            fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(70, 180),
+            fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(60, 200),
             bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "none"),
+            textColor = savedPlayerPrefs.subtitleTextColor,
+            bottomOffsetPercent = savedPlayerPrefs.subtitleBottomOffsetPct,
             offsetMs = savedPlayerPrefs.subtitleOffsetMs,
         )
-        audioBoost.applyPercent(savedPlayerPrefs.audioBoostPercent)
+        pcmGainLimiter.setBoostPercent(savedPlayerPrefs.audioBoostPercent)
+        pcmGainLimiter.setMonoDownmix(savedPlayerPrefs.monoDownmix)
+        pcmGainLimiter.setDialogueBoost(savedPlayerPrefs.dialogueBoost)
         audioDelayProcessor.setDelayMs(savedPlayerPrefs.audioDelayMs)
         eqBandsState.value = equalizerController.restoreState(
             isEnabled = savedPlayerPrefs.eqEnabled,
@@ -223,6 +248,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     audioBoostEnabled = boostEnabled,
                     audioBoostPercent = audioBoostPercentState.intValue,
                     audioDelayMs = audioDelayMsState.longValue,
+                    monoDownmix = monoDownmixState.value,
+                    dialogueBoost = dialogueBoostState.value,
                     eqEnabled = eqEnabledState.value,
                     eqPreset = eqPresetState.value,
                     eqBands = eqBandsState.value,
@@ -232,6 +259,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     customConfig = customConfigState.value,
                     seekStepSec = seekStepSec,
                     holdBoostSpeed = holdBoostSpeed,
+                    hardwareVolumePercent = hardwareVolumePercentState.intValue,
+                    hardwareVolumeTick = hardwareVolumeTickState.longValue,
                     onBack = { finish() },
                     onTogglePlay = { if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play() },
                     onSeekTo = { seekAbsoluteMs(it) },
@@ -252,7 +281,6 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     onToggleMute = { applyMuteToggle(activePlayer) },
                     onToggleRotate = { toggleOrientation() },
                     onEnterPip = { enterNativePip() },
-                    onShare = { shareCurrentVideo() },
                     onSelectQuality = { applyQualitySelection(activePlayer, it) },
                     onSelectTrack = { isSub, choice -> applyTrackSelection(activePlayer, isSub, choice) },
                     onLoadLocalSubtitle = { runCatching { localSubtitlePicker.launch(arrayOf("*/*")) } },
@@ -269,14 +297,25 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                         refreshDisplayedSubtitle(activePlayer.currentPosition.coerceAtLeast(0L))
                     },
                     onSetAudioBoostPercent = { pct ->
-                        audioBoostPercentState.intValue = pct.coerceIn(100, 200)
-                        audioBoost.applyPercent(pct)
+                        val safe = pct.coerceIn(100, 200)
+                        audioBoostPercentState.intValue = safe
+                        pcmGainLimiter.setBoostPercent(safe)
                         persistNativePlayerPrefs()
                     },
                     onSetAudioDelayMs = { delayMs ->
                         val safe = delayMs.coerceIn(-2000L, 2000L)
                         audioDelayMsState.longValue = safe
                         audioDelayProcessor.setDelayMs(safe)
+                        persistNativePlayerPrefs()
+                    },
+                    onToggleMonoDownmix = { enabled ->
+                        monoDownmixState.value = enabled
+                        pcmGainLimiter.setMonoDownmix(enabled)
+                        persistNativePlayerPrefs()
+                    },
+                    onToggleDialogueBoost = { enabled ->
+                        dialogueBoostState.value = enabled
+                        pcmGainLimiter.setDialogueBoost(enabled)
                         persistNativePlayerPrefs()
                     },
                     onToggleEqEnabled = { enabled ->
@@ -313,8 +352,10 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                         customConfigState.value = updated
                         UhPlayerCustomStore.save(this, updated)
                     },
-                    onAdjustBrightness = { adjustWindowBrightness(it) },
-                    onAdjustVolume = { adjustSystemVolume(it) },
+                    onGetBrightnessPercent = { readCurrentBrightnessPercent() },
+                    onSetBrightnessPercent = { setAbsoluteBrightnessPercent(it) },
+                    onGetVolumePercent = { readUnifiedVolumePercent() },
+                    onSetVolumePercent = { setUnifiedVolumePercent(it, boostEnabled) },
                     onVideoRectChanged = { rect ->
                         lastVideoSourceRect = rect
                         if (!inPipModeState.value && !transitioningToPipState.value) {
@@ -339,7 +380,6 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     private fun loadVideoSource(source: ResolvedPlayerSource) {
         monitorJob?.cancel()
         titleJob?.cancel()
-        audioBoost.release()
         equalizerController.release()
         playerState.value?.release()
 
@@ -355,7 +395,9 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         playAsAudioState.value = false
         zoomScaleState.floatValue = 1f
         // Preserve all remembered player preferences (speed, mute, repeat, boost, delay, EQ, subtitle offset, aspect)
-        audioBoost.applyPercent(audioBoostPercentState.intValue)
+        pcmGainLimiter.setBoostPercent(audioBoostPercentState.intValue)
+        pcmGainLimiter.setMonoDownmix(monoDownmixState.value)
+        pcmGainLimiter.setDialogueBoost(dialogueBoostState.value)
         audioDelayProcessor.setDelayMs(audioDelayMsState.longValue)
         qualitiesState.value = emptyList()
         audioChoicesState.value = emptyList()
@@ -431,8 +473,32 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink = DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
-                .setAudioProcessors(arrayOf(audioDelayProcessor))
+                .setAudioProcessors(arrayOf(audioDelayProcessor, pcmGainLimiter))
                 .build()
+
+            override fun createRenderers(
+                eventHandler: Handler,
+                videoRendererEventListener: VideoRendererEventListener,
+                audioRendererEventListener: AudioRendererEventListener,
+                textRendererOutput: TextOutput,
+                metadataRendererOutput: MetadataOutput,
+            ): Array<Renderer> {
+                val base = super.createRenderers(
+                    eventHandler,
+                    videoRendererEventListener,
+                    audioRendererEventListener,
+                    textRendererOutput,
+                    metadataRendererOutput,
+                )
+                return Array(base.size) { idx ->
+                    val r = base[idx]
+                    if (r.trackType == C.TRACK_TYPE_TEXT) {
+                        UhOffsetTextRenderer(r) { subtitleConfigState.value.offsetMs * 1000L }
+                    } else {
+                        r
+                    }
+                }
+            }
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
         val audioAttrs = AudioAttributes.Builder()
@@ -571,7 +637,6 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     }
 
     private fun attachAudioEffects(audioSessionId: Int) {
-        audioBoost.attach(audioSessionId)
         eqBandsState.value = equalizerController.attach(audioSessionId)
     }
 
@@ -732,10 +797,14 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                 isMuted = isMutedState.value,
                 audioBoostPercent = audioBoostPercentState.intValue,
                 audioDelayMs = audioDelayMsState.longValue,
+                monoDownmix = monoDownmixState.value,
+                dialogueBoost = dialogueBoostState.value,
                 eqEnabled = eqEnabledState.value,
                 eqPreset = eqPresetState.value.label,
                 eqBands = if (bands.size == 5) bands else listOf(0, 0, 0, 0, 0),
                 subtitleOffsetMs = subtitleConfigState.value.offsetMs,
+                subtitleTextColor = subtitleConfigState.value.textColor,
+                subtitleBottomOffsetPct = subtitleConfigState.value.bottomOffsetPercent,
                 preferredAudioLang = preferredAudioLang,
                 preferredSubtitleLang = preferredSubtitleLang,
             ),
@@ -847,6 +916,18 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         }
     }
 
+    private fun installSystemBarRehideWatcher() {
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { view, insets ->
+            val barsVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars()) ||
+                insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+            if (barsVisible && !inPipModeState.value) {
+                mainHandler.removeCallbacks(rehideSystemBarsRunnable)
+                mainHandler.postDelayed(rehideSystemBarsRunnable, 2200L)
+            }
+            ViewCompat.onApplyWindowInsets(view, insets)
+        }
+    }
+
     private fun toggleOrientation() {
         manualOrientationLocked = true
         val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -857,49 +938,103 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         }
     }
 
-    private fun shareCurrentVideo() {
-        val src = currentSource ?: return
-        runCatching {
-            val sendIntent = if (src.isLocalFile) {
-                val shareUri = if (src.uri.scheme.equals("file", true)) {
-                    val file = src.uri.path?.let { File(it) }
-                    if (file != null && file.exists()) {
-                        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                    } else src.uri
-                } else src.uri
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "video/*"
-                    putExtra(Intent.EXTRA_SUBJECT, titleState.value)
-                    putExtra(Intent.EXTRA_STREAM, shareUri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            } else {
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, titleState.value)
-                    putExtra(Intent.EXTRA_TEXT, src.sourceKey)
-                }
-            }
-            startActivity(Intent.createChooser(sendIntent, "Share Video"))
-        }
-    }
-
-    private fun adjustWindowBrightness(delta: Float): Int {
+    private fun readCurrentBrightnessPercent(): Int {
         val lp = window.attributes
-        val current = if (lp.screenBrightness in 0f..1f) lp.screenBrightness else 0.5f
-        val next = (current + delta).coerceIn(0.02f, 1f)
-        lp.screenBrightness = next
-        window.attributes = lp
-        return (next * 100f).roundToInt()
+        if (lp.screenBrightness in 0f..1f) {
+            return (lp.screenBrightness * 100f).roundToInt().coerceIn(1, 100)
+        }
+        val sysRaw = runCatching {
+            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+        }.getOrDefault(128)
+        val resId = resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+        val maxVal = runCatching { if (resId != 0) resources.getInteger(resId) else 255 }.getOrDefault(255)
+            .let { if (sysRaw > it) maxOf(sysRaw, 255) else it }
+            .coerceAtLeast(255)
+        return ((sysRaw.toFloat() / maxVal.toFloat()) * 100f).roundToInt().coerceIn(5, 100)
     }
 
-    private fun adjustSystemVolume(delta: Float): Int {
+    private fun setAbsoluteBrightnessPercent(percent: Int): Int {
+        val clamped = percent.coerceIn(1, 100)
+        val lp = window.attributes
+        lp.screenBrightness = (clamped / 100f).coerceIn(0.01f, 1f)
+        window.attributes = lp
+        return clamped
+    }
+
+    private fun readUnifiedVolumePercent(): Int {
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 50
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val next = (cur + (delta * max).roundToInt()).coerceIn(0, max)
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-        return ((next.toFloat() / max.toFloat()) * 100f).roundToInt()
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+        val sysPct = ((cur.toFloat() / max.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        val boost = audioBoostPercentState.intValue.coerceIn(100, 200)
+        return if (cur >= max && boost > 100) boost else sysPct
+    }
+
+    private fun setUnifiedVolumePercent(targetPercent: Int, boostAllowed: Boolean): Int {
+        val maxPct = if (boostAllowed) 200 else 100
+        val clamped = targetPercent.coerceIn(0, maxPct)
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return clamped
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        if (clamped <= 100) {
+            val volIdx = ((clamped / 100f) * max).roundToInt().coerceIn(0, max)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, volIdx, 0)
+            if (audioBoostPercentState.intValue != 100) {
+                audioBoostPercentState.intValue = 100
+                pcmGainLimiter.setBoostPercent(100)
+                persistNativePlayerPrefs()
+            }
+        } else {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0)
+            if (audioBoostPercentState.intValue != clamped) {
+                audioBoostPercentState.intValue = clamped
+                pcmGainLimiter.setBoostPercent(clamped)
+                persistNativePlayerPrefs()
+            }
+        }
+        return clamped
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (!inPipModeState.value && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null) {
+                val boostAllowed = SettingsPrefs.getBool(this, SettingsPrefs.K_VIDEO_AUDIO_BOOST_ENABLED, true)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+                val curBoost = audioBoostPercentState.intValue.coerceIn(100, 200)
+                val resultingPct = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                    if (cur < max) {
+                        val nextIdx = (cur + 1).coerceAtMost(max)
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, nextIdx, 0)
+                        ((nextIdx.toFloat() / max.toFloat()) * 100f).roundToInt()
+                    } else if (boostAllowed) {
+                        val nextBoost = (curBoost + 10).coerceAtMost(200)
+                        audioBoostPercentState.intValue = nextBoost
+                        pcmGainLimiter.setBoostPercent(nextBoost)
+                        persistNativePlayerPrefs()
+                        nextBoost
+                    } else {
+                        100
+                    }
+                } else {
+                    if (curBoost > 100) {
+                        val nextBoost = (curBoost - 10).coerceAtLeast(100)
+                        audioBoostPercentState.intValue = nextBoost
+                        pcmGainLimiter.setBoostPercent(nextBoost)
+                        persistNativePlayerPrefs()
+                        nextBoost
+                    } else {
+                        val nextIdx = (cur - 1).coerceAtLeast(0)
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, nextIdx, 0)
+                        ((nextIdx.toFloat() / max.toFloat()) * 100f).roundToInt()
+                    }
+                }
+                hardwareVolumePercentState.intValue = resultingPct
+                hardwareVolumeTickState.longValue = System.currentTimeMillis()
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun persistResumeProgress() {
@@ -925,6 +1060,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         transitioningToPipState.value = false
         inPipModeState.value = isInPictureInPictureMode
+        UhMediaController.setPipActive(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
             wasInPipMode = true
         } else if (wasInPipMode) {
@@ -955,6 +1091,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         super.onResume()
         playAsAudioState.value = false
         customConfigState.value = UhPlayerCustomStore.load(this)
+        if (!inPipModeState.value) applyImmersiveFullscreen()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -978,11 +1115,13 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(rehideSystemBarsRunnable)
         monitorJob?.cancel()
         titleJob?.cancel()
         val finalPos = playerState.value?.currentPosition?.coerceAtLeast(0L) ?: positionMsState.longValue
         persistResumeProgress()
         persistNativePlayerPrefs()
+        UhMediaController.setPipActive(false)
         UhMediaController.detachNativePlayer(
             bridge = this,
             returnPositionMs = finalPos,
@@ -993,7 +1132,6 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
             pipReceiverRegistered = false
         }
         equalizerController.release()
-        audioBoost.release()
         playerState.value?.release()
         playerState.value = null
         super.onDestroy()

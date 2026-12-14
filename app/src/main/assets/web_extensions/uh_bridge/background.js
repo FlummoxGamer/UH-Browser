@@ -185,7 +185,11 @@
                 interactedAtMs: Number(message.interactedAtMs) || 0,
                 playbackRate: Number(message.playbackRate) || 1,
                 aspectMode: String(message.aspectMode || "fit"),
+                audioBoostPercent: Number(message.audioBoostPercent) || 100,
+                audioBoostSupported: message.audioBoostSupported === true,
                 hasVideo: message.hasVideo === true,
+                videoReady: message.videoReady === true,
+                playerControlsVisible: message.playerControlsVisible === true,
                 isDocumentFullscreen: message.isDocumentFullscreen === true,
                 videoRect: message.videoRect || null,
                 durationSec: Number(message.durationSec) || 0,
@@ -196,6 +200,16 @@
                 audioTracks: Array.isArray(message.audioTracks) ? message.audioTracks : []
             }).catch(() => {});
             return Promise.resolve(true);
+        }
+        if (message.type === "UH_PIP_ISOLATED") {
+            api.runtime.sendNativeMessage("uhApp", {
+                type: "PIP_ISOLATION_ACK",
+                enabled: message.enabled === true
+            }).catch(() => {});
+            return Promise.resolve(true);
+        }
+        if (message.type === "UH_GET_WEB_SUBTITLE_STYLE") {
+            return Promise.resolve(B.webSubtitleStyleConfig || null);
         }
         if (message.type === "UH_MEDIA_STREAM_FOUND" && message.url) {
             const url = String(message.url || "").trim();

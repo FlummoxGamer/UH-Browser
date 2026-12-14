@@ -1,18 +1,16 @@
-## v3.1.6 (Build 277)
+## v3.1.7 (Build 278)
 
-### Smoother, More Reliable Webpage Videos & Fullscreen Controls
-- **No More Black Screens or Broken Streams**: Fixed webpage video players turning black when tapped, stalling, buffering endlessly, or breaking mid-stream across sites. Video streams are now checked only when you actually tap Download so normal watching stays fast and smooth.
-- **Auto-Hiding Fullscreen Quick Pill**: Watching a webpage video in fullscreen now shows a clean top-right quick bar with **Aspect Mode**, **Screen Lock**, **Speed & Audio Boost**, **Picture-in-Picture**, and **Rotate** that fades away automatically while you watch and wakes up with a tap.
-- **Fullscreen Pinch & Swipe Gestures**: Pinch with two fingers in fullscreen to switch between **Fit** and **Fill**, and swipe up or down on the left edge for brightness and right edge for volume.
-- **Screen Lock, 200% Audio Boost & Per-Site Memory**: Lock the screen during fullscreen playback so accidental taps don't interrupt your video, boost quiet webpage video audio up to **200%**, and enjoy automatic global and per-site memory for your preferred speed and aspect mode (Private tabs stay memory-only and are never saved).
-- **Simpler Aspect Ratio Choices**: Kept the three clean aspect choices—**Fit**, **Fill**, and **Stretch**—across both webpage videos and UH Native Player, and removed the duplicate **HUD Auto-Hide Delay** setting from Video Options.
+### Cleaner UH Native Player & Organized Tracks Menu
+- **All-in-One Tracks Menu**: Audio tracks, Audio settings, Subtitle tracks, and Subtitle settings now live cleanly under one **Tracks** button with four easy tabs (**Audio**, **Audio Set**, **Subtitle**, and **Sub Set**), showing language, channel layout, and format details right next to each track.
+- **Live Audio & Subtitle Sync**: Fine-tune audio delay, subtitle timing, text color, size, and bottom position live while watching, plus Mono Mix and Dialogue Clarity switches in Equalizer & Audio Boost.
+- **Steady Button Names & Cleaner Layout**: Player buttons keep clear permanent names with compact active state tags instead of changing labels, duplicate menus and the Share button are gone, **Bg Audio** is clearly named, and pop-up status pills sit cleanly near the bottom so center controls stay unobstructed.
 
-### Rock-Solid Picture-in-Picture & Smarter Media Playback
-- **Smooth, Video-Only Picture-in-Picture**: Fixed jumpy resizing during PiP transitions and prevented the browser toolbar or webpage layout from ever leaking into the mini window. If a video cannot enter PiP cleanly, you get a quick message instead of a broken window.
-- **No More Broken Layouts After Long PiP Pauses**: Leaving a video paused in PiP for several minutes no longer breaks the webpage layout, shifts the player, or leaves a white bar on the side when you come back—the tab stays awake in PiP and reconnects automatically if the video reloads.
-- **Instant Media Notification Sync & Auto-Pause**: Fixed the status bar media icon showing the opposite play/pause state—it now stays instantly in sync with your player. Both webpage videos and UH Native Player now pause automatically when headphones disconnect or when a phone call or another audio app takes over.
+### Smoother Swipes, 200% Boost & Webpage Fullscreen Strip
+- **Smooth Swipes & Real 200% Volume Boost**: Swiping vertically on the left or right edge—or pressing your phone's volume buttons past 100%—smoothly adjusts real brightness and speaker-safe 0–200% volume with a slim floating pill bar on both UH Native Player and webpage fullscreen videos.
+- **Collapsible Fullscreen Edge Strip**: Fullscreen webpage videos now show a sleek draggable handle on the right edge that syncs with site controls, auto-collapses when idle, and opens **Aspect**, **Lock**, **Speed & Boost**, **Web Subtitles**, **PiP**, and **Rotate** (toggleable with a live preview in **Settings > Video Options**).
+- **Optional Web Subtitle Style**: Customize webpage subtitle size, color, background, and height globally whenever you turn it on, with a one-tap switch to keep the original style on individual sites.
 
-### UH Native Player Memory, Blank-Tab Fix & Instant App Update Sheet
-- **Remembers All UH Player Settings**: UH Native Player now remembers your subtitle size, style, timing offset, preferred subtitle and audio tracks, equalizer preset and bands, audio boost, audio delay, playback speed, mute, repeat, and aspect mode every time you open a video.
-- **No More Half-Second Black Flash on Blank Tabs**: Fixed the brief black screen flash when searching or tapping Home shortcuts from a blank tab or when starting with zero open tabs.
-- **App Update Sheet Actually Shows on Launch**: Fixed the update popup failing to appear when opening the app or returning from the background. It now pops up right away whenever a newer build is ready, retries automatically if your connection wasn't ready at launch, and keeps Dev builds aligned to the Dev channel unless you switch channels in Settings.
+### Notification Sync, PiP Polish & Live Tab Retention
+- **Instant Media Notification Icon Sync**: Fixed the status bar media icon so it accurately shows pause bars while playing and a play triangle while paused right away.
+- **Tighter Fullscreen, Smooth PiP & Unified Tasks**: System bars re-hide automatically in fullscreen, PiP stays awake while paused without flashing toolbars or breaking layouts, and PiP windows share one clean task in Recents.
+- **No More Unwanted Tab Reloads**: Returning from another app or locking your phone keeps live tabs open right where you left them instead of refreshing them, and **Auto-sleep background tabs** now defaults to **Never** (sleeping only old unused background tabs if your phone runs critically low on memory).

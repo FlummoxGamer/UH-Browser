@@ -85,75 +85,167 @@ internal fun EqualizerAndBoostSheet(
     eqBands: List<EqBandUi>,
     audioBoostEnabled: Boolean,
     audioBoostPercent: Int,
+    monoDownmix: Boolean,
+    dialogueBoost: Boolean,
     onToggleEqEnabled: (Boolean) -> Unit,
     onSelectEqPreset: (EqPreset) -> Unit,
     onSetEqBandLevel: (Int, Int) -> Unit,
     onSetAudioBoostPercent: (Int) -> Unit,
+    onToggleMonoDownmix: (Boolean) -> Unit,
+    onToggleDialogueBoost: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    PlayerPickerModal(title = "Equalizer & Audio Boost", onDismiss = onDismiss) {
-        if (audioBoostEnabled) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("VOLUME BOOST", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Text("$audioBoostPercent%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Slider(
-                value = audioBoostPercent.toFloat(),
-                onValueChange = { onSetAudioBoostPercent(it.roundToInt()) },
-                valueRange = 100f..200f,
-                steps = 9,
-                colors = monochromeSliderColors(),
-            )
-            Spacer(Modifier.height(10.dp))
-        }
+    PlayerPickerModal(title = "Equalizer & Audio DSP", onDismiss = onDismiss) {
+        AudioBoostAndEnhancementSection(
+            audioBoostEnabled = audioBoostEnabled,
+            audioBoostPercent = audioBoostPercent,
+            monoDownmix = monoDownmix,
+            dialogueBoost = dialogueBoost,
+            onSetAudioBoostPercent = onSetAudioBoostPercent,
+            onToggleMonoDownmix = onToggleMonoDownmix,
+            onToggleDialogueBoost = onToggleDialogueBoost,
+        )
+        Spacer(Modifier.height(10.dp))
+        EqualizerControlsSection(
+            eqEnabled = eqEnabled,
+            eqPreset = eqPreset,
+            eqBands = eqBands,
+            onToggleEqEnabled = onToggleEqEnabled,
+            onSelectEqPreset = onSelectEqPreset,
+            onSetEqBandLevel = onSetEqBandLevel,
+        )
+    }
+}
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("5-BAND EQUALIZER", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Switch(
-                checked = eqEnabled,
-                onCheckedChange = onToggleEqEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = Color.White,
-                    uncheckedThumbColor = Color.White,
-                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
-                ),
-            )
+@Composable
+private fun AudioBoostAndEnhancementSection(
+    audioBoostEnabled: Boolean,
+    audioBoostPercent: Int,
+    monoDownmix: Boolean,
+    dialogueBoost: Boolean,
+    onSetAudioBoostPercent: (Int) -> Unit,
+    onToggleMonoDownmix: (Boolean) -> Unit,
+    onToggleDialogueBoost: (Boolean) -> Unit,
+) {
+    if (audioBoostEnabled) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("SPEAKER-SAFE VOLUME BOOST", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("$audioBoostPercent%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
-                MonochromeActionChip(
-                    label = preset.label,
-                    active = eqEnabled && eqPreset == preset,
-                    onClick = { onSelectEqPreset(preset) },
-                )
+        Slider(
+            value = audioBoostPercent.toFloat(),
+            onValueChange = { onSetAudioBoostPercent(it.roundToInt().coerceIn(100, 200)) },
+            valueRange = 100f..200f,
+            colors = monochromeSliderColors(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(100, 125, 150, 175, 200).forEach { pct ->
+                MonochromeActionChip(label = "$pct%", active = audioBoostPercent == pct) {
+                    onSetAudioBoostPercent(pct)
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
-        eqBands.forEach { band ->
-            val dbText = String.format(java.util.Locale.US, "%+.0f dB", band.levelMb / 100f)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(band.label, color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp, modifier = Modifier.width(48.dp))
-                Slider(
-                    value = band.levelMb.toFloat(),
-                    onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
-                    valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
-                    modifier = Modifier.weight(1f),
-                    colors = monochromeSliderColors(),
-                )
-                Text(dbText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(44.dp))
-            }
+    }
+
+    MonochromeToggleRow(
+        title = "Dialogue Clarity",
+        subtitle = "Emphasizes voices and trims low rumble",
+        checked = dialogueBoost,
+        onCheckedChange = onToggleDialogueBoost,
+    )
+    Spacer(Modifier.height(8.dp))
+    MonochromeToggleRow(
+        title = "Mono Downmix",
+        subtitle = "Combines left and right channels evenly",
+        checked = monoDownmix,
+        onCheckedChange = onToggleMonoDownmix,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EqualizerControlsSection(
+    eqEnabled: Boolean,
+    eqPreset: EqPreset,
+    eqBands: List<EqBandUi>,
+    onToggleEqEnabled: (Boolean) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
+    onSetEqBandLevel: (Int, Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("5-BAND EQUALIZER", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Switch(
+            checked = eqEnabled,
+            onCheckedChange = onToggleEqEnabled,
+            colors = monochromeSwitchColors(),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
+            MonochromeActionChip(
+                label = preset.label,
+                active = eqEnabled && eqPreset == preset,
+                onClick = { onSelectEqPreset(preset) },
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    eqBands.forEach { band ->
+        val dbText = String.format(java.util.Locale.US, "%+.0f dB", band.levelMb / 100f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(band.label, color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp, modifier = Modifier.width(48.dp))
+            Slider(
+                value = band.levelMb.toFloat(),
+                onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
+                valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
+                modifier = Modifier.weight(1f),
+                colors = monochromeSliderColors(),
+            )
+            Text(dbText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(44.dp))
         }
     }
 }
+
+@Composable
+private fun MonochromeToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = monochromeSwitchColors(),
+        )
+    }
+}
+
+@Composable
+private fun monochromeSwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = Color.Black,
+    checkedTrackColor = Color.White,
+    uncheckedThumbColor = Color.White,
+    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+)
 
 @Composable
 internal fun AudioDelaySheet(
@@ -162,32 +254,40 @@ internal fun AudioDelaySheet(
     onDismiss: () -> Unit,
 ) {
     PlayerPickerModal(title = "Audio Delay Sync", onDismiss = onDismiss) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("AUDIO OFFSET", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text(UhPlayerMathHelper.formatDelayMs(audioDelayMs), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Delay or advance audio relative to video if sound feels slightly out of sync.",
-            color = Color.White.copy(alpha = 0.68f),
-            fontSize = 12.sp,
-        )
-        Spacer(Modifier.height(10.dp))
-        Slider(
-            value = audioDelayMs.toFloat(),
-            onValueChange = { raw ->
-                val step = ((raw / 50f).roundToInt() * 50L).coerceIn(-2000L, 2000L)
-                onSetAudioDelayMs(step)
-            },
-            valueRange = -2000f..2000f,
-            colors = monochromeSliderColors(),
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(-200L to "-200ms", -50L to "-50ms", 0L to "Reset", 50L to "+50ms", 200L to "+200ms").forEach { (delta, lbl) ->
-                MonochromeActionChip(label = lbl, active = delta == 0L && audioDelayMs == 0L) {
-                    onSetAudioDelayMs(if (delta == 0L) 0L else (audioDelayMs + delta).coerceIn(-2000L, 2000L))
-                }
+        AudioSyncControlsSection(audioDelayMs = audioDelayMs, onSetAudioDelayMs = onSetAudioDelayMs)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AudioSyncControlsSection(
+    audioDelayMs: Long,
+    onSetAudioDelayMs: (Long) -> Unit,
+) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("AUDIO SYNC OFFSET", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(UhPlayerMathHelper.formatDelayMs(audioDelayMs), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = "Delay or advance sound if voices drift out of sync with the video.",
+        color = Color.White.copy(alpha = 0.64f),
+        fontSize = 11.sp,
+    )
+    Spacer(Modifier.height(6.dp))
+    Slider(
+        value = audioDelayMs.toFloat(),
+        onValueChange = { raw ->
+            val step = ((raw / 50f).roundToInt() * 50L).coerceIn(-2000L, 2000L)
+            onSetAudioDelayMs(step)
+        },
+        valueRange = -2000f..2000f,
+        colors = monochromeSliderColors(),
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(-200L to "-200ms", -50L to "-50ms", 0L to "Reset", 50L to "+50ms", 200L to "+200ms").forEach { (delta, lbl) ->
+            MonochromeActionChip(label = lbl, active = delta == 0L && audioDelayMs == 0L) {
+                onSetAudioDelayMs(if (delta == 0L) 0L else (audioDelayMs + delta).coerceIn(-2000L, 2000L))
             }
         }
     }
@@ -195,85 +295,211 @@ internal fun AudioDelaySheet(
 
 // --- Section: TracksJumpLoopAndUtilitySheets ---
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TracksAndSubtitlesSheet(
     audioTracks: List<NativeTrackChoice>,
     subtitleTracks: List<NativeTrackChoice>,
     subtitleConfig: PlayerSubtitleConfig,
+    audioBoostEnabled: Boolean,
+    audioBoostPercent: Int,
+    audioDelayMs: Long,
+    monoDownmix: Boolean,
+    dialogueBoost: Boolean,
+    eqEnabled: Boolean,
+    eqPreset: EqPreset,
+    eqBands: List<EqBandUi>,
     onSelectTrack: (Boolean, NativeTrackChoice?) -> Unit,
     onLoadLocalSubtitle: () -> Unit,
     onClearLocalSubtitle: () -> Unit,
     onUpdateSubtitleConfig: (PlayerSubtitleConfig) -> Unit,
+    onSetAudioBoostPercent: (Int) -> Unit,
+    onSetAudioDelayMs: (Long) -> Unit,
+    onToggleMonoDownmix: (Boolean) -> Unit,
+    onToggleDialogueBoost: (Boolean) -> Unit,
+    onToggleEqEnabled: (Boolean) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
+    onSetEqBandLevel: (Int, Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    PlayerPickerModal(title = "Audio & Subtitles", onDismiss = onDismiss) {
-        Text("AUDIO TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        if (audioTracks.isEmpty()) {
-            Text("Default audio track", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
-        } else {
-            audioTracks.forEach { t ->
-                PickerChoiceRow(label = t.label, selected = t.selected, onClick = { onSelectTrack(false, t) })
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf("Audio", "Audio Set", "Subtitle", "Sub Set")
+
+    PlayerPickerModal(title = "Tracks", onDismiss = onDismiss) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                MonochromeActionChip(
+                    label = label,
+                    active = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                )
             }
         }
-
         Spacer(Modifier.height(14.dp))
-        Text("SUBTITLES", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MonochromeActionChip(label = "Load .srt / .vtt") { onDismiss(); onLoadLocalSubtitle() }
-            if (subtitleConfig.localLabel.isNotBlank()) {
-                MonochromeActionChip(label = "Clear Local", onClick = onClearLocalSubtitle)
-            }
-        }
-        if (subtitleConfig.localLabel.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text("Active file: ${subtitleConfig.localLabel}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(6.dp))
-        PickerChoiceRow(
-            label = "Off",
-            selected = subtitleConfig.localLabel.isBlank() && subtitleTracks.none { it.selected },
-            onClick = { onClearLocalSubtitle(); onSelectTrack(true, null) },
-        )
-        subtitleTracks.forEach { t ->
-            PickerChoiceRow(
-                label = t.label,
-                selected = subtitleConfig.localLabel.isBlank() && t.selected,
-                onClick = { onClearLocalSubtitle(); onSelectTrack(true, t) },
-            )
-        }
 
-        Spacer(Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("SUBTITLE DELAY", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text(UhPlayerMathHelper.formatOffsetSeconds(subtitleConfig.offsetMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(-500L to "-0.5s", -100L to "-0.1s", 0L to "0.0s", 100L to "+0.1s", 500L to "+0.5s").forEach { (delta, lbl) ->
-                MonochromeActionChip(label = lbl) {
-                    val next = if (delta == 0L) 0L else (subtitleConfig.offsetMs + delta).coerceIn(-5000L, 5000L)
-                    onUpdateSubtitleConfig(subtitleConfig.copy(offsetMs = next))
+        when (selectedTab) {
+            0 -> {
+                Text("AUDIO TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                if (audioTracks.isEmpty()) {
+                    Text(
+                        text = "Default audio track",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else {
+                    audioTracks.forEach { t ->
+                        PickerChoiceRow(
+                            label = t.label,
+                            subtitle = t.detail,
+                            selected = t.selected,
+                            onClick = { onSelectTrack(false, t) },
+                        )
+                    }
                 }
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("FONT SIZE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text("${subtitleConfig.fontScalePercent}%", color = Color.White, fontSize = 12.sp)
-        }
-        Slider(
-            value = subtitleConfig.fontScalePercent.toFloat(),
-            onValueChange = { onUpdateSubtitleConfig(subtitleConfig.copy(fontScalePercent = it.roundToInt().coerceIn(70, 180))) },
-            valueRange = 70f..180f,
-            colors = monochromeSliderColors(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("none" to "None", "shadow" to "Shadow", "pill" to "Pill", "solid" to "Solid").forEach { (id, lbl) ->
-                MonochromeActionChip(label = lbl, active = subtitleConfig.bgStyle == id) {
-                    onUpdateSubtitleConfig(subtitleConfig.copy(bgStyle = id))
+
+            1 -> {
+                AudioSyncControlsSection(
+                    audioDelayMs = audioDelayMs,
+                    onSetAudioDelayMs = onSetAudioDelayMs,
+                )
+                Spacer(Modifier.height(14.dp))
+                AudioBoostAndEnhancementSection(
+                    audioBoostEnabled = audioBoostEnabled,
+                    audioBoostPercent = audioBoostPercent,
+                    monoDownmix = monoDownmix,
+                    dialogueBoost = dialogueBoost,
+                    onSetAudioBoostPercent = onSetAudioBoostPercent,
+                    onToggleMonoDownmix = onToggleMonoDownmix,
+                    onToggleDialogueBoost = onToggleDialogueBoost,
+                )
+                Spacer(Modifier.height(14.dp))
+                EqualizerControlsSection(
+                    eqEnabled = eqEnabled,
+                    eqPreset = eqPreset,
+                    eqBands = eqBands,
+                    onToggleEqEnabled = onToggleEqEnabled,
+                    onSelectEqPreset = onSelectEqPreset,
+                    onSetEqBandLevel = onSetEqBandLevel,
+                )
+            }
+
+            2 -> {
+                Text("SUBTITLE TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MonochromeActionChip(label = "Load .srt / .vtt") { onDismiss(); onLoadLocalSubtitle() }
+                    if (subtitleConfig.localLabel.isNotBlank()) {
+                        MonochromeActionChip(label = "Clear Local", onClick = onClearLocalSubtitle)
+                    }
                 }
+                if (subtitleConfig.localLabel.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Active file: ${subtitleConfig.localLabel}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                Spacer(Modifier.height(6.dp))
+                PickerChoiceRow(
+                    label = "Off",
+                    selected = subtitleConfig.localLabel.isBlank() && subtitleTracks.none { it.selected },
+                    onClick = { onClearLocalSubtitle(); onSelectTrack(true, null) },
+                )
+                subtitleTracks.forEach { t ->
+                    PickerChoiceRow(
+                        label = t.label,
+                        subtitle = t.detail,
+                        selected = subtitleConfig.localLabel.isBlank() && t.selected,
+                        onClick = { onClearLocalSubtitle(); onSelectTrack(true, t) },
+                    )
+                }
+            }
+
+            3 -> {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("SUBTITLE SYNC", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(UhPlayerMathHelper.formatOffsetSeconds(subtitleConfig.offsetMs), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Applies live to both embedded and local subtitle tracks.",
+                    color = Color.White.copy(alpha = 0.62f),
+                    fontSize = 11.sp,
+                )
+                Slider(
+                    value = subtitleConfig.offsetMs.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 50f).roundToInt() * 50L).coerceIn(-5000L, 5000L)
+                        onUpdateSubtitleConfig(subtitleConfig.copy(offsetMs = snapped))
+                    },
+                    valueRange = -5000f..5000f,
+                    colors = monochromeSliderColors(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        -500L to "-500ms",
+                        -100L to "-100ms",
+                        -50L to "-50ms",
+                        0L to "Reset",
+                        50L to "+50ms",
+                        100L to "+100ms",
+                        500L to "+500ms",
+                    ).forEach { (delta, lbl) ->
+                        MonochromeActionChip(label = lbl, active = delta == 0L && subtitleConfig.offsetMs == 0L) {
+                            val next = if (delta == 0L) 0L else (subtitleConfig.offsetMs + delta).coerceIn(-5000L, 5000L)
+                            onUpdateSubtitleConfig(subtitleConfig.copy(offsetMs = next))
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("FONT SIZE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${subtitleConfig.fontScalePercent}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = subtitleConfig.fontScalePercent.toFloat(),
+                    onValueChange = { onUpdateSubtitleConfig(subtitleConfig.copy(fontScalePercent = it.roundToInt().coerceIn(60, 200))) },
+                    valueRange = 60f..200f,
+                    colors = monochromeSliderColors(),
+                )
+
+                Spacer(Modifier.height(8.dp))
+                Text("TEXT COLOR", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("white" to "White", "yellow" to "Yellow", "cyan" to "Cyan", "green" to "Green").forEach { (id, lbl) ->
+                        MonochromeActionChip(label = lbl, active = subtitleConfig.textColor == id) {
+                            onUpdateSubtitleConfig(subtitleConfig.copy(textColor = id))
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("BACKGROUND STYLE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("none" to "None", "shadow" to "Shadow", "pill" to "Soft Pill", "solid" to "Solid").forEach { (id, lbl) ->
+                        MonochromeActionChip(label = lbl, active = subtitleConfig.bgStyle == id) {
+                            onUpdateSubtitleConfig(subtitleConfig.copy(bgStyle = id))
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("BOTTOM POSITION", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${subtitleConfig.bottomOffsetPercent}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = subtitleConfig.bottomOffsetPercent.toFloat(),
+                    onValueChange = { onUpdateSubtitleConfig(subtitleConfig.copy(bottomOffsetPercent = it.roundToInt().coerceIn(0, 35))) },
+                    valueRange = 0f..35f,
+                    colors = monochromeSliderColors(),
+                )
             }
         }
     }
