@@ -98,7 +98,7 @@ fun HistoryScreen(
                         }
                     }
                 }) {
-                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                    Text("Clear", color = MaterialTheme.colorScheme.onSurface)
                 }
             },
             dismissButton = {

@@ -40,10 +40,11 @@ data class NormalizedVideoRect(
 
 data class UhDetectedStream(
     val url: String,
-    val kind: String, // "video" | "hls" | "dash"
+    val kind: String, // "video" | "hls" | "dash" | "audio"
     val pageUrl: String = "",
     val referer: String = "",
     val mime: String = "",
+    val headers: Map<String, String> = emptyMap(),
     val detectedAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -246,7 +247,21 @@ object UhMediaController {
         val referer = json.optString("referer", "").trim()
         val mime = json.optString("mime", "").trim()
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
+        val hdrsObj = json.optJSONObject("headers")
+        val capturedHeaders = if (hdrsObj != null) {
+            buildMap {
+                val keys = hdrsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = hdrsObj.optString(k, "").trim()
+                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                }
+            }
+        } else {
+            emptyMap()
+        }
         val pageHost = extractHostSafe(pageUrl)
+        var detectedItem: UhDetectedStream? = null
         synchronized(streamLock) {
             if (pageHost.isNotBlank() && lastStreamPageHost.isNotBlank() && lastStreamPageHost != pageHost) {
                 recentStreams.clear()
@@ -258,10 +273,24 @@ object UhMediaController {
                 recentSubtitles.add(url)
                 if (recentSubtitles.size > 12) recentSubtitles.removeAt(0)
             } else {
+                val prev = recentStreams.firstOrNull { it.url == url }
+                val mergedHeaders = (prev?.headers.orEmpty()) + capturedHeaders
+                val item = UhDetectedStream(
+                    url = url,
+                    kind = kind.ifBlank { prev?.kind ?: "video" },
+                    pageUrl = pageUrl.ifBlank { prev?.pageUrl.orEmpty() },
+                    referer = referer.ifBlank { prev?.referer.orEmpty() }.ifBlank { pageUrl },
+                    mime = mime.ifBlank { prev?.mime.orEmpty() },
+                    headers = mergedHeaders,
+                )
                 recentStreams.removeAll { it.url == url }
-                recentStreams.add(UhDetectedStream(url = url, kind = kind.ifBlank { "video" }, pageUrl = pageUrl, referer = referer.ifBlank { pageUrl }, mime = mime))
-                if (recentStreams.size > 16) recentStreams.removeAt(0)
+                recentStreams.add(item)
+                if (recentStreams.size > 20) recentStreams.removeAt(0)
+                detectedItem = item
             }
+        }
+        detectedItem?.let { item ->
+            app.harvester.companion.core.downloads.UhMediaStreamDownloader.prefetchStreamAsync(item)
         }
         if (nativeBridge == null && _state.value.isActive) {
             val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl)

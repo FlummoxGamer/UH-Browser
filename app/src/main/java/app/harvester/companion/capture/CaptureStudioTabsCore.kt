@@ -621,7 +621,7 @@ fun CaptureBrainTab(
                             onClick = { scope.launch { CaptureStudioEngine.deleteSavedSession(context, saved.id) } },
                             modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = palette.error, modifier = Modifier.size(18.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                     }
                 }

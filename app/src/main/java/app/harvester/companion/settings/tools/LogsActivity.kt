@@ -186,7 +186,7 @@ class LogsActivity : AppCompatActivity() {
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
+                                    contentColor = MaterialTheme.colorScheme.onSurface
                                 )
                             ) { Text("Clear") }
                         }

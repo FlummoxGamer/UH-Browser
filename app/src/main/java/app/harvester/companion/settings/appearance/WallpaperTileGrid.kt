@@ -355,7 +355,7 @@ fun WallpaperGridTile(
                     },
                 )
                 DropdownMenuItem(
-                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    text = { Text("Delete", color = MaterialTheme.colorScheme.onSurface) },
                     onClick = {
                         internalMenuExpanded = false
                         onExternalMenuDismiss?.invoke()

@@ -133,7 +133,7 @@ class ManageDataActivity : AppCompatActivity() {
                                     }
                                 },
                             ) {
-                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                                Text("Clear", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {
@@ -177,7 +177,7 @@ class ManageDataActivity : AppCompatActivity() {
                                     }
                                 },
                             ) {
-                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                                Text("Clear", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {
@@ -220,7 +220,7 @@ class ManageDataActivity : AppCompatActivity() {
                                     )
                                 },
                             ) {
-                                Text("Clear All", color = MaterialTheme.colorScheme.error)
+                                Text("Clear All", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {
@@ -286,8 +286,6 @@ class ManageDataActivity : AppCompatActivity() {
                             title = "Clear all browsing data",
                             subtitle = "Wipe cookies, caches, site data & history at once",
                             iconRes = UhIconId.UH_IC_DELETE_24,
-                            iconTint = MaterialTheme.colorScheme.error,
-                            titleColor = MaterialTheme.colorScheme.error,
                             insideCard = true,
                             onClick = { showClearAllConfirm = true },
                         )
@@ -314,8 +312,6 @@ class ManageDataActivity : AppCompatActivity() {
                             title = "Clear all captured session files",
                             subtitle = "Delete saved capture session folders",
                             iconRes = UhIconId.UH_IC_DELETE_24,
-                            iconTint = MaterialTheme.colorScheme.error,
-                            titleColor = MaterialTheme.colorScheme.error,
                             insideCard = true,
                             onClick = { showClearSessionsConfirm = true },
                         )

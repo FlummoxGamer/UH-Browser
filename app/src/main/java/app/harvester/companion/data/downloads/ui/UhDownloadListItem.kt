@@ -100,14 +100,14 @@ fun UhDownloadListItem(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.error)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 Icon(
                     painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                     contentDescription = "Delete",
-                    tint = MaterialTheme.colorScheme.background
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
         },
@@ -321,11 +321,11 @@ fun UhDownloadListItem(
                                         Icon(
                                             uhIconPainter(UhIconId.UH_IC_DELETE_24),
                                             null,
-                                            tint = MaterialTheme.colorScheme.error,
+                                            tint = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     },
-                                    text = { Text(stringResource(R.string.download_delete_item), color = MaterialTheme.colorScheme.error) },
+                                    text = { Text(stringResource(R.string.download_delete_item), color = MaterialTheme.colorScheme.onSurface) },
                                     onClick = { showMenu = false; onDeleteClick() }
                                 )
                             }

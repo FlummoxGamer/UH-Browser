@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,45 +49,53 @@ enum class PlayerPreset(
     val hiddenButtons: Set<String>,
     val hudTimeoutMs: Long,
 ) {
-    CINEMA(
-        id = "cinema",
-        label = "Cinema",
-        description = "Balanced controls for relaxed movie watching",
+    STANDARD(
+        id = "standard",
+        label = "Standard",
+        description = "Balanced controls for everyday watching",
         hiddenButtons = setOf(PlayerBtnId.SHARE),
         hudTimeoutMs = 3000L,
     ),
     MINIMAL(
         id = "minimal",
         label = "Minimal",
-        description = "Clean frame with play, scrub, captions, speed, and lock",
+        description = "Clean frame with play, scrub, and screen lock",
         hiddenButtons = setOf(
             PlayerBtnId.ROTATE,
             PlayerBtnId.PIP,
             PlayerBtnId.SHARE,
             PlayerBtnId.QUALITY,
             PlayerBtnId.AUDIO,
+            PlayerBtnId.SUBTITLES,
             PlayerBtnId.ASPECT,
+            PlayerBtnId.SPEED_TOOLS,
+            PlayerBtnId.MUTE,
         ),
-        hudTimeoutMs = 2500L,
+        hudTimeoutMs = 2000L,
     ),
-    POWER_USER(
-        id = "power",
-        label = "Power User",
-        description = "Every button visible with extended HUD timeout",
+    PRO(
+        id = "pro",
+        label = "Pro",
+        description = "All playback buttons and quick tools visible at a glance",
         hiddenButtons = emptySet(),
         hudTimeoutMs = 5000L,
     ),
     CUSTOM(
         id = "custom",
         label = "Custom",
-        description = "Your hand-picked button layout and timeout",
+        description = "Your own button layout and auto-hide delay",
         hiddenButtons = emptySet(),
-        hudTimeoutMs = 3500L,
+        hudTimeoutMs = 3000L,
     );
 
     companion object {
-        fun fromId(id: String): PlayerPreset =
-            entries.firstOrNull { it.id.equals(id.trim(), ignoreCase = true) } ?: CINEMA
+        fun fromId(id: String): PlayerPreset = when (id.trim().lowercase()) {
+            "standard", "cinema" -> STANDARD
+            "minimal" -> MINIMAL
+            "pro", "power" -> PRO
+            "custom" -> CUSTOM
+            else -> STANDARD
+        }
     }
 }
 
@@ -111,13 +118,13 @@ data class PlayerButtonOption(
 )
 
 data class PlayerUiCustomConfig(
-    val preset: PlayerPreset = PlayerPreset.CINEMA,
-    val hiddenButtons: Set<String> = PlayerPreset.CINEMA.hiddenButtons,
-    val hudTimeoutMs: Long = PlayerPreset.CINEMA.hudTimeoutMs,
+    val preset: PlayerPreset = PlayerPreset.STANDARD,
+    val hiddenButtons: Set<String> = PlayerPreset.STANDARD.hiddenButtons,
+    val hudTimeoutMs: Long = PlayerPreset.STANDARD.hudTimeoutMs,
     val doubleTapEnabled: Boolean = true,
     val holdBoostEnabled: Boolean = true,
     val swipeSeekEnabled: Boolean = false,
-    val swipeBrVolEnabled: Boolean = false,
+    val swipeBrVolEnabled: Boolean = true,
 ) {
     fun isVisible(buttonId: String): Boolean = buttonId !in hiddenButtons
 }
@@ -129,7 +136,7 @@ object UhPlayerCustomStore {
     val allButtonOptions = listOf(
         PlayerButtonOption(PlayerBtnId.ROTATE, "Rotate button"),
         PlayerButtonOption(PlayerBtnId.PIP, "PiP button"),
-        PlayerButtonOption(PlayerBtnId.SHARE, "Share link button"),
+        PlayerButtonOption(PlayerBtnId.SHARE, "Share video"),
         PlayerButtonOption(PlayerBtnId.QUALITY, "Quality selector"),
         PlayerButtonOption(PlayerBtnId.AUDIO, "Audio & boost"),
         PlayerButtonOption(PlayerBtnId.SUBTITLES, "Subtitles (CC)"),
@@ -142,24 +149,23 @@ object UhPlayerCustomStore {
     val timeoutChoices = listOf(
         2000L to "2s",
         3000L to "3s",
-        3500L to "3.5s",
+        4000L to "4s",
         5000L to "5s",
-        8000L to "8s",
+        0L to "Never",
     )
 
     fun load(context: Context): PlayerUiCustomConfig {
         SettingsPrefs.runDefaultsMigrationIfNeeded(context)
-        val presetId = SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_PLAYER_PRESET, PlayerPreset.CINEMA.id)
+        val presetId = SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_PLAYER_PRESET, PlayerPreset.STANDARD.id)
         val preset = PlayerPreset.fromId(presetId)
         val storedHidden = SettingsPrefs.getStringSet(context, SettingsPrefs.K_VIDEO_PLAYER_HIDDEN_BTNS)
-        val hidden = if (preset == PlayerPreset.CUSTOM || storedHidden.isNotEmpty()) {
+        val hidden = if (preset == PlayerPreset.CUSTOM) {
             storedHidden
         } else {
             preset.hiddenButtons
         }
-        val timeout = SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_HUD_TIMEOUT_MS, preset.hudTimeoutMs.toInt())
-            .toLong()
-            .coerceIn(1500L, 10000L)
+        val rawTimeout = SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_HUD_TIMEOUT_MS, preset.hudTimeoutMs.toInt()).toLong()
+        val timeout = if (rawTimeout <= 0L) 0L else rawTimeout.coerceIn(2000L, 5000L)
         return PlayerUiCustomConfig(
             preset = preset,
             hiddenButtons = hidden,
@@ -167,14 +173,15 @@ object UhPlayerCustomStore {
             doubleTapEnabled = SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_DOUBLE_TAP, true),
             holdBoostEnabled = SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_HOLD_BOOST, true),
             swipeSeekEnabled = SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_SEEK, false),
-            swipeBrVolEnabled = SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_BR_VOL, false),
+            swipeBrVolEnabled = SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_BR_VOL, true),
         )
     }
 
     fun save(context: Context, config: PlayerUiCustomConfig) {
+        val safeTimeout = if (config.hudTimeoutMs <= 0L) 0 else config.hudTimeoutMs.toInt().coerceIn(2000, 5000)
         SettingsPrefs.setString(context, SettingsPrefs.K_VIDEO_PLAYER_PRESET, config.preset.id)
         SettingsPrefs.setStringSet(context, SettingsPrefs.K_VIDEO_PLAYER_HIDDEN_BTNS, config.hiddenButtons)
-        SettingsPrefs.setInt(context, SettingsPrefs.K_VIDEO_HUD_TIMEOUT_MS, config.hudTimeoutMs.toInt().coerceIn(1500, 10000))
+        SettingsPrefs.setInt(context, SettingsPrefs.K_VIDEO_HUD_TIMEOUT_MS, safeTimeout)
         SettingsPrefs.setBool(context, SettingsPrefs.K_VIDEO_GESTURE_DOUBLE_TAP, config.doubleTapEnabled)
         SettingsPrefs.setBool(context, SettingsPrefs.K_VIDEO_GESTURE_HOLD_BOOST, config.holdBoostEnabled)
         SettingsPrefs.setBool(context, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_SEEK, config.swipeSeekEnabled)
@@ -182,8 +189,9 @@ object UhPlayerCustomStore {
     }
 
     fun formatTimeoutLabel(ms: Long): String {
-        val sec = ms / 1000.0
-        return if (ms % 1000L == 0L) "${ms / 1000L} seconds" else String.format(java.util.Locale.US, "%.1f seconds", sec)
+        if (ms <= 0L) return "Never (stay open)"
+        val sec = ms / 1000L
+        return if (sec == 1L) "1 second" else "$sec seconds"
     }
 }
 

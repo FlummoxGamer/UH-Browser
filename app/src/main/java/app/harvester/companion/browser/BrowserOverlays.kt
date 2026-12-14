@@ -31,8 +31,8 @@ import app.harvester.companion.browser.reader.ReaderModeManager
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.components.Components
 import app.harvester.companion.core.downloads.UhDownloadPromptController
-import app.harvester.companion.media.UhFullscreenVideoOverlay
-import app.harvester.companion.media.UhMediaEdgeChip
+import app.harvester.companion.media.UhWebFullscreenGestureHud
+import app.harvester.companion.media.UhWebVideoToolbar
 import app.harvester.companion.privacy.UhHomographDetector
 import app.harvester.companion.privacy.UhNavigationCompatState
 import app.harvester.companion.privacy.UhShieldEngine
@@ -274,35 +274,20 @@ fun BrowserOverlays(
         }
 
         val isHtml5Fullscreen = selectedTab?.content?.fullScreen == true
-        val showManualFsOverlay = isHtml5Fullscreen &&
-            SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_FS_OVERLAY, false)
-        if (showManualFsOverlay) {
-            UhFullscreenVideoOverlay(
-                tabUrl = rawUrl.ifBlank { effectiveUrl },
-                tabTitle = selectedTab.content.title,
-                onExitFullscreen = {
-                    if (tabId.isNotBlank()) {
-                        components.useCases.sessionUseCases.exitFullscreen(tabId)
-                    }
-                },
-            )
+        if (isHtml5Fullscreen && !isInPipMode) {
+            UhWebFullscreenGestureHud(isHtml5Fullscreen = true)
         }
 
-        val showEdgeAssistant = !isEditing &&
+        val showVideoToolbar = !isEditing &&
             !isInPipMode &&
             !anyBlockingOverlay &&
-            !showManualFsOverlay &&
+            !isHtml5Fullscreen &&
             SettingsPrefs.getBool(context, SettingsPrefs.K_VIDEO_EDGE_ASSISTANT, true)
-        if (showEdgeAssistant) {
-            UhMediaEdgeChip(
+        if (showVideoToolbar) {
+            UhWebVideoToolbar(
                 tabUrl = rawUrl.ifBlank { effectiveUrl },
-                tabTitle = selectedTab?.content?.title.orEmpty(),
-                isHtml5Fullscreen = isHtml5Fullscreen,
-                onExitFullscreen = {
-                    if (tabId.isNotBlank()) {
-                        components.useCases.sessionUseCases.exitFullscreen(tabId)
-                    }
-                },
+                isBarBottom = isBarBottom,
+                isHtml5Fullscreen = false,
             )
         }
     }

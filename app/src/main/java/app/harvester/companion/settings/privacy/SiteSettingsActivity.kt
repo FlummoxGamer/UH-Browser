@@ -155,7 +155,7 @@ class SiteSettingsActivity : AppCompatActivity() {
                                     }
                                 },
                             ) {
-                                Text("Clear All", color = MaterialTheme.colorScheme.error)
+                                Text("Clear All", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {
@@ -289,9 +289,9 @@ class SiteSettingsActivity : AppCompatActivity() {
                             UhSettingsDivider()
                             SettingsRow(
                                 title = "Clear All Saved Permissions",
-                                titleColor = MaterialTheme.colorScheme.error,
+                                titleColor = MaterialTheme.colorScheme.onSurface,
                                 iconRes = UhIconId.UH_IC_DELETE_24,
-                                iconTint = MaterialTheme.colorScheme.error,
+                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 insideCard = true,
                                 onClick = { showClearAllDialog = true },
                             )
@@ -369,7 +369,7 @@ private fun HostExceptionRow(
             Icon(
                 painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                 contentDescription = "Remove",
-                tint = MaterialTheme.colorScheme.error,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
         }

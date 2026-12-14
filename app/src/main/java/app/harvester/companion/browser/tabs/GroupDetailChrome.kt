@@ -177,7 +177,7 @@ internal fun GroupDetailHeader(
         GroupActionChip(
             label = "Close All",
             iconRes = UhIconId.UH_IC_DELETE_24,
-            tint = Color(0xFFF87171),
+            tint = sheetPalette.onSurface,
             bgColor = chipBg,
             onClick = onCloseAll,
             modifier = Modifier.weight(1f)

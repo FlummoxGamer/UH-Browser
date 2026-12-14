@@ -83,18 +83,30 @@ object UhSystemIconHelper {
         return bitmap
     }
 
-    fun notificationIcon(context: Context, iconId: Int): IconCompat = when (iconId) {
-        UhIconId.UH_IC_DOWNLOAD_ONGOING_24,
-        UhIconId.UH_IC_FILE_DOWNLOAD_24,
-        UhIconId.UH_IC_UPDATE_24,
-        UhIconId.UH_IC_DOWNLOAD_COMPLETE_24,
-        UhIconId.UH_IC_DOWNLOAD_FAILED_24,
-        UhIconId.UH_IC_PRIVATE_MODE_24,
-        UhIconId.UH_IC_READER_MODE_24,
-        UhIconId.UH_IC_MEDIA_PLAY_24,
-        UhIconId.UH_IC_MEDIA_PAUSE_24,
-        -> IconCompat.createWithResource(context, notificationSmallIconRes(iconId))
-        else -> IconCompat.createWithBitmap(renderMonochromeBitmap(context, iconId))
+    @DrawableRes
+    fun pipActionIconRes(iconId: Int): Int? = when (iconId) {
+        UhIconId.UH_IC_MEDIA_PLAY_24 -> R.drawable.ic_stat_uh_media_play
+        UhIconId.UH_IC_MEDIA_PAUSE_24 -> R.drawable.ic_stat_uh_media_pause
+        UhIconId.UH_IC_MEDIA_REPLAY10_24 -> R.drawable.ic_pip_uh_replay10
+        UhIconId.UH_IC_MEDIA_FORWARD10_24 -> R.drawable.ic_pip_uh_forward10
+        UhIconId.UH_IC_VOLUME_ON_24 -> R.drawable.ic_pip_uh_volume_on
+        UhIconId.UH_IC_VOLUME_OFF_24 -> R.drawable.ic_pip_uh_volume_off
+        else -> null
+    }
+
+    fun notificationIcon(context: Context, iconId: Int): IconCompat {
+        pipActionIconRes(iconId)?.let { return IconCompat.createWithResource(context, it) }
+        return when (iconId) {
+            UhIconId.UH_IC_DOWNLOAD_ONGOING_24,
+            UhIconId.UH_IC_FILE_DOWNLOAD_24,
+            UhIconId.UH_IC_UPDATE_24,
+            UhIconId.UH_IC_DOWNLOAD_COMPLETE_24,
+            UhIconId.UH_IC_DOWNLOAD_FAILED_24,
+            UhIconId.UH_IC_PRIVATE_MODE_24,
+            UhIconId.UH_IC_READER_MODE_24,
+            -> IconCompat.createWithResource(context, notificationSmallIconRes(iconId))
+            else -> IconCompat.createWithBitmap(renderMonochromeBitmap(context, iconId))
+        }
     }
 
     fun notificationAction(
@@ -105,6 +117,9 @@ object UhSystemIconHelper {
     ): NotificationCompat.Action =
         NotificationCompat.Action.Builder(notificationIcon(context, iconId), title, intent).build()
 
-    fun platformIcon(context: Context, iconId: Int): Icon =
-        Icon.createWithBitmap(renderMonochromeBitmap(context, iconId))
+    fun platformIcon(context: Context, iconId: Int): Icon {
+        val appCtx = context.applicationContext
+        val resId = pipActionIconRes(iconId) ?: notificationSmallIconRes(iconId)
+        return Icon.createWithResource(appCtx, resId)
+    }
 }

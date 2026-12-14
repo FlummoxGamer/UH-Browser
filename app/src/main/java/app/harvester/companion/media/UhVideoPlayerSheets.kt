@@ -196,7 +196,7 @@ internal fun PlayerModalHost(
                 Text("BACKGROUND STYLE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("pill" to "Pill", "shadow" to "Shadow", "solid" to "Solid", "none" to "None").forEach { (id, lbl) ->
+                    listOf("none" to "None", "shadow" to "Shadow", "pill" to "Pill", "solid" to "Solid").forEach { (id, lbl) ->
                         val sel = subtitleConfig.bgStyle == id
                         GlassActionChip(label = if (sel) "• $lbl" else lbl) {
                             onUpdateSubtitleConfig(subtitleConfig.copy(bgStyle = id))
@@ -282,7 +282,7 @@ internal fun PlayerModalHost(
 // --- Section: SubtitleAndGaugeComponents ---
 
 @Composable
-internal fun SubtitleOverlayText(
+fun SubtitleOverlayText(
     text: String,
     config: PlayerSubtitleConfig,
     inPip: Boolean,
@@ -291,16 +291,17 @@ internal fun SubtitleOverlayText(
     val baseSp = if (inPip) 11f else 16f
     val fontSizeSp = (baseSp * (config.fontScalePercent.coerceIn(70, 180) / 100f)).sp
     val bgColor = when (config.bgStyle) {
-        "solid" -> Color(0xE6000000)
-        "pill" -> Color(0xA6000000)
+        "solid" -> Color(0xEC000000)
+        "pill" -> Color(0x9E000000)
         else -> Color.Transparent
     }
-    val textShadow = if (config.bgStyle == "shadow" || config.bgStyle == "none") {
-        Shadow(color = Color.Black, offset = Offset(1.5f, 1.5f), blurRadius = 4f)
-    } else null
+    val textShadow = when (config.bgStyle) {
+        "shadow" -> Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 6f)
+        else -> null
+    }
 
     Surface(
-        shape = RoundedCornerShape(if (config.bgStyle == "pill") 10.dp else 4.dp),
+        shape = RoundedCornerShape(if (config.bgStyle == "pill") 12.dp else 4.dp),
         color = bgColor,
         modifier = modifier,
     ) {

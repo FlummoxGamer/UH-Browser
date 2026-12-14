@@ -167,7 +167,7 @@
             const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
             const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
             const r = el.getBoundingClientRect();
-            if (!r || r.width < 24 || r.height < 24) return null;
+            if (!r || r.width < 80 || r.height < 48) return null;
             return {
                 left: Math.max(0, Math.min(1, r.left / vw)),
                 top: Math.max(0, Math.min(1, r.top / vh)),
@@ -212,12 +212,12 @@
         }).catch(() => {});
     }
 
-    function scheduleMediaReport() {
+    function scheduleMediaReport(delayMs) {
         if (mediaReportTimer) return;
         mediaReportTimer = setTimeout(() => {
             mediaReportTimer = null;
             reportMediaStateNow();
-        }, 200);
+        }, typeof delayMs === "number" ? delayMs : 160);
     }
 
     function syncMediaProgressTimer() {
@@ -230,7 +230,7 @@
                     return;
                 }
                 reportMediaStateNow();
-            }, 1500);
+            }, 1200);
         } else if (!playing && mediaProgressInterval) {
             clearInterval(mediaProgressInterval);
             mediaProgressInterval = 0;
@@ -243,17 +243,25 @@
             if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) {
                 activeMediaEl = t;
                 syncMediaProgressTimer();
-                scheduleMediaReport();
+                scheduleMediaReport(120);
             }
         }, true);
     });
+
+    function onViewportLayoutShift() {
+        if (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO" && !activeMediaEl.paused && !activeMediaEl.ended) {
+            scheduleMediaReport(110);
+        }
+    }
+    window.addEventListener("scroll", onViewportLayoutShift, { passive: true, capture: true });
+    window.addEventListener("resize", onViewportLayoutShift, { passive: true });
 
     document.addEventListener("fullscreenchange", () => {
         if (!document.fullscreenElement && activeMediaEl && currentAspectMode !== "fit") {
             currentAspectMode = "fit";
             try { activeMediaEl.style.objectFit = ""; } catch (_e) {}
         }
-        scheduleMediaReport();
+        scheduleMediaReport(80);
     }, true);
 
     function normalizeCanonicalAspect(mode) {

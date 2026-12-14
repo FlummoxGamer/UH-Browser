@@ -50,7 +50,7 @@ fun ClearSiteDataDialog(
         text = { Text(text = "This will clear all cookies and site data for $baseDomain.") },
         confirmButton = {
             TextButton(onClick = { onClearSiteDataClick() }) {
-                Text("Clear", color = MaterialTheme.colorScheme.error)
+                Text("Clear", color = MaterialTheme.colorScheme.onSurface)
             }
         },
         dismissButton = {

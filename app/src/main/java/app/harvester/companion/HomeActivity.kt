@@ -1,8 +1,10 @@
 package app.harvester.companion
 
+import android.app.PictureInPictureUiState
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
@@ -353,10 +355,21 @@ class HomeActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
+        if (isHtml5Fs && !isInPipMode) {
+            if (app.harvester.companion.media.UhWebFullscreenGestureController.onDispatchTouchEvent(
+                    activity = this,
+                    ev = ev,
+                    isHtml5Fullscreen = true,
+                    isInPipMode = false,
+                )
+            ) {
+                return true
+            }
+        }
         if (::gestureTracker.isInitialized) {
             val isOnBrowser = appRouter.currentRoute is UhRoute.Browser &&
                 !browserViewModel.isHoldingHomeForFirstPaint.value
-            val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
             gestureTracker.onTouchEvent(
                 ev = ev,
                 isOnBrowser = isOnBrowser,
@@ -375,20 +388,12 @@ class HomeActivity : AppCompatActivity() {
 
     fun requestWebPipOnly() {
         if (::pipController.isInitialized) {
-            pipController.tryEnterPipIfVideoPlaying(
-                isOnBrowserDestination = true,
-                allowNativeHandoff = false,
-            )
+            pipController.tryEnterPipIfVideoPlaying(isOnBrowserDestination = true)
         }
     }
 
     fun requestVideoPipNow() {
-        if (::pipController.isInitialized) {
-            pipController.tryEnterPipIfVideoPlaying(
-                isOnBrowserDestination = true,
-                allowNativeHandoff = true,
-            )
-        }
+        requestWebPipOnly()
     }
 
     fun isPersistentBrowserVisible(): Boolean =
@@ -448,6 +453,16 @@ class HomeActivity : AppCompatActivity() {
             trackedRoute is UhRoute.Browser ||
             (::navHelper.isInitialized && navHelper.isBrowserFragmentAttachedAndVisible())
         pipController.tryEnterPipIfVideoPlaying(onBrowser)
+    }
+
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && ::pipController.isInitialized) {
+            if (pipState.isTransitioningToPip) {
+                isInPipMode = true
+                pipController.onPipTransitioning(true)
+            }
+        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {

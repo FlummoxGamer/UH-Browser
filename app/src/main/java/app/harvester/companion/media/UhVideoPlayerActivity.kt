@@ -1,8 +1,6 @@
 package app.harvester.companion.media
 
-import android.app.PendingIntent
-import android.app.PictureInPictureParams
-import android.app.RemoteAction
+import android.app.PictureInPictureUiState
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -16,7 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
@@ -29,9 +26,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -45,14 +44,13 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.core.network.UhHttpClient
 import app.harvester.companion.theme.UHTheme
-import app.harvester.companion.theme.UhIconId
-import app.harvester.companion.theme.UhSystemIconHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -60,6 +58,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.roundToInt
 
 // --- Section: NativeVideoPlayerActivity ---
@@ -67,20 +66,21 @@ import kotlin.math.roundToInt
 @androidx.annotation.OptIn(UnstableApi::class)
 class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
-    private var exoPlayer: ExoPlayer? = null
+    private val playerState = mutableStateOf<ExoPlayer?>(null)
     private val audioBoost = UhAudioBoostController()
     private var monitorJob: Job? = null
     private var manualOrientationLocked = false
     private var pipReceiverRegistered = false
+    private var wasInPipMode = false
     private var lastVideoSourceRect: Rect? = null
 
-    private var currentStreamUrl = ""
-    private var currentTitle = "UH Player"
-    private var syncBackOnClose = false
-    private var isPrivateSession = false
+    private var currentSource: ResolvedPlayerSource? = null
     private var pendingAutoEnterPip = false
 
+    private val titleState = mutableStateOf("UH Player")
+    private val sourceKeyState = mutableStateOf("")
     private val inPipModeState = mutableStateOf(false)
+    private val transitioningToPipState = mutableStateOf(false)
     private val videoWidthState = mutableIntStateOf(16)
     private val videoHeightState = mutableIntStateOf(9)
     private val isPlayingState = mutableStateOf(true)
@@ -112,11 +112,12 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val player = exoPlayer ?: return
+            val player = playerState.value ?: return
             when (intent?.action) {
                 ACTION_PIP_TOGGLE -> if (player.isPlaying) player.pause() else player.play()
                 ACTION_PIP_REPLAY -> seekRelativeMs(-10_000L)
                 ACTION_PIP_FORWARD -> seekRelativeMs(10_000L)
+                ACTION_PIP_MUTE -> applyMuteToggle(player)
             }
         }
     }
@@ -131,40 +132,24 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         if (SettingsPrefs.getBool(this, SettingsPrefs.K_VIDEO_KEEP_AWAKE, true)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+        SettingsPrefs.runDefaultsMigrationIfNeeded(this)
         customConfigState.value = UhPlayerCustomStore.load(this)
         aspectModeState.value = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit")
         subtitleConfigState.value = PlayerSubtitleConfig(
             fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(70, 180),
-            bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "pill"),
+            bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "none"),
         )
 
-        currentStreamUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
-        currentTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().trim().ifBlank { "UH Player" }
-        val headersJson = intent.getStringExtra(EXTRA_HEADERS_JSON).orEmpty()
-        val subtitleUrls = intent.getStringArrayListExtra(EXTRA_SUBTITLE_URLS).orEmpty()
-        val requestedStartPosMs = intent.getLongExtra(EXTRA_START_POS_MS, 0L).coerceAtLeast(0L)
-        syncBackOnClose = intent.getBooleanExtra(EXTRA_SYNC_BACK_ON_CLOSE, false)
-        isPrivateSession = intent.getBooleanExtra(EXTRA_IS_PRIVATE, false)
-        pendingAutoEnterPip = intent.getBooleanExtra(EXTRA_AUTO_ENTER_PIP, false)
-
-        if (currentStreamUrl.isBlank()) {
-            Toast.makeText(this, "No playable stream URL", Toast.LENGTH_SHORT).show()
+        val resolved = UhVideoPlayerIntentHelper.resolveFromIntent(this, intent)
+        if (resolved == null) {
+            Toast.makeText(this, "Cannot open this video", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
-        val initialPosMs = if (requestedStartPosMs > 0L) {
-            requestedStartPosMs
-        } else if (!isPrivateSession) {
-            UhPlaybackResumeStore.loadPosition(this, currentStreamUrl)
-        } else 0L
-
         registerPipReceiver()
         UhMediaController.attachNativePlayer(this, this)
-
-        val player = buildPlayer(currentStreamUrl, headersJson, subtitleUrls, initialPosMs)
-        exoPlayer = player
-        startPlaybackMonitor()
+        loadVideoSource(resolved)
 
         val seekStepSec = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SEEK_STEP_SEC, 10).coerceIn(5, 30)
         val holdBoostSpeed = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_HOLD_BOOST_SPEED, "2.0")
@@ -173,11 +158,12 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
         setContent {
             UHTheme {
+                val activePlayer = playerState.value ?: return@UHTheme
                 NativePlayerScreen(
-                    player = player,
-                    title = currentTitle,
-                    streamUrl = currentStreamUrl,
-                    inPip = inPipModeState.value,
+                    player = activePlayer,
+                    title = titleState.value,
+                    streamUrl = sourceKeyState.value,
+                    inPip = inPipModeState.value || transitioningToPipState.value,
                     isPlaying = isPlayingState.value,
                     isBuffering = isBufferingState.value,
                     errorMessage = errorMessageState.value,
@@ -204,38 +190,36 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     seekStepSec = seekStepSec,
                     holdBoostSpeed = holdBoostSpeed,
                     onBack = { finish() },
-                    onTogglePlay = { if (player.isPlaying) player.pause() else player.play() },
-                    onSeekTo = { ms -> seekAbsoluteMs(ms) },
-                    onSeekRelative = { deltaMs -> seekRelativeMs(deltaMs) },
-                    onSetSpeed = { speed -> applySpeed(player, speed) },
+                    onTogglePlay = { if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play() },
+                    onSeekTo = { seekAbsoluteMs(it) },
+                    onSeekRelative = { seekRelativeMs(it) },
+                    onSetSpeed = { applySpeed(activePlayer, it) },
                     onCycleAspect = {
                         val next = when (aspectModeState.value) {
                             "fit" -> "fill"
                             "fill" -> "stretch"
                             else -> "fit"
                         }
-                        applyAspectMode(player, next)
+                        applyAspectMode(activePlayer, next)
                     },
                     onSetZoomScale = { zoomScaleState.floatValue = it.coerceIn(1.0f, 3.0f) },
-                    onToggleMute = { applyMuteToggle(player) },
+                    onToggleMute = { applyMuteToggle(activePlayer) },
                     onToggleRotate = { toggleOrientation() },
                     onEnterPip = { enterNativePip() },
-                    onShare = { shareStreamUrl() },
-                    onSelectQuality = { choice -> applyQualitySelection(player, choice) },
-                    onSelectTrack = { isSub, choice -> applyTrackSelection(player, isSub, choice) },
-                    onLoadLocalSubtitle = {
-                        runCatching { localSubtitlePicker.launch(arrayOf("*/*")) }
-                    },
+                    onShare = { shareCurrentVideo() },
+                    onSelectQuality = { applyQualitySelection(activePlayer, it) },
+                    onSelectTrack = { isSub, choice -> applyTrackSelection(activePlayer, isSub, choice) },
+                    onLoadLocalSubtitle = { runCatching { localSubtitlePicker.launch(arrayOf("*/*")) } },
                     onClearLocalSubtitle = {
                         localSubCuesState.value = emptyList()
                         subtitleConfigState.value = subtitleConfigState.value.copy(localLabel = "")
-                        refreshDisplayedSubtitle(player.currentPosition.coerceAtLeast(0L))
+                        refreshDisplayedSubtitle(activePlayer.currentPosition.coerceAtLeast(0L))
                     },
                     onUpdateSubtitleConfig = { cfg ->
                         subtitleConfigState.value = cfg
                         SettingsPrefs.setInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, cfg.fontScalePercent)
                         SettingsPrefs.setString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, cfg.bgStyle)
-                        refreshDisplayedSubtitle(player.currentPosition.coerceAtLeast(0L))
+                        refreshDisplayedSubtitle(activePlayer.currentPosition.coerceAtLeast(0L))
                     },
                     onSetAudioBoostPercent = { pct ->
                         audioBoostPercentState.intValue = pct.coerceIn(100, 200)
@@ -246,24 +230,20 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                         sleepRemainingSecState.longValue = if (opt.minutes > 0) opt.minutes * 60L else 0L
                     },
                     onSetAbPointA = { pos ->
-                        val cur = abLoopState.value
-                        val b = cur.pointBMs?.takeIf { it > pos + 500L }
+                        val b = abLoopState.value.pointBMs?.takeIf { it > pos + 500L }
                         abLoopState.value = AbLoopState(pointAMs = pos, pointBMs = b)
                     },
                     onSetAbPointB = { pos ->
-                        val cur = abLoopState.value
-                        val a = cur.pointAMs ?: 0L
-                        if (pos > a + 500L) {
-                            abLoopState.value = AbLoopState(pointAMs = a, pointBMs = pos)
-                        }
+                        val a = abLoopState.value.pointAMs ?: 0L
+                        if (pos > a + 500L) abLoopState.value = AbLoopState(pointAMs = a, pointBMs = pos)
                     },
                     onClearAbLoop = { abLoopState.value = AbLoopState() },
                     onSaveCustomConfig = { updated ->
                         customConfigState.value = updated
                         UhPlayerCustomStore.save(this, updated)
                     },
-                    onAdjustBrightness = { delta -> adjustWindowBrightness(delta) },
-                    onAdjustVolume = { delta -> adjustSystemVolume(delta) },
+                    onAdjustBrightness = { adjustWindowBrightness(it) },
+                    onAdjustVolume = { adjustSystemVolume(it) },
                     onVideoRectChanged = { rect ->
                         lastVideoSourceRect = rect
                         updatePipParamsIfSupported()
@@ -273,32 +253,71 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val next = UhVideoPlayerIntentHelper.resolveFromIntent(this, intent) ?: return
+        persistResumeProgress()
+        loadVideoSource(next)
+    }
+
     // --- Section: PlayerSetupAndTracks ---
 
-    private fun buildPlayer(
-        url: String,
-        headersJson: String,
-        subtitleUrls: List<String>,
-        initialPosMs: Long,
-    ): ExoPlayer {
+    private fun loadVideoSource(source: ResolvedPlayerSource) {
+        monitorJob?.cancel()
+        audioBoost.release()
+        playerState.value?.release()
+
+        currentSource = source
+        titleState.value = source.title
+        sourceKeyState.value = source.sourceKey
+        pendingAutoEnterPip = source.autoEnterPip
+        errorMessageState.value = null
+        isBufferingState.value = true
+        isPlayingState.value = true
+        durationMsState.longValue = 0L
+        positionMsState.longValue = 0L
+        playbackSpeedState.floatValue = 1f
+        isMutedState.value = false
+        zoomScaleState.floatValue = 1f
+        qualitiesState.value = emptyList()
+        audioChoicesState.value = emptyList()
+        subtitleChoicesState.value = emptyList()
+        embeddedCueTextState.value = ""
+        localSubCuesState.value = emptyList()
+        activeSubtitleTextState.value = ""
+        abLoopState.value = AbLoopState()
+        manualOrientationLocked = false
+
+        val initialPosMs = when {
+            source.startPositionMs > 0L -> source.startPositionMs
+            !source.isPrivate -> UhPlaybackResumeStore.loadPosition(this, source.sourceKey)
+            else -> 0L
+        }
+        val player = buildPlayer(source, initialPosMs)
+        playerState.value = player
+        startPlaybackMonitor()
+    }
+
+    private fun buildPlayer(source: ResolvedPlayerSource, initialPosMs: Long): ExoPlayer {
         val headers = LinkedHashMap<String, String>()
-        if (headersJson.isNotBlank()) {
+        if (source.headersJson.isNotBlank()) {
             runCatching {
-                val obj = JSONObject(headersJson)
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
+                val obj = JSONObject(source.headersJson)
+                obj.keys().forEach { k ->
                     val v = obj.optString(k, "").trim()
                     if (k.isNotBlank() && v.isNotBlank()) headers[k] = v
                 }
             }
         }
-        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
             ?: UhHttpClient.DEFAULT_USER_AGENT
-        val dsFactory = OkHttpDataSource.Factory(UhHttpClient.client)
+        val httpFactory = OkHttpDataSource.Factory(UhHttpClient.client)
             .setUserAgent(ua)
             .setDefaultRequestProperties(headers)
-        val mediaSourceFactory = DefaultMediaSourceFactory(this).setDataSourceFactory(dsFactory)
+        // DefaultDataSource wraps OkHttp so content://, file://, and http(s):// all play natively.
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(this).setDataSourceFactory(dataSourceFactory)
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -311,14 +330,14 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        val itemBuilder = MediaItem.Builder().setUri(Uri.parse(url))
-        val lower = url.lowercase()
+        val itemBuilder = MediaItem.Builder().setUri(source.uri)
+        val lower = source.sourceKey.lowercase()
         when {
             lower.contains(".m3u8") -> itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
             lower.contains(".mpd") -> itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
         }
-        if (subtitleUrls.isNotEmpty()) {
-            val subConfigs = subtitleUrls.distinct().take(12).mapIndexed { idx, subUrl ->
+        if (source.subtitleUrls.isNotEmpty()) {
+            val subConfigs = source.subtitleUrls.distinct().take(12).mapIndexed { idx, subUrl ->
                 val subLower = subUrl.lowercase()
                 val mime = when {
                     subLower.contains(".srt") -> MimeTypes.APPLICATION_SUBRIP
@@ -349,6 +368,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     durationMsState.longValue = player.duration.coerceAtLeast(0L)
                     audioBoost.attach(player.audioSessionId)
                     pushNotificationSnapshot(player)
+                    updatePipParamsIfSupported()
                     if (pendingAutoEnterPip) {
                         pendingAutoEnterPip = false
                         enterNativePip()
@@ -395,14 +415,12 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     .filter { it.isNotEmpty() }
                     .joinToString("\n")
                 embeddedCueTextState.value = joined
-                if (localSubCuesState.value.isEmpty()) {
-                    activeSubtitleTextState.value = joined
-                }
+                if (localSubCuesState.value.isEmpty()) activeSubtitleTextState.value = joined
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBufferingState.value = false
-                errorMessageState.value = error.localizedMessage ?: "Unable to play this stream"
+                errorMessageState.value = error.localizedMessage ?: "Unable to play this video"
             }
         })
 
@@ -421,7 +439,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         monitorJob = lifecycleScope.launch {
             var tickCount = 0
             while (isActive) {
-                val p = exoPlayer
+                val p = playerState.value
                 if (p != null) {
                     val pos = p.currentPosition.coerceAtLeast(0L)
                     positionMsState.longValue = pos
@@ -444,9 +462,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                                 Toast.makeText(this@UhVideoPlayerActivity, "Sleep timer paused playback", Toast.LENGTH_SHORT).show()
                             }
                         }
-                        if (tickCount % 8 == 0) {
-                            pushNotificationSnapshot(p)
-                        }
+                        if (tickCount % 8 == 0) pushNotificationSnapshot(p)
                     }
                 }
                 tickCount++
@@ -472,20 +488,19 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                         if (c.moveToFirst()) c.getString(0) else null
                     } ?: uri.lastPathSegment ?: "Local subtitles"
                     val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                    val cues = UhSubtitleParser.parseSrtOrVtt(raw)
-                    name to cues
+                    name to UhSubtitleParser.parseSrtOrVtt(raw)
                 }.getOrNull()
             }
             if (result != null && result.second.isNotEmpty()) {
                 localSubCuesState.value = result.second
                 subtitleConfigState.value = subtitleConfigState.value.copy(localLabel = result.first)
-                exoPlayer?.let { p ->
+                playerState.value?.let { p ->
                     applyTrackSelection(p, isSubtitle = true, choice = null)
                     refreshDisplayedSubtitle(p.currentPosition.coerceAtLeast(0L))
                 }
                 Toast.makeText(this@UhVideoPlayerActivity, "Loaded ${result.second.size} subtitle cues", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(this@UhVideoPlayerActivity, "Could not parse subtitle file (use .srt or .vtt)", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@UhVideoPlayerActivity, "Could not parse subtitle file (.srt or .vtt)", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -530,20 +545,20 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         player.volume = if (mute) 0f else 1f
         isMutedState.value = mute
         pushNotificationSnapshot(player)
+        updatePipParamsIfSupported()
     }
 
     private fun applyAspectMode(player: ExoPlayer, mode: String) {
-        val normalized = when (mode.trim().lowercase()) {
+        aspectModeState.value = when (mode.trim().lowercase()) {
             "fill", "cover" -> "fill"
             "stretch" -> "stretch"
             else -> "fit"
         }
-        aspectModeState.value = normalized
         pushNotificationSnapshot(player)
     }
 
     private fun seekAbsoluteMs(ms: Long) {
-        val p = exoPlayer ?: return
+        val p = playerState.value ?: return
         val safe = ms.coerceAtLeast(0L)
         p.seekTo(safe)
         positionMsState.longValue = safe
@@ -551,7 +566,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     }
 
     private fun seekRelativeMs(deltaMs: Long) {
-        val p = exoPlayer ?: return
+        val p = playerState.value ?: return
         val dur = p.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
         val next = (p.currentPosition + deltaMs).coerceIn(0L, dur)
         p.seekTo(next)
@@ -562,52 +577,30 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     // --- Section: NativeNotificationBridge ---
 
     private fun pushNotificationSnapshot(player: ExoPlayer) {
+        val src = currentSource ?: return
         UhMediaController.updateNativePlayerState(
-            title = currentTitle,
-            streamUrl = currentStreamUrl,
+            title = src.title,
+            streamUrl = src.sourceKey,
             isPlaying = player.isPlaying,
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.coerceAtLeast(0L),
             playbackRate = playbackSpeedState.floatValue,
             videoWidth = videoWidthState.intValue,
             videoHeight = videoHeightState.intValue,
-            isPrivate = isPrivateSession,
+            isPrivate = src.isPrivate,
             isMuted = isMutedState.value,
             aspectMode = aspectModeState.value,
         )
     }
 
-    override fun onNotificationPlay() {
-        runOnUiThread { exoPlayer?.play() }
-    }
-
-    override fun onNotificationPause() {
-        runOnUiThread { exoPlayer?.pause() }
-    }
-
-    override fun onNotificationSeekTo(positionMs: Long) {
-        runOnUiThread { seekAbsoluteMs(positionMs) }
-    }
-
-    override fun onNotificationSeekRelative(deltaSec: Long) {
-        runOnUiThread { seekRelativeMs(deltaSec * 1000L) }
-    }
-
-    override fun onNotificationStop() {
-        runOnUiThread { finish() }
-    }
-
-    override fun onNotificationToggleMute() {
-        runOnUiThread { exoPlayer?.let { applyMuteToggle(it) } }
-    }
-
-    override fun onNotificationSetRate(rate: Float) {
-        runOnUiThread { exoPlayer?.let { applySpeed(it, rate) } }
-    }
-
-    override fun onNotificationSetAspect(mode: String) {
-        runOnUiThread { exoPlayer?.let { applyAspectMode(it, mode) } }
-    }
+    override fun onNotificationPlay() { runOnUiThread { playerState.value?.play() } }
+    override fun onNotificationPause() { runOnUiThread { playerState.value?.pause() } }
+    override fun onNotificationSeekTo(positionMs: Long) { runOnUiThread { seekAbsoluteMs(positionMs) } }
+    override fun onNotificationSeekRelative(deltaSec: Long) { runOnUiThread { seekRelativeMs(deltaSec * 1000L) } }
+    override fun onNotificationStop() { runOnUiThread { finish() } }
+    override fun onNotificationToggleMute() { runOnUiThread { playerState.value?.let { applyMuteToggle(it) } } }
+    override fun onNotificationSetRate(rate: Float) { runOnUiThread { playerState.value?.let { applySpeed(it, rate) } } }
+    override fun onNotificationSetAspect(mode: String) { runOnUiThread { playerState.value?.let { applyAspectMode(it, mode) } } }
 
     // --- Section: NativePipAndWindowLifecycle ---
 
@@ -617,72 +610,38 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
             addAction(ACTION_PIP_TOGGLE)
             addAction(ACTION_PIP_REPLAY)
             addAction(ACTION_PIP_FORWARD)
+            addAction(ACTION_PIP_MUTE)
         }
         ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         pipReceiverRegistered = true
     }
 
-    private fun buildPipParams(): PictureInPictureParams? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-        val w = videoWidthState.intValue.coerceAtLeast(16)
-        val h = videoHeightState.intValue.coerceAtLeast(9)
-        val clamped = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.35f)
-        val ratio = Rational((clamped * 1000f).roundToInt(), 1000)
-
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val replayPi = PendingIntent.getBroadcast(this, 71, Intent(ACTION_PIP_REPLAY).setPackage(packageName), flags)
-        val togglePi = PendingIntent.getBroadcast(this, 72, Intent(ACTION_PIP_TOGGLE).setPackage(packageName), flags)
-        val forwardPi = PendingIntent.getBroadcast(this, 73, Intent(ACTION_PIP_FORWARD).setPackage(packageName), flags)
-
-        val playing = exoPlayer?.isPlaying == true
-        val actions = listOf(
-            RemoteAction(
-                UhSystemIconHelper.platformIcon(this, UhIconId.UH_IC_MEDIA_REPLAY10_24),
-                "Rewind 10s",
-                "Rewind 10 seconds",
-                replayPi,
-            ),
-            RemoteAction(
-                UhSystemIconHelper.platformIcon(
-                    this,
-                    if (playing) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24,
-                ),
-                if (playing) "Pause" else "Play",
-                if (playing) "Pause playback" else "Resume playback",
-                togglePi,
-            ),
-            RemoteAction(
-                UhSystemIconHelper.platformIcon(this, UhIconId.UH_IC_MEDIA_FORWARD10_24),
-                "Forward 10s",
-                "Forward 10 seconds",
-                forwardPi,
-            ),
-        )
-
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(ratio)
-            .setActions(actions)
-        lastVideoSourceRect?.let { rect ->
-            if (rect.width() > 16 && rect.height() > 16) builder.setSourceRectHint(rect)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val allowAuto = playing && SettingsPrefs.getBool(this, SettingsPrefs.K_PIP_ENABLED, true)
-            builder.setAutoEnterEnabled(allowAuto)
-            builder.setSeamlessResizeEnabled(true)
-        }
-        return builder.build()
-    }
-
     private fun updatePipParamsIfSupported() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isDestroyed) return
-        val params = buildPipParams() ?: return
+        val params = UhVideoPlayerIntentHelper.buildNativePipParams(
+            activity = this,
+            isPlaying = playerState.value?.isPlaying == true,
+            isMuted = isMutedState.value,
+            videoWidth = videoWidthState.intValue,
+            videoHeight = videoHeightState.intValue,
+            sourceRect = lastVideoSourceRect,
+        ) ?: return
         runCatching { setPictureInPictureParams(params) }
     }
 
     private fun enterNativePip() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val params = buildPipParams() ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isFinishing || isDestroyed) return
+        val params = UhVideoPlayerIntentHelper.buildNativePipParams(
+            activity = this,
+            isPlaying = playerState.value?.isPlaying == true,
+            isMuted = isMutedState.value,
+            videoWidth = videoWidthState.intValue,
+            videoHeight = videoHeightState.intValue,
+            sourceRect = lastVideoSourceRect,
+        ) ?: return
+        transitioningToPipState.value = true
         runCatching { enterPictureInPictureMode(params) }
+            .onFailure { transitioningToPipState.value = false }
     }
 
     private fun applyImmersiveFullscreen() {
@@ -703,13 +662,30 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         }
     }
 
-    private fun shareStreamUrl() {
+    private fun shareCurrentVideo() {
+        val src = currentSource ?: return
         runCatching {
-            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, currentTitle)
-                putExtra(Intent.EXTRA_TEXT, currentStreamUrl)
-            }, "Share Stream Link"))
+            val sendIntent = if (src.isLocalFile) {
+                val shareUri = if (src.uri.scheme.equals("file", true)) {
+                    val file = src.uri.path?.let { File(it) }
+                    if (file != null && file.exists()) {
+                        FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                    } else src.uri
+                } else src.uri
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "video/*"
+                    putExtra(Intent.EXTRA_SUBJECT, src.title)
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, src.title)
+                    putExtra(Intent.EXTRA_TEXT, src.sourceKey)
+                }
+            }
+            startActivity(Intent.createChooser(sendIntent, "Share Video"))
         }
     }
 
@@ -732,26 +708,47 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     }
 
     private fun persistResumeProgress() {
-        val p = exoPlayer ?: return
+        val src = currentSource ?: return
+        val p = playerState.value ?: return
         UhPlaybackResumeStore.savePosition(
             context = this,
-            streamUrl = currentStreamUrl,
+            streamUrl = src.sourceKey,
             positionMs = p.currentPosition.coerceAtLeast(0L),
             durationMs = p.duration.coerceAtLeast(0L),
-            isPrivate = isPrivateSession,
+            isPrivate = src.isPrivate,
         )
+    }
+
+    override fun onPictureInPictureUiStateChanged(pipState: PictureInPictureUiState) {
+        super.onPictureInPictureUiStateChanged(pipState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            transitioningToPipState.value = pipState.isTransitioningToPip
+        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        transitioningToPipState.value = false
         inPipModeState.value = isInPictureInPictureMode
-        if (!isInPictureInPictureMode) applyImmersiveFullscreen()
+        if (isInPictureInPictureMode) {
+            wasInPipMode = true
+        } else if (wasInPipMode) {
+            wasInPipMode = false
+            // If user dragged PiP window to the dismiss target, Android moves lifecycle below STARTED.
+            if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                playerState.value?.pause()
+                persistResumeProgress()
+                finish()
+                return
+            }
+            applyImmersiveFullscreen()
+        }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
-            exoPlayer?.isPlaying == true &&
+            playerState.value?.isPlaying == true &&
             SettingsPrefs.getBool(this, SettingsPrefs.K_PIP_ENABLED, true)
         ) {
             enterNativePip()
@@ -777,42 +774,54 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         persistResumeProgress()
         super.onStop()
         if (!isInPictureInPictureMode && !SettingsPrefs.getBool(this, SettingsPrefs.K_BACKGROUND_PLAY, true)) {
-            exoPlayer?.pause()
+            playerState.value?.pause()
         }
     }
 
     override fun onDestroy() {
         monitorJob?.cancel()
-        val finalPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMsState.longValue
+        val finalPos = playerState.value?.currentPosition?.coerceAtLeast(0L) ?: positionMsState.longValue
         persistResumeProgress()
         UhMediaController.detachNativePlayer(
             bridge = this,
             returnPositionMs = finalPos,
-            syncBackToWeb = syncBackOnClose,
+            syncBackToWeb = currentSource?.syncBackOnClose == true,
         )
         if (pipReceiverRegistered) {
             runCatching { unregisterReceiver(pipActionReceiver) }
             pipReceiverRegistered = false
         }
         audioBoost.release()
-        exoPlayer?.release()
-        exoPlayer = null
+        playerState.value?.release()
+        playerState.value = null
         super.onDestroy()
     }
 
     companion object {
-        private const val EXTRA_URL = "extra_url"
-        private const val EXTRA_TITLE = "extra_title"
-        private const val EXTRA_HEADERS_JSON = "extra_headers_json"
-        private const val EXTRA_SUBTITLE_URLS = "extra_subtitle_urls"
-        private const val EXTRA_START_POS_MS = "extra_start_pos_ms"
-        private const val EXTRA_SYNC_BACK_ON_CLOSE = "extra_sync_back_on_close"
-        private const val EXTRA_AUTO_ENTER_PIP = "extra_auto_enter_pip"
-        private const val EXTRA_IS_PRIVATE = "extra_is_private"
+        internal const val EXTRA_URL = "extra_url"
+        internal const val EXTRA_TITLE = "extra_title"
+        internal const val EXTRA_HEADERS_JSON = "extra_headers_json"
+        internal const val EXTRA_SUBTITLE_URLS = "extra_subtitle_urls"
+        internal const val EXTRA_START_POS_MS = "extra_start_pos_ms"
+        internal const val EXTRA_SYNC_BACK_ON_CLOSE = "extra_sync_back_on_close"
+        internal const val EXTRA_AUTO_ENTER_PIP = "extra_auto_enter_pip"
+        internal const val EXTRA_IS_PRIVATE = "extra_is_private"
 
-        private const val ACTION_PIP_TOGGLE = "app.harvester.companion.action.NATIVE_PIP_TOGGLE"
-        private const val ACTION_PIP_REPLAY = "app.harvester.companion.action.NATIVE_PIP_REPLAY"
-        private const val ACTION_PIP_FORWARD = "app.harvester.companion.action.NATIVE_PIP_FORWARD"
+        internal const val ACTION_PIP_TOGGLE = "app.harvester.companion.action.NATIVE_PIP_TOGGLE"
+        internal const val ACTION_PIP_REPLAY = "app.harvester.companion.action.NATIVE_PIP_REPLAY"
+        internal const val ACTION_PIP_FORWARD = "app.harvester.companion.action.NATIVE_PIP_FORWARD"
+        internal const val ACTION_PIP_MUTE = "app.harvester.companion.action.NATIVE_PIP_MUTE"
+
+        fun launchLocalUri(context: Context, uri: Uri, title: String = "") {
+            val intent = Intent(context, UhVideoPlayerActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                setDataAndType(uri, "video/*")
+                if (title.isNotBlank()) putExtra(EXTRA_TITLE, title)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
 
         fun launch(
             context: Context,

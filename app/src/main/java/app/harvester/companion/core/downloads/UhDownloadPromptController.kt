@@ -90,6 +90,7 @@ object UhDownloadPromptController {
         initialVariants: List<UhStreamQualityVariant>,
         isPrivate: Boolean,
         pageUrl: String,
+        needsAsyncProbe: Boolean = false,
     ) {
         val appCtx = context.applicationContext
         val missingPerms = DownloadLocationResolver.missingPermissionsForDownload(appCtx)
@@ -101,7 +102,12 @@ object UhDownloadPromptController {
         activeStreamProbeId = probeSessionId
         activeStreamSelectedVariant = first
         val resolvedDir = DownloadLocationResolver.resolveTargetDirectory(appCtx)
-        val hasHls = initialVariants.any { it.kind == "hls" }
+
+        fun swapExtension(currentName: String, variant: UhStreamQualityVariant): String {
+            val targetExt = UhMediaStreamDownloader.extensionForVariant(variant)
+            val base = currentName.substringBeforeLast('.', currentName).ifBlank { "media" }
+            return "$base.$targetExt"
+        }
 
         fun buildStreamDialogState(
             variants: List<UhStreamQualityVariant>,
@@ -117,7 +123,10 @@ object UhDownloadPromptController {
             onSelectVariant = { picked ->
                 activeStreamSelectedVariant = picked
                 val cur = _renamePrompt.value ?: return@BrowserRenameDownloadState
-                _renamePrompt.value = cur.copy(selectedVariantId = picked.id)
+                _renamePrompt.value = cur.copy(
+                    selectedVariantId = picked.id,
+                    fileName = swapExtension(cur.fileName, picked),
+                )
             },
             onConfirm = { newFileName, directoryPath, rememberAsDefault ->
                 val chosen = activeStreamSelectedVariant ?: selected
@@ -129,11 +138,19 @@ object UhDownloadPromptController {
                 if (rememberAsDefault && finalDir.isNotBlank()) {
                     SettingsPrefs.setString(appCtx, "custom_download_uri", finalDir)
                 }
-                val chosenName = newFileName.ifBlank { fileName }
+                val chosenName = newFileName.ifBlank { swapExtension(fileName, chosen) }
                 val downloadState = DownloadState(
                     url = chosen.url,
                     fileName = chosenName,
-                    contentType = if (chosen.kind == "hls") "application/vnd.apple.mpegurl" else chosen.mime.ifBlank { "video/mp4" },
+                    contentType = chosen.mime.ifBlank {
+                        when (chosen.kind) {
+                            "hls" -> "application/vnd.apple.mpegurl"
+                            "dash" -> "application/dash+xml"
+                            "audio_extract" -> "audio/x-uh-extract-m4a"
+                            "audio" -> "audio/mp4"
+                            else -> "video/mp4"
+                        }
+                    },
                     contentLength = null,
                     userAgent = null,
                     directoryPath = finalDir,
@@ -151,12 +168,12 @@ object UhDownloadPromptController {
         )
 
         if (activeUiHosts.get() > 0) {
-            _renamePrompt.value = buildStreamDialogState(initialVariants, first, hasHls)
+            _renamePrompt.value = buildStreamDialogState(initialVariants, first, needsAsyncProbe)
         } else {
             val directState = DownloadState(
                 url = first.url,
                 fileName = fileName,
-                contentType = if (first.kind == "hls") "application/vnd.apple.mpegurl" else "video/mp4",
+                contentType = first.mime.ifBlank { if (first.kind == "hls") "application/vnd.apple.mpegurl" else "video/mp4" },
                 directoryPath = resolvedDir,
                 referrerUrl = first.referer.ifBlank { pageUrl },
                 private = isPrivate,

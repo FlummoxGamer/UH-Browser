@@ -125,7 +125,7 @@ class UserscriptGlobalSettingsActivity : AppCompatActivity() {
                                     Toast.makeText(context, "Cleared userscript storage & logs", Toast.LENGTH_SHORT).show()
                                 }
                             ) {
-                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                                Text("Clear", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {

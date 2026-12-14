@@ -249,7 +249,7 @@ internal fun DeleteScriptDialog(
         title = { Text("Delete $targetName?", color = MaterialTheme.colorScheme.onSurface) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Delete", color = MaterialTheme.colorScheme.error)
+                Text("Delete", color = MaterialTheme.colorScheme.onSurface)
             }
         },
         dismissButton = {

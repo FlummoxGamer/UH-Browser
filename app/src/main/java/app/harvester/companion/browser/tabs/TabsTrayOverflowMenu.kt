@@ -307,16 +307,16 @@ internal fun TabsTrayOverflowDropdown(
                 text = {
                     Text(
                         text = if (isPrivate) "Close all private tabs" else "Close all tabs",
-                        color = Color(0xFFF87171),
+                        color = palette.onSurface,
                         fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                     )
                 },
                 leadingIcon = {
                     Icon(
                         painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                         contentDescription = null,
-                        tint = Color(0xFFF87171),
+                        tint = palette.onSurface,
                         modifier = Modifier.size(18.dp),
                     )
                 },

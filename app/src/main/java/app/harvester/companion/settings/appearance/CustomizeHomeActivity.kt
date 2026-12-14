@@ -333,7 +333,7 @@ class CustomizeHomeActivity : AppCompatActivity() {
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     ) {
                         Text("Reset Home to Defaults", modifier = Modifier.padding(vertical = 4.dp))

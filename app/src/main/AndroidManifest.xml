@@ -39,6 +39,7 @@
             android:exported="true"
             android:theme="@style/Theme.UHCompanion.Launch"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTop">
@@ -115,11 +116,23 @@
         <activity android:name=".search.qr.QrScannerActivity" android:exported="false" android:label="Scan QR" android:configChanges="orientation|screenSize|keyboardHidden|uiMode" android:theme="@style/Theme.UHCompanion" />
         <activity
             android:name=".media.UhVideoPlayerActivity"
-            android:exported="false"
+            android:exported="true"
             android:label="UH Player"
+            android:launchMode="singleTask"
+            android:taskAffinity=".player"
+            android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
-            android:theme="@style/Theme.UHCompanion" />
+            android:theme="@style/Theme.UHCompanion">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ImagePreviewActivity" android:exported="false" android:theme="@style/Theme.UHCompanion" />
 
         <service android:name=".SessionService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync" />

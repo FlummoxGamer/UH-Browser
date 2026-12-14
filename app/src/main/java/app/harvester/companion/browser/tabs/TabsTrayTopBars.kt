@@ -438,7 +438,7 @@ internal fun MultiSelectBottomDock(
                 MultiSelectActionButton(
                     iconRes = UhIconId.UH_IC_DELETE_24,
                     label = "Close",
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = palette.onSurface,
                     enabled = enabled,
                     onClick = onCloseSelected,
                     modifier = Modifier.weight(1f)

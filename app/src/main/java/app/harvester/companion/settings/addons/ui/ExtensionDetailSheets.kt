@@ -91,7 +91,7 @@ fun InstalledExtensionDetailSheet(
                         onUninstall()
                     }
                 ) {
-                    Text("Uninstall", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                    Text("Uninstall", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -301,7 +301,7 @@ fun InstalledExtensionDetailSheet(
                 onClick = { showUninstallConfirm = true },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {

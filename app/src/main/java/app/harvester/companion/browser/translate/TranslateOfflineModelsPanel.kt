@@ -287,7 +287,7 @@ private fun OfflineModelRow(model: LanguageModel) {
                         Icon(
                             painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                             contentDescription = "Delete language pack",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
                     }

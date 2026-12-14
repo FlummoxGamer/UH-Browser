@@ -520,8 +520,8 @@ fun CaptureQuickSheet(
                         )
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = scheme.errorContainer,
-                            border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.35f)),
+                            color = scheme.surfaceVariant.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
                             modifier = Modifier.size(42.dp),
                         ) {
                             IconButton(
@@ -534,7 +534,7 @@ fun CaptureQuickSheet(
                                 Icon(
                                     painter = uhIconPainter(UhIconId.UH_IC_DELETE_24),
                                     contentDescription = "Reset session",
-                                    tint = scheme.onErrorContainer,
+                                    tint = scheme.onSurface,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }

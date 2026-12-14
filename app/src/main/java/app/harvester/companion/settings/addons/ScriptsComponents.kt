@@ -265,7 +265,7 @@ internal fun ScriptCard(
                     Icon(
                         painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                         contentDescription = "Delete script",
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                 }

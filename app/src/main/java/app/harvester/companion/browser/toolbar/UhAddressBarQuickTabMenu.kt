@@ -201,16 +201,16 @@ internal fun UhAddressBarTabBadge(
                     text = {
                         Text(
                             text = if (isPrivate) "Close all private tabs" else "Close all tabs",
-                            color = MaterialTheme.colorScheme.error,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     },
                     leadingIcon = {
                         Icon(
                             painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
                     },

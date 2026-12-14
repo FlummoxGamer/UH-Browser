@@ -70,7 +70,7 @@ internal fun SwipeToDeleteSearchRow(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
                     .padding(horizontal = 22.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
@@ -80,14 +80,14 @@ internal fun SwipeToDeleteSearchRow(
                 ) {
                     Text(
                         text = "Delete",
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Icon(
                         painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                         contentDescription = "Delete",
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -250,14 +250,14 @@ internal fun SearchItemActionPopupMenu(
                     "Delete",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             },
             leadingIcon = {
                 Icon(
                     painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
+                    tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(18.dp),
                 )
             },
@@ -292,7 +292,7 @@ internal fun ClearHistorySectionDialog(
         text = { Text(body) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Clear", color = MaterialTheme.colorScheme.error)
+                Text("Clear", color = MaterialTheme.colorScheme.onSurface)
             }
         },
         dismissButton = {

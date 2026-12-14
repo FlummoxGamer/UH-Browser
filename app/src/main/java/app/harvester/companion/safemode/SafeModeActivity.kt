@@ -324,12 +324,10 @@ private fun SafeModeActionCard(
 ) {
     val containerColor = when {
         isPrimary -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        isDestructive -> MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
     }
     val contentTint = when {
         isPrimary -> MaterialTheme.colorScheme.primary
-        isDestructive -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurface
     }
     val shape = RoundedCornerShape(18.dp)

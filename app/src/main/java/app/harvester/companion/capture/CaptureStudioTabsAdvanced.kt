@@ -105,7 +105,7 @@ fun CaptureNetworkTab(
                 GlassMicroChip(
                     label = "Clear Host",
                     iconId = UhIconId.UH_IC_CLOSE_24,
-                    tint = palette.error,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     onClick = { hostFilter = "" },
                 )
             }
@@ -342,7 +342,7 @@ fun CaptureLabTab(
                                     Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), contentDescription = "Copy", tint = palette.primary, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { CaptureStudioEngine.removePickedSelector(sel.id) }, modifier = Modifier.size(38.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = palette.error, modifier = Modifier.size(18.dp))
+                                    Icon(uhIconPainter(UhIconId.UH_IC_DELETE_24), contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                                 }
                             }
                             Text(sel.cssSelector, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace)

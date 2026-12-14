@@ -63,7 +63,7 @@ internal fun ExtensionUninstallConfirmDialog(
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Remove", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                Text("Remove", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -389,7 +389,7 @@ internal fun ExtensionDetailPage(
                 onClick = onRequestUninstall,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {

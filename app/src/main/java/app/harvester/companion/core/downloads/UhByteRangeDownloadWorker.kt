@@ -136,9 +136,9 @@ internal class UhByteRangeDownloadWorker(
             store.dispatch(DownloadAction.UpdateDownloadAction(latestState))
             onPostNotification(latestState, true)
 
-            if (UhMediaStreamDownloader.isHlsStream(initial.url, initial.contentType)) {
+            if (UhMediaStreamDownloader.requiresRemuxDownload(initial.url, initial.contentType)) {
                 try {
-                    UhMediaStreamDownloader.executeHlsDownload(
+                    UhMediaStreamDownloader.executeStreamDownload(
                         context = context,
                         initialState = latestState,
                         shouldUseScopedStorage = shouldScoped,
@@ -165,7 +165,7 @@ internal class UhByteRangeDownloadWorker(
                     }
                     onDetachForeground()
                 } catch (e: Exception) {
-                    UHLog.throwable("download_error", "HLS download failed for ${initial.fileName}", e)
+                    UHLog.throwable("download_error", "Stream download failed for ${initial.fileName}", e)
                     val failed = latestState.copy(status = DownloadState.Status.FAILED)
                     store.dispatch(DownloadAction.UpdateDownloadAction(failed))
                     onPostNotification(failed, false)
@@ -196,23 +196,24 @@ internal class UhByteRangeDownloadWorker(
                 }
 
                 try {
+                    val capturedHeaders = UhMediaStreamDownloader.capturedHeadersFor(initial.url)
+                    val resolvedUa = capturedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+                        ?: initial.userAgent?.takeIf { it.isNotBlank() }
+                        ?: UhHttpClient.DEFAULT_USER_AGENT
                     val requestBuilder = Request.Builder()
                         .url(initial.url)
                         .get()
-                        .header(
-                            "User-Agent",
-                            initial.userAgent?.takeIf { it.isNotBlank() } ?: UhHttpClient.DEFAULT_USER_AGENT,
-                        )
+                        .header("User-Agent", resolvedUa)
 
-                    initial.referrerUrl?.takeIf { it.isNotBlank() }?.let { ref ->
-                        requestBuilder.header("Referer", ref)
+                    val resolvedRef = capturedHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+                        ?: initial.referrerUrl?.takeIf { it.isNotBlank() }
+                    if (!resolvedRef.isNullOrBlank()) {
+                        requestBuilder.header("Referer", resolvedRef)
                     }
-
-                    val cookieHeader = runCatching {
-                        CookieManager.getInstance().getCookie(initial.url)
-                    }.getOrNull()
-                    if (!cookieHeader.isNullOrBlank()) {
-                        requestBuilder.header("Cookie", cookieHeader)
+                    capturedHeaders.forEach { (k, v) ->
+                        if (!k.equals("User-Agent", true) && !k.equals("Referer", true) && v.isNotBlank()) {
+                            requestBuilder.header(k, v)
+                        }
                     }
 
                     if (currentOffset > 0L) {

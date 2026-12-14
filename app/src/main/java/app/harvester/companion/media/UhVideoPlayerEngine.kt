@@ -1,11 +1,23 @@
 package app.harvester.companion.media
 
+import android.app.Activity
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
 import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.util.Rational
 import androidx.media3.common.C
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import app.harvester.companion.SettingsPrefs
+import app.harvester.companion.theme.UhIconId
+import app.harvester.companion.theme.UhSystemIconHelper
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -50,12 +62,150 @@ data class SubtitleCueItem(
     val text: String,
 )
 
-internal data class PlayerSubtitleConfig(
+data class PlayerSubtitleConfig(
     val fontScalePercent: Int = 100,
-    val bgStyle: String = "pill", // "pill" | "shadow" | "solid" | "none"
+    val bgStyle: String = "none", // "none" | "shadow" | "pill" | "solid"
     val offsetMs: Long = 0L,
     val localLabel: String = "",
 )
+
+internal data class ResolvedPlayerSource(
+    val uri: Uri,
+    val sourceKey: String,
+    val title: String,
+    val isLocalFile: Boolean,
+    val headersJson: String,
+    val subtitleUrls: List<String>,
+    val startPositionMs: Long,
+    val syncBackOnClose: Boolean,
+    val isPrivate: Boolean,
+    val autoEnterPip: Boolean,
+)
+
+// --- Section: PlayerIntentAndPipHelpers ---
+
+internal object UhVideoPlayerIntentHelper {
+    private val ALLOWED_SCHEMES = setOf("content", "file", "http", "https")
+
+    fun resolveFromIntent(context: Context, intent: Intent?): ResolvedPlayerSource? {
+        if (intent == null) return null
+        val extraUrl = intent.getStringExtra(UhVideoPlayerActivity.EXTRA_URL).orEmpty().trim()
+        val rawUri: Uri = when {
+            extraUrl.isNotBlank() -> runCatching { Uri.parse(extraUrl) }.getOrNull() ?: return null
+            intent.data != null -> intent.data ?: return null
+            else -> return null
+        }
+        val scheme = rawUri.scheme?.lowercase().orEmpty()
+        if (scheme !in ALLOWED_SCHEMES) return null
+
+        val isLocal = scheme == "content" || scheme == "file"
+        val explicitTitle = intent.getStringExtra(UhVideoPlayerActivity.EXTRA_TITLE).orEmpty().trim()
+        val resolvedTitle = explicitTitle.ifBlank { resolveDisplayTitle(context, rawUri) }.ifBlank { "UH Player" }
+        return ResolvedPlayerSource(
+            uri = rawUri,
+            sourceKey = rawUri.toString(),
+            title = resolvedTitle,
+            isLocalFile = isLocal,
+            headersJson = intent.getStringExtra(UhVideoPlayerActivity.EXTRA_HEADERS_JSON).orEmpty(),
+            subtitleUrls = intent.getStringArrayListExtra(UhVideoPlayerActivity.EXTRA_SUBTITLE_URLS).orEmpty(),
+            startPositionMs = intent.getLongExtra(UhVideoPlayerActivity.EXTRA_START_POS_MS, 0L).coerceAtLeast(0L),
+            syncBackOnClose = intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_SYNC_BACK_ON_CLOSE, false),
+            isPrivate = intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_IS_PRIVATE, false),
+            autoEnterPip = intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_AUTO_ENTER_PIP, false),
+        )
+    }
+
+    fun resolveDisplayTitle(context: Context, uri: Uri): String {
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            val queried = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0)?.trim() else null
+                }
+            }.getOrNull()
+            if (!queried.isNullOrBlank()) return queried
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+    }
+
+    fun buildNativePipParams(
+        activity: Activity,
+        isPlaying: Boolean,
+        isMuted: Boolean,
+        videoWidth: Int,
+        videoHeight: Int,
+        sourceRect: Rect?,
+    ): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val w = videoWidth.coerceAtLeast(16)
+        val h = videoHeight.coerceAtLeast(9)
+        val clamped = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.35f)
+        val ratio = Rational((clamped * 1000f).roundToInt(), 1000)
+
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val pkg = activity.packageName
+        val replayPi = PendingIntent.getBroadcast(activity, 71, Intent(UhVideoPlayerActivity.ACTION_PIP_REPLAY).setPackage(pkg), flags)
+        val togglePi = PendingIntent.getBroadcast(activity, 72, Intent(UhVideoPlayerActivity.ACTION_PIP_TOGGLE).setPackage(pkg), flags)
+        val forwardPi = PendingIntent.getBroadcast(activity, 73, Intent(UhVideoPlayerActivity.ACTION_PIP_FORWARD).setPackage(pkg), flags)
+        val mutePi = PendingIntent.getBroadcast(activity, 74, Intent(UhVideoPlayerActivity.ACTION_PIP_MUTE).setPackage(pkg), flags)
+
+        val maxActions = runCatching { activity.maxNumPictureInPictureActions }.getOrDefault(3).coerceAtLeast(1)
+        val allActions = buildList {
+            add(
+                RemoteAction(
+                    UhSystemIconHelper.platformIcon(activity, UhIconId.UH_IC_MEDIA_REPLAY10_24),
+                    "Rewind 10s",
+                    "Rewind 10 seconds",
+                    replayPi,
+                ),
+            )
+            add(
+                RemoteAction(
+                    UhSystemIconHelper.platformIcon(
+                        activity,
+                        if (isPlaying) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24,
+                    ),
+                    if (isPlaying) "Pause" else "Play",
+                    if (isPlaying) "Pause playback" else "Resume playback",
+                    togglePi,
+                ),
+            )
+            add(
+                RemoteAction(
+                    UhSystemIconHelper.platformIcon(activity, UhIconId.UH_IC_MEDIA_FORWARD10_24),
+                    "Forward 10s",
+                    "Forward 10 seconds",
+                    forwardPi,
+                ),
+            )
+            add(
+                RemoteAction(
+                    UhSystemIconHelper.platformIcon(
+                        activity,
+                        if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24,
+                    ),
+                    if (isMuted) "Unmute" else "Mute",
+                    if (isMuted) "Unmute video" else "Mute video",
+                    mutePi,
+                ),
+            )
+        }
+        val actions = if (maxActions >= 4) allActions else allActions.take(maxActions)
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(ratio)
+            .setActions(actions)
+        sourceRect?.let { rect ->
+            if (rect.width() > 16 && rect.height() > 16) builder.setSourceRectHint(rect)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val allowAuto = isPlaying && SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)
+            builder.setAutoEnterEnabled(allowAuto)
+            // Keep seamless resize disabled for hardware SurfaceView to prevent black PiP frames.
+            builder.setSeamlessResizeEnabled(false)
+        }
+        return builder.build()
+    }
+}
 
 // --- Section: SubtitleParser ---
 
@@ -283,7 +433,7 @@ internal class UhAudioBoostController {
     companion object {
         fun percentToMillibels(percent: Int): Int {
             val clamped = percent.coerceIn(100, 200)
-            return ((clamped - 100) * 10) // 100% -> 0 mB, 200% -> 1000 mB (+10 dB)
+            return ((clamped - 100) * 10)
         }
     }
 }

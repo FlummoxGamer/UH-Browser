@@ -23,9 +23,33 @@
         "x-requested-with"
     ]);
 
-    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|mp4|webm|mkv)(\?|$)/i;
-    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|stream)\b/i;
+    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg)(\?|$)/i;
+    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|stream|videoplayback)\b/i;
     const ETAG_TRACKING_TYPES = new Set(["main_frame", "sub_frame", "xmlhttprequest", "script", "ping", "beacon"]);
+
+    const recentMediaHeaders = new Map();
+    B.recentMediaHeaders = recentMediaHeaders;
+
+    function recordMediaRequestHeaders(url, rawHeaders) {
+        if (!url || !Array.isArray(rawHeaders)) return;
+        const captured = {};
+        let found = false;
+        for (let i = 0; i < rawHeaders.length; i++) {
+            const h = rawHeaders[i];
+            if (!h || !h.name || !h.value) continue;
+            const ln = h.name.toLowerCase();
+            if (ln === "cookie" || ln === "referer" || ln === "origin" || ln === "user-agent" || ln === "authorization") {
+                captured[h.name] = String(h.value);
+                found = true;
+            }
+        }
+        if (!found) return;
+        if (recentMediaHeaders.size >= 120) {
+            const oldest = recentMediaHeaders.keys().next().value;
+            if (oldest !== undefined) recentMediaHeaders.delete(oldest);
+        }
+        recentMediaHeaders.set(url, captured);
+    }
 
     function isVideoOrEmbedRequest(details) {
         const t = details && details.type;
@@ -59,6 +83,10 @@
                 try {
                     const rawHeaders = details.requestHeaders;
                     if (!Array.isArray(rawHeaders)) return {};
+
+                    if (details.type === "media" || VIDEO_MEDIA_EXT_RE.test(String(details.url || "")) || VIDEO_EMBED_PATH_RE.test(String(details.url || ""))) {
+                        recordMediaRequestHeaders(details.url, rawHeaders);
+                    }
 
                     const reqHost = B.normalizeHost(details.url || "");
                     if (details.type === "main_frame" && typeof details.tabId === "number" && details.tabId >= 0 && details.url) {

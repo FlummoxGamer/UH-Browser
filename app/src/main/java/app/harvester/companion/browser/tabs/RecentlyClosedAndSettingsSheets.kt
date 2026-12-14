@@ -83,7 +83,7 @@ internal fun RecentlyClosedSheet(
                     TextButton(onClick = onClearAll) {
                         Text(
                             text = "Clear",
-                            color = MaterialTheme.colorScheme.error,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )

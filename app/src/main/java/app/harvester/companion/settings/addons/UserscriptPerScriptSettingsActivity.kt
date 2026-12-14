@@ -124,7 +124,7 @@ class UserscriptPerScriptSettingsActivity : AppCompatActivity() {
                                     Toast.makeText(context, "Reset to defaults", Toast.LENGTH_SHORT).show()
                                 }
                             ) {
-                                Text("Reset", color = MaterialTheme.colorScheme.error)
+                                Text("Reset", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {

@@ -160,7 +160,7 @@ class ToolsActivity : AppCompatActivity() {
                         title = "Clear capture session?",
                         subtitle = "Active telemetry & temporary disk spool",
                         iconId = UhIconId.UH_IC_DELETE_24,
-                        accent = scheme.error,
+                        accent = scheme.onSurface,
                         onDismiss = { showResetConfirm = false },
                         body = {
                             Text(
@@ -183,7 +183,7 @@ class ToolsActivity : AppCompatActivity() {
                                 GlassActionButton(
                                     label = "Clear",
                                     iconId = UhIconId.UH_IC_DELETE_24,
-                                    tint = scheme.error,
+                                    tint = scheme.primary,
                                     filled = true,
                                     modifier = Modifier.weight(1f),
                                     onClick = {

@@ -106,7 +106,7 @@ internal fun PrivateLockGate(
                 TextButton(onClick = onCloseAllPrivate) {
                     Text(
                         text = "Close all private tabs",
-                        color = Color(0xFFF87171),
+                        color = palette.onSurface,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -310,7 +310,7 @@ internal fun InactiveTabsAccordion(
                 TextButton(onClick = onCloseAllInactive) {
                     Text(
                         text = "Close all",
-                        color = MaterialTheme.colorScheme.error,
+                        color = palette.onSurface,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )

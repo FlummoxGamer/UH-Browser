@@ -271,7 +271,7 @@ internal fun TranslateSettingsPanel(
                                 modifier = Modifier.weight(1f),
                             )
                             TextButton(onClick = { UhTranslationManager.removeNeverTranslateSite(origin) }) {
-                                Text("Remove", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                Text("Remove", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }

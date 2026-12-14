@@ -369,11 +369,12 @@
     function classifyMediaHint(url, type, mime) {
         const lower = String(url || "").toLowerCase();
         const m = String(mime || "").toLowerCase();
-        if (m.includes("mpegurl") || /\.m3u8(\?|#|$)/i.test(lower)) return "hls";
+        if (m.includes("mpegurl") || m.includes("x-mpegurl") || /\.m3u8(\?|#|$)/i.test(lower)) return "hls";
         if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower)) return "dash";
         if (/\.vtt(\?|#|$)|\.srt(\?|#|$)|\.ttml(\?|#|$)|\.ass(\?|#|$)/i.test(lower) || m.startsWith("text/vtt")) return "subtitle";
-        if (/\.(ts|m4s|cmf[av]|aac|key)(\?|#|$)/i.test(lower)) return "";
-        if (type === "media" || m.startsWith("video/") || /\.(mp4|webm|m4v|mov)(\?|#|$)/i.test(lower)) return "video";
+        if (/\.(ts|m4s|cmf[av]|key)(\?|#|$)/i.test(lower)) return "";
+        if (m.startsWith("audio/") || /\.(m4a|mp3|ogg|opus)(\?|#|$)/i.test(lower)) return "audio";
+        if (type === "media" || m.startsWith("video/") || /\.(mp4|webm|m4v|mov|mkv)(\?|#|$)/i.test(lower)) return "video";
         return "";
     }
 
@@ -385,9 +386,12 @@
         const cacheKey = tabId + "|" + details.url;
         const now = Date.now();
         const prevTs = recentMediaEmitCache.get(cacheKey) || 0;
-        if (now - prevTs < 8000) return;
+        const hasNewMime = Boolean(contentType);
+        if (!hasNewMime && (now - prevTs < 8000)) return;
+        if (hasNewMime && (now - prevTs < 2500)) return;
         if (recentMediaEmitCache.size > 240) recentMediaEmitCache.clear();
         recentMediaEmitCache.set(cacheKey, now);
+        const capturedHeaders = (B.recentMediaHeaders && B.recentMediaHeaders.get(details.url)) || null;
         try {
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STREAM_DETECTED",
@@ -395,7 +399,8 @@
                 url: details.url,
                 pageUrl: pageUrl || details.documentUrl || details.originUrl || "",
                 referer: details.documentUrl || pageUrl || "",
-                mime: contentType || ""
+                mime: contentType || "",
+                headers: capturedHeaders || {}
             }).catch(() => {});
         } catch (_e) {}
     }

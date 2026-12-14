@@ -1,6 +1,5 @@
 package app.harvester.companion.media
 
-import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,10 +57,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlinx.coroutines.delay
@@ -147,6 +147,15 @@ internal fun NativePlayerScreen(
     var gaugePercent by remember { mutableIntStateOf(50) }
     var containerSize by remember { mutableStateOf(IntSize(1, 1)) }
 
+    LaunchedEffect(player, aspectMode) {
+        val targetScale = if (aspectMode == "fill") {
+            C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+        } else {
+            C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+        }
+        if (player.videoScalingMode != targetScale) player.videoScalingMode = targetScale
+    }
+
     LaunchedEffect(player, isPlaying, isScrubbing, isHorizontalSeeking) {
         while (!isScrubbing && !isHorizontalSeeking) {
             livePosMs = player.currentPosition.coerceAtLeast(0L)
@@ -155,20 +164,14 @@ internal fun NativePlayerScreen(
     }
 
     LaunchedEffect(
-        hudVisible,
-        isPlaying,
-        screenLocked,
-        activeSheet,
-        showCustomizeDialog,
-        isScrubbing,
-        isHorizontalSeeking,
-        isHoldBoosting,
-        customConfig.hudTimeoutMs,
+        hudVisible, isPlaying, screenLocked, activeSheet, showCustomizeDialog,
+        isScrubbing, isHorizontalSeeking, isHoldBoosting, customConfig.hudTimeoutMs,
     ) {
-        if (hudVisible && isPlaying && !screenLocked && activeSheet == PlayerSheetMode.NONE &&
+        val timeout = customConfig.hudTimeoutMs
+        if (timeout > 0L && hudVisible && isPlaying && !screenLocked && activeSheet == PlayerSheetMode.NONE &&
             !showCustomizeDialog && !isScrubbing && !isHorizontalSeeking && !isHoldBoosting
         ) {
-            delay(customConfig.hudTimeoutMs.coerceIn(1500L, 10_000L))
+            delay(timeout.coerceIn(2000L, 5000L))
             hudVisible = false
         }
     }
@@ -199,45 +202,30 @@ internal fun NativePlayerScreen(
             .background(Color.Black)
             .onSizeChanged { containerSize = it }
             .pointerInput(
-                screenLocked,
-                customConfig.doubleTapEnabled,
-                customConfig.holdBoostEnabled,
-                seekStepSec,
-                holdBoostSpeed,
-                playbackSpeed,
+                screenLocked, customConfig.doubleTapEnabled, customConfig.holdBoostEnabled,
+                seekStepSec, holdBoostSpeed, playbackSpeed,
             ) {
                 detectTapGestures(
                     onTap = {
-                        if (activeSheet != PlayerSheetMode.NONE) {
-                            activeSheet = PlayerSheetMode.NONE
-                        } else {
-                            hudVisible = !hudVisible
-                        }
+                        if (activeSheet != PlayerSheetMode.NONE) activeSheet = PlayerSheetMode.NONE
+                        else hudVisible = !hudVisible
                     },
                     onDoubleTap = { offset ->
                         if (screenLocked || !customConfig.doubleTapEnabled) return@detectTapGestures
                         val w = containerSize.width.coerceAtLeast(1)
                         val deltaMs = seekStepSec * 1000L
                         when {
-                            offset.x < w * 0.33f -> {
-                                onSeekRelative(-deltaMs)
-                                hudBadge = "-${seekStepSec}s"
-                            }
-                            offset.x > w * 0.67f -> {
-                                onSeekRelative(deltaMs)
-                                hudBadge = "+${seekStepSec}s"
-                            }
+                            offset.x < w * 0.33f -> { onSeekRelative(-deltaMs); hudBadge = "-${seekStepSec}s" }
+                            offset.x > w * 0.67f -> { onSeekRelative(deltaMs); hudBadge = "+${seekStepSec}s" }
                             else -> onTogglePlay()
                         }
                     },
                     onPress = {
                         if (screenLocked || !customConfig.holdBoostEnabled) return@detectTapGestures
-                        val releasedBeforeLongPress = try {
+                        val releasedEarly = try {
                             withTimeoutOrNull(420L) { tryAwaitRelease() } != null
-                        } catch (_: Throwable) {
-                            true
-                        }
-                        if (!releasedBeforeLongPress) {
+                        } catch (_: Throwable) { true }
+                        if (!releasedEarly) {
                             preBoostSpeed = playbackSpeed
                             isHoldBoosting = true
                             onSetSpeed(holdBoostSpeed)
@@ -262,9 +250,8 @@ internal fun NativePlayerScreen(
                         totalDragX += dragAmount
                         val w = containerSize.width.coerceAtLeast(1).toFloat()
                         val spanMs = if (durationMs > 0L) durationMs.coerceAtMost(180_000L) else 90_000L
-                        val deltaMs = ((totalDragX / w) * spanMs).toLong()
                         val upper = if (durationMs > 0L) durationMs else Long.MAX_VALUE
-                        horizSeekTargetMs = (horizSeekBaseMs + deltaMs).coerceIn(0L, upper)
+                        horizSeekTargetMs = (horizSeekBaseMs + ((totalDragX / w) * spanMs).toLong()).coerceIn(0L, upper)
                     },
                     onDragEnd = {
                         if (isHorizontalSeeking) {
@@ -301,8 +288,9 @@ internal fun NativePlayerScreen(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // SurfaceView bound strictly once inside AndroidView factory (never re-bound on update).
-        AndroidView(
+        PlayerSurface(
+            player = player,
+            surfaceType = SURFACE_TYPE_SURFACE_VIEW,
             modifier = surfaceModifier
                 .graphicsLayer(scaleX = zoomScale, scaleY = zoomScale)
                 .onGloballyPositioned { coords ->
@@ -310,27 +298,12 @@ internal fun NativePlayerScreen(
                     if (b.width > 16f && b.height > 16f) {
                         onVideoRectChanged(
                             android.graphics.Rect(
-                                b.left.roundToInt(),
-                                b.top.roundToInt(),
-                                b.right.roundToInt(),
-                                b.bottom.roundToInt(),
+                                b.left.roundToInt(), b.top.roundToInt(),
+                                b.right.roundToInt(), b.bottom.roundToInt(),
                             ),
                         )
                     }
                 },
-            factory = { ctx ->
-                SurfaceView(ctx).also { sv -> player.setVideoSurfaceView(sv) }
-            },
-            update = {
-                val targetScaleMode = if (aspectMode == "fill") {
-                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
-                } else {
-                    C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-                }
-                if (player.videoScalingMode != targetScaleMode) {
-                    player.videoScalingMode = targetScaleMode
-                }
-            },
         )
 
         if (activeSubtitleText.isNotBlank()) {
@@ -348,88 +321,21 @@ internal fun NativePlayerScreen(
             CircularProgressIndicator(color = Color.White, strokeWidth = 2.8.dp, modifier = Modifier.size(42.dp))
         }
 
-        if (errorMessage != null && !inPip) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xDD11141B),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Playback Error", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(errorMessage, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(10.dp))
-                    Text(streamUrl.take(80), color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-
-        if (isHoldBoosting && !inPip) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color(0xDD11141B),
-                border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 18.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                    Text("${holdBoostSpeed}x Speed", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        if (isHorizontalSeeking && !inPip) {
-            val delta = horizSeekTargetMs - horizSeekBaseMs
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xDD11141B),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(formatPlayerTime(horizSeekTargetMs), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text(UhPlayerMathHelper.formatSeekDelta(delta), color = accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                }
-            }
-        }
-
-        if (gaugeMode != GaugeMode.NONE && !inPip && !isHorizontalSeeking) {
-            VerticalGestureGauge(
-                mode = gaugeMode,
-                percent = gaugePercent,
-                accent = accent,
-                modifier = Modifier
-                    .align(if (gaugeMode == GaugeMode.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
-                    .padding(horizontal = 24.dp),
-            )
-        }
-
-        if (hudBadge != null && !inPip && !isHorizontalSeeking && gaugeMode == GaugeMode.NONE) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xDD11141B),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-            ) {
-                Text(
-                    text = hudBadge.orEmpty(),
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                )
-            }
-        }
-
-        // --- Section: MinimalistCinemaHud ---
-
         if (!inPip) {
+            PlayerStatusBadges(
+                accent = accent,
+                errorMessage = errorMessage,
+                streamUrl = streamUrl,
+                isHoldBoosting = isHoldBoosting,
+                holdBoostSpeed = holdBoostSpeed,
+                isHorizontalSeeking = isHorizontalSeeking,
+                horizSeekBaseMs = horizSeekBaseMs,
+                horizSeekTargetMs = horizSeekTargetMs,
+                gaugeMode = gaugeMode,
+                gaugePercent = gaugePercent,
+                hudBadge = hudBadge,
+            )
+
             AnimatedVisibility(visible = hudVisible && !isHorizontalSeeking, enter = fadeIn(), exit = fadeOut()) {
                 if (screenLocked) {
                     Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.CenterStart) {
@@ -444,220 +350,378 @@ internal fun NativePlayerScreen(
                         }
                     }
                 } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter)
-                                .background(Brush.verticalGradient(listOf(Color(0xC0000000), Color.Transparent)))
-                                .statusBarsPadding()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_BACK_24), contentDescription = "Close", tint = Color.White)
-                            }
-                            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val metaParts = buildList {
-                                    if (videoWidth > 0 && videoHeight > 0) add("${videoHeight}p")
-                                    if (abLoop.isActive) add("A-B Loop")
-                                    if (sleepTimer != SleepTimerOption.OFF) {
-                                        if (sleepTimer == SleepTimerOption.END_OF_VIDEO) add("Sleep: End")
-                                        else if (sleepRemainingSec > 0L) add("Sleep ${(sleepRemainingSec + 59) / 60}m")
-                                    }
-                                    if (zoomScale > 1.05f) add(UhPlayerMathHelper.formatZoomScale(zoomScale))
-                                }
-                                Text(
-                                    text = if (metaParts.isEmpty()) "UH Player • ${customConfig.preset.label}" else metaParts.joinToString(" • "),
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (customConfig.isVisible(PlayerBtnId.ROTATE)) {
-                                IconButton(onClick = onToggleRotate, modifier = Modifier.size(46.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            if (customConfig.isVisible(PlayerBtnId.PIP)) {
-                                IconButton(onClick = onEnterPip, modifier = Modifier.size(46.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            if (customConfig.isVisible(PlayerBtnId.SHARE)) {
-                                IconButton(onClick = onShare, modifier = Modifier.size(46.dp)) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_SHARE_24), contentDescription = "Share", tint = Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            IconButton(onClick = { showCustomizeDialog = true }, modifier = Modifier.size(46.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_CUSTOMIZE_24), contentDescription = "Customize Player", tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                        }
+                    PlayerHudControls(
+                        accent = accent,
+                        title = title,
+                        isPlaying = isPlaying,
+                        durationMs = durationMs,
+                        shownPosMs = if (isScrubbing) scrubPosMs else livePosMs,
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        playbackSpeed = playbackSpeed,
+                        isMuted = isMuted,
+                        aspectMode = aspectMode,
+                        zoomScale = zoomScale,
+                        qualities = qualities,
+                        isAutoQuality = isAutoQuality,
+                        subtitleTracks = subtitleTracks,
+                        subtitleConfig = subtitleConfig,
+                        audioBoostPercent = audioBoostPercent,
+                        sleepTimer = sleepTimer,
+                        sleepRemainingSec = sleepRemainingSec,
+                        abLoop = abLoop,
+                        customConfig = customConfig,
+                        seekStepSec = seekStepSec,
+                        onBack = onBack,
+                        onTogglePlay = onTogglePlay,
+                        onScrubChange = { frac ->
+                            isScrubbing = true
+                            scrubPosMs = (frac * durationMs.coerceAtLeast(1L)).toLong()
+                        },
+                        onScrubFinish = {
+                            livePosMs = scrubPosMs
+                            isScrubbing = false
+                            onSeekTo(scrubPosMs)
+                        },
+                        onSkipRelative = { deltaSec ->
+                            onSeekRelative(deltaSec * 1000L)
+                            hudBadge = if (deltaSec < 0) "${deltaSec}s" else "+${deltaSec}s"
+                        },
+                        onToggleRotate = onToggleRotate,
+                        onEnterPip = onEnterPip,
+                        onShare = onShare,
+                        onOpenCustomize = { showCustomizeDialog = true },
+                        onOpenSheet = { activeSheet = it },
+                        onCycleAspect = onCycleAspect,
+                        onToggleMute = onToggleMute,
+                        onLockScreen = { screenLocked = true; hudVisible = true },
+                    )
+                }
+            }
 
-                        Row(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalArrangement = Arrangement.spacedBy(26.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Surface(shape = CircleShape, color = Color(0x9911141B), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))) {
-                                IconButton(
-                                    onClick = { onSeekRelative(-seekStepSec * 1000L); hudBadge = "-${seekStepSec}s" },
-                                    modifier = Modifier.size(52.dp),
-                                ) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-${seekStepSec}s", tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
-                            }
-                            Surface(shape = CircleShape, color = accent, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))) {
-                                IconButton(onClick = onTogglePlay, modifier = Modifier.size(64.dp)) {
-                                    Icon(
-                                        uhIconPainter(if (isPlaying) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24),
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(32.dp),
-                                    )
-                                }
-                            }
-                            Surface(shape = CircleShape, color = Color(0x9911141B), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))) {
-                                IconButton(
-                                    onClick = { onSeekRelative(seekStepSec * 1000L); hudBadge = "+${seekStepSec}s" },
-                                    modifier = Modifier.size(52.dp),
-                                ) {
-                                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+${seekStepSec}s", tint = Color.White, modifier = Modifier.size(26.dp))
-                                }
-                            }
-                        }
+            PlayerModalHost(
+                activeSheet = activeSheet,
+                accent = accent,
+                currentPosMs = player.currentPosition.coerceAtLeast(0L),
+                playbackSpeed = playbackSpeed,
+                zoomScale = zoomScale,
+                qualities = qualities,
+                isAutoQuality = isAutoQuality,
+                audioTracks = audioTracks,
+                subtitleTracks = subtitleTracks,
+                subtitleConfig = subtitleConfig,
+                audioBoostEnabled = audioBoostEnabled,
+                audioBoostPercent = audioBoostPercent,
+                sleepTimer = sleepTimer,
+                abLoop = abLoop,
+                onDismiss = { activeSheet = PlayerSheetMode.NONE },
+                onSelectQuality = onSelectQuality,
+                onSelectTrack = onSelectTrack,
+                onLoadLocalSubtitle = onLoadLocalSubtitle,
+                onClearLocalSubtitle = onClearLocalSubtitle,
+                onUpdateSubtitleConfig = onUpdateSubtitleConfig,
+                onSetAudioBoostPercent = onSetAudioBoostPercent,
+                onSetSpeed = onSetSpeed,
+                onSetAbPointA = onSetAbPointA,
+                onSetAbPointB = onSetAbPointB,
+                onClearAbLoop = onClearAbLoop,
+                onSetZoomScale = onSetZoomScale,
+                onSelectSleepTimer = onSelectSleepTimer,
+                onOpenCustomize = { showCustomizeDialog = true },
+            )
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.BottomCenter)
-                                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD4000000))))
-                                .navigationBarsPadding()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        ) {
-                            val dur = durationMs.coerceAtLeast(1L)
-                            val shownPosMs = if (isScrubbing) scrubPosMs else livePosMs
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(formatPlayerTime(shownPosMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                Slider(
-                                    value = (shownPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                                    onValueChange = { frac ->
-                                        isScrubbing = true
-                                        scrubPosMs = (frac * dur).toLong()
-                                    },
-                                    onValueChangeFinished = {
-                                        livePosMs = scrubPosMs
-                                        isScrubbing = false
-                                        onSeekTo(scrubPosMs)
-                                    },
-                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = accent,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                                    ),
-                                )
-                                Text(formatPlayerTime(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (customConfig.isVisible(PlayerBtnId.QUALITY)) {
-                                        val qualityLabel = if (isAutoQuality) "Auto"
-                                        else qualities.firstOrNull { it.selected }?.let { if (it.height > 0) "${it.height}p" else "HD" } ?: "Quality"
-                                        GlassActionChip(label = qualityLabel, onClick = { activeSheet = PlayerSheetMode.QUALITY })
-                                    }
-                                    if (customConfig.isVisible(PlayerBtnId.AUDIO)) {
-                                        GlassActionChip(
-                                            label = if (audioBoostPercent > 100) "Audio ${audioBoostPercent}%" else "Audio",
-                                            onClick = { activeSheet = PlayerSheetMode.AUDIO },
-                                        )
-                                    }
-                                    if (customConfig.isVisible(PlayerBtnId.SUBTITLES)) {
-                                        GlassActionChip(
-                                            label = if (subtitleConfig.localLabel.isNotBlank() || subtitleTracks.any { it.selected }) "CC On" else "CC",
-                                            onClick = { activeSheet = PlayerSheetMode.SUBTITLES },
-                                        )
-                                    }
-                                    if (customConfig.isVisible(PlayerBtnId.ASPECT)) {
-                                        GlassActionChip(label = aspectMode.replaceFirstChar { it.uppercase() }, onClick = onCycleAspect)
-                                    }
-                                    if (customConfig.isVisible(PlayerBtnId.SPEED_TOOLS)) {
-                                        GlassActionChip(label = "${playbackSpeed}x", onClick = { activeSheet = PlayerSheetMode.TOOLS })
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (customConfig.isVisible(PlayerBtnId.MUTE)) {
-                                        IconButton(onClick = onToggleMute, modifier = Modifier.size(44.dp)) {
-                                            Icon(
-                                                uhIconPainter(if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24),
-                                                contentDescription = "Mute",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                    }
-                                    if (customConfig.isVisible(PlayerBtnId.LOCK)) {
-                                        IconButton(onClick = { screenLocked = true; hudVisible = true }, modifier = Modifier.size(44.dp)) {
-                                            Icon(uhIconPainter(UhIconId.UH_IC_LOCK_OPEN), contentDescription = "Lock", tint = Color.White, modifier = Modifier.size(19.dp))
-                                        }
-                                    }
-                                }
-                            }
+            if (showCustomizeDialog) {
+                PlayerCustomizeDialog(
+                    initialConfig = customConfig,
+                    onSave = { updated -> onSaveCustomConfig(updated); showCustomizeDialog = false },
+                    onDismiss = { showCustomizeDialog = false },
+                )
+            }
+        }
+    }
+}
+
+// --- Section: PlayerHudControls ---
+
+@Composable
+private fun PlayerHudControls(
+    accent: Color,
+    title: String,
+    isPlaying: Boolean,
+    durationMs: Long,
+    shownPosMs: Long,
+    videoWidth: Int,
+    videoHeight: Int,
+    playbackSpeed: Float,
+    isMuted: Boolean,
+    aspectMode: String,
+    zoomScale: Float,
+    qualities: List<NativeQualityChoice>,
+    isAutoQuality: Boolean,
+    subtitleTracks: List<NativeTrackChoice>,
+    subtitleConfig: PlayerSubtitleConfig,
+    audioBoostPercent: Int,
+    sleepTimer: SleepTimerOption,
+    sleepRemainingSec: Long,
+    abLoop: AbLoopState,
+    customConfig: PlayerUiCustomConfig,
+    seekStepSec: Int,
+    onBack: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinish: () -> Unit,
+    onSkipRelative: (Int) -> Unit,
+    onToggleRotate: () -> Unit,
+    onEnterPip: () -> Unit,
+    onShare: () -> Unit,
+    onOpenCustomize: () -> Unit,
+    onOpenSheet: (PlayerSheetMode) -> Unit,
+    onCycleAspect: () -> Unit,
+    onToggleMute: () -> Unit,
+    onLockScreen: () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .background(Brush.verticalGradient(listOf(Color(0xC0000000), Color.Transparent)))
+                .statusBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(uhIconPainter(UhIconId.UH_IC_BACK_24), contentDescription = "Close", tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val metaParts = buildList {
+                    if (videoWidth > 0 && videoHeight > 0) add("${videoHeight}p")
+                    if (abLoop.isActive) add("A-B Loop")
+                    if (sleepTimer != SleepTimerOption.OFF) {
+                        if (sleepTimer == SleepTimerOption.END_OF_VIDEO) add("Sleep: End")
+                        else if (sleepRemainingSec > 0L) add("Sleep ${(sleepRemainingSec + 59) / 60}m")
+                    }
+                    if (zoomScale > 1.05f) add(UhPlayerMathHelper.formatZoomScale(zoomScale))
+                }
+                Text(
+                    text = if (metaParts.isEmpty()) "UH Player • ${customConfig.preset.label}" else metaParts.joinToString(" • "),
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (customConfig.isVisible(PlayerBtnId.ROTATE)) {
+                IconButton(onClick = onToggleRotate, modifier = Modifier.size(46.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_DEVICE_MOBILE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+            if (customConfig.isVisible(PlayerBtnId.PIP)) {
+                IconButton(onClick = onEnterPip, modifier = Modifier.size(46.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+            if (customConfig.isVisible(PlayerBtnId.SHARE)) {
+                IconButton(onClick = onShare, modifier = Modifier.size(46.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_SHARE_24), contentDescription = "Share", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+            IconButton(onClick = onOpenCustomize, modifier = Modifier.size(46.dp)) {
+                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_CUSTOMIZE_24), contentDescription = "Customize", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        Row(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalArrangement = Arrangement.spacedBy(26.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(shape = CircleShape, color = Color(0x9911141B), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))) {
+                IconButton(onClick = { onSkipRelative(-seekStepSec) }, modifier = Modifier.size(52.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-${seekStepSec}s", tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+            }
+            Surface(shape = CircleShape, color = accent, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f))) {
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(64.dp)) {
+                    Icon(
+                        uhIconPainter(if (isPlaying) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24),
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+            }
+            Surface(shape = CircleShape, color = Color(0x9911141B), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))) {
+                IconButton(onClick = { onSkipRelative(seekStepSec) }, modifier = Modifier.size(52.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+${seekStepSec}s", tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD4000000))))
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            val dur = durationMs.coerceAtLeast(1L)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(formatPlayerTime(shownPosMs), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = (shownPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = onScrubChange,
+                    onValueChangeFinished = onScrubFinish,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                    ),
+                )
+                Text(formatPlayerTime(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (customConfig.isVisible(PlayerBtnId.QUALITY)) {
+                        val qualityLabel = if (isAutoQuality) "Auto"
+                        else qualities.firstOrNull { it.selected }?.let { if (it.height > 0) "${it.height}p" else "HD" } ?: "Quality"
+                        GlassActionChip(label = qualityLabel, onClick = { onOpenSheet(PlayerSheetMode.QUALITY) })
+                    }
+                    if (customConfig.isVisible(PlayerBtnId.AUDIO)) {
+                        GlassActionChip(
+                            label = if (audioBoostPercent > 100) "Audio ${audioBoostPercent}%" else "Audio",
+                            onClick = { onOpenSheet(PlayerSheetMode.AUDIO) },
+                        )
+                    }
+                    if (customConfig.isVisible(PlayerBtnId.SUBTITLES)) {
+                        GlassActionChip(
+                            label = if (subtitleConfig.localLabel.isNotBlank() || subtitleTracks.any { it.selected }) "CC On" else "CC",
+                            onClick = { onOpenSheet(PlayerSheetMode.SUBTITLES) },
+                        )
+                    }
+                    if (customConfig.isVisible(PlayerBtnId.ASPECT)) {
+                        GlassActionChip(label = aspectMode.replaceFirstChar { it.uppercase() }, onClick = onCycleAspect)
+                    }
+                    if (customConfig.isVisible(PlayerBtnId.SPEED_TOOLS)) {
+                        GlassActionChip(label = "${playbackSpeed}x", onClick = { onOpenSheet(PlayerSheetMode.TOOLS) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (customConfig.isVisible(PlayerBtnId.MUTE)) {
+                        IconButton(onClick = onToggleMute, modifier = Modifier.size(44.dp)) {
+                            Icon(
+                                uhIconPainter(if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24),
+                                contentDescription = "Mute",
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                    if (customConfig.isVisible(PlayerBtnId.LOCK)) {
+                        IconButton(onClick = onLockScreen, modifier = Modifier.size(44.dp)) {
+                            Icon(uhIconPainter(UhIconId.UH_IC_LOCK_OPEN), contentDescription = "Lock", tint = Color.White, modifier = Modifier.size(19.dp))
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        PlayerModalHost(
-            activeSheet = activeSheet,
+// --- Section: PlayerStatusBadges ---
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
+    accent: Color,
+    errorMessage: String?,
+    streamUrl: String,
+    isHoldBoosting: Boolean,
+    holdBoostSpeed: Float,
+    isHorizontalSeeking: Boolean,
+    horizSeekBaseMs: Long,
+    horizSeekTargetMs: Long,
+    gaugeMode: GaugeMode,
+    gaugePercent: Int,
+    hudBadge: String?,
+) {
+    if (errorMessage != null) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xDD11141B),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+            modifier = Modifier.padding(24.dp),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Playback Error", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Spacer(Modifier.height(6.dp))
+                Text(errorMessage, color = Color.White.copy(alpha = 0.78f), fontSize = 12.sp, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(10.dp))
+                Text(streamUrl.take(80), color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    if (isHoldBoosting) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xDD11141B),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 18.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                Text("${holdBoostSpeed}x Speed", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+    if (isHorizontalSeeking) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xDD11141B),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(formatPlayerTime(horizSeekTargetMs), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(UhPlayerMathHelper.formatSeekDelta(horizSeekTargetMs - horizSeekBaseMs), color = accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+            }
+        }
+    }
+    if (gaugeMode != GaugeMode.NONE && !isHorizontalSeeking) {
+        VerticalGestureGauge(
+            mode = gaugeMode,
+            percent = gaugePercent,
             accent = accent,
-            currentPosMs = player.currentPosition.coerceAtLeast(0L),
-            playbackSpeed = playbackSpeed,
-            zoomScale = zoomScale,
-            qualities = qualities,
-            isAutoQuality = isAutoQuality,
-            audioTracks = audioTracks,
-            subtitleTracks = subtitleTracks,
-            subtitleConfig = subtitleConfig,
-            audioBoostEnabled = audioBoostEnabled,
-            audioBoostPercent = audioBoostPercent,
-            sleepTimer = sleepTimer,
-            abLoop = abLoop,
-            onDismiss = { activeSheet = PlayerSheetMode.NONE },
-            onSelectQuality = onSelectQuality,
-            onSelectTrack = onSelectTrack,
-            onLoadLocalSubtitle = onLoadLocalSubtitle,
-            onClearLocalSubtitle = onClearLocalSubtitle,
-            onUpdateSubtitleConfig = onUpdateSubtitleConfig,
-            onSetAudioBoostPercent = onSetAudioBoostPercent,
-            onSetSpeed = onSetSpeed,
-            onSetAbPointA = onSetAbPointA,
-            onSetAbPointB = onSetAbPointB,
-            onClearAbLoop = onClearAbLoop,
-            onSetZoomScale = onSetZoomScale,
-            onSelectSleepTimer = onSelectSleepTimer,
-            onOpenCustomize = { showCustomizeDialog = true },
+            modifier = Modifier
+                .align(if (gaugeMode == GaugeMode.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 24.dp),
         )
-
-        if (showCustomizeDialog) {
-            PlayerCustomizeDialog(
-                initialConfig = customConfig,
-                onSave = { updated ->
-                    onSaveCustomConfig(updated)
-                    showCustomizeDialog = false
-                },
-                onDismiss = { showCustomizeDialog = false },
+    }
+    if (hudBadge != null && !isHorizontalSeeking && gaugeMode == GaugeMode.NONE) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xDD11141B),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        ) {
+            Text(
+                text = hudBadge,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
             )
         }
     }

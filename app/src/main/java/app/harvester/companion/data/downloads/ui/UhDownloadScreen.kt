@@ -97,7 +97,7 @@ fun UhDownloadScreen(
                     text = { Text(stringResource(R.string.download_delete_multi_select_dialog_confirmation)) },
                     confirmButton = {
                         TextButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.AddPendingDeletionSet(dialog.items, true)) }) {
-                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.error)
+                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.onSurface)
                         }
                     },
                     dismissButton = {
@@ -115,7 +115,7 @@ fun UhDownloadScreen(
                     text = { Text(stringResource(R.string.download_delete_multi_select_dialog_confirmation)) },
                     confirmButton = {
                         TextButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.ConfirmMultiSelectDelete(dialog.items)) }) {
-                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.error)
+                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.onSurface)
                         }
                     },
                     dismissButton = {
@@ -172,7 +172,7 @@ fun UhDownloadScreen(
                                     Icon(
                                         painter = uhIconPainter(UhIconId.UH_IC_DELETE_24),
                                         contentDescription = stringResource(R.string.download_delete_selected_description),
-                                        tint = MaterialTheme.colorScheme.error
+                                        tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }

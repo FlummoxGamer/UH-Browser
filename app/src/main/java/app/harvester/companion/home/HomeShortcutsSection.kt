@@ -314,7 +314,7 @@ private fun EditRemovePopup(
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         DropdownMenuItem(
-            text = { Text("Remove", color = MaterialTheme.colorScheme.error, fontSize = 15.sp) },
+            text = { Text("Remove", color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp) },
             onClick = onRemove,
             modifier = Modifier.padding(horizontal = 8.dp),
         )

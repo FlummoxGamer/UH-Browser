@@ -174,7 +174,7 @@ class PrivacyGuardActivity : AppCompatActivity() {
                                     showResetStatsDialog = false
                                 },
                             ) {
-                                Text("Reset", color = MaterialTheme.colorScheme.error)
+                                Text("Reset", color = MaterialTheme.colorScheme.onSurface)
                             }
                         },
                         dismissButton = {

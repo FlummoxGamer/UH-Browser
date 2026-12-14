@@ -203,7 +203,7 @@ fun UHSearchEnginePicker(onDismiss: () -> Unit, onSelect: () -> Unit) {
                                 Icon(
                                     painter = uhIconPainter(id = UhIconId.UH_IC_DELETE_24),
                                     contentDescription = "Delete engine",
-                                    tint = MaterialTheme.colorScheme.error,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }

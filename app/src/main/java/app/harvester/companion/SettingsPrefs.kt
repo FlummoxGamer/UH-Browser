@@ -95,6 +95,26 @@ object SettingsPrefs {
                 editor.putBoolean(K_VIDEO_PREFER_NATIVE_PIP, false)
             }
         }
+        if (currentVer < 6) {
+            editor.putBoolean(K_VIDEO_FS_OVERLAY, false)
+            editor.putBoolean(K_VIDEO_PREFER_NATIVE_PIP, false)
+            if (!prefs.getBoolean(K_USER_TOUCHED_SWIPE_BR_VOL, false)) {
+                editor.putBoolean(K_VIDEO_GESTURE_SWIPE_BR_VOL, true)
+            }
+            if (!prefs.getBoolean(K_USER_TOUCHED_SUB_BG_STYLE, false)) {
+                editor.putString(K_VIDEO_SUB_BG_STYLE, "none")
+            }
+            val oldPreset = prefs.getString(K_VIDEO_PLAYER_PRESET, "").orEmpty().lowercase()
+            if (oldPreset == "cinema") {
+                editor.putString(K_VIDEO_PLAYER_PRESET, "standard")
+            } else if (oldPreset == "power") {
+                editor.putString(K_VIDEO_PLAYER_PRESET, "pro")
+            }
+            val oldTimeout = prefs.getInt(K_VIDEO_HUD_TIMEOUT_MS, 3000)
+            if (oldTimeout > 5000) {
+                editor.putInt(K_VIDEO_HUD_TIMEOUT_MS, 3000)
+            }
+        }
         editor.putInt(K_DEFAULTS_MIGRATION_VER, CURRENT_DEFAULTS_MIGRATION_VER)
         editor.apply()
     }
@@ -188,6 +208,7 @@ object SettingsPrefs {
         if (key == K_SWIPE_FULLSCREEN) edit.putBoolean(K_USER_TOUCHED_SWIPE_FULLSCREEN, true)
         if (key == K_VIDEO_FS_OVERLAY) edit.putBoolean(K_USER_TOUCHED_VIDEO_FS_OVERLAY, true)
         if (key == K_VIDEO_PREFER_NATIVE_PIP) edit.putBoolean(K_USER_TOUCHED_VIDEO_NATIVE_PIP, true)
+        if (key == K_VIDEO_GESTURE_SWIPE_BR_VOL) edit.putBoolean(K_USER_TOUCHED_SWIPE_BR_VOL, true)
         edit.apply()
         when (key) {
             K_AUTO_HIDE_BAR -> _autoHideBarFlow.value = v
@@ -224,7 +245,9 @@ object SettingsPrefs {
         p(ctx).getString(key, def) ?: def
 
     fun setString(ctx: Context, key: String, v: String) {
-        p(ctx).edit().putString(key, v).apply()
+        val edit = p(ctx).edit().putString(key, v)
+        if (key == K_VIDEO_SUB_BG_STYLE) edit.putBoolean(K_USER_TOUCHED_SUB_BG_STYLE, true)
+        edit.apply()
         if (key == "custom_download_uri") {
             _customDownloadUriFlow.value = v
         }
@@ -252,15 +275,16 @@ object SettingsPrefs {
     const val K_VIDEO_DEFAULT_ASPECT = "video_default_aspect_mode" // "fit" | "fill" | "stretch"
     const val K_VIDEO_SEEK_STEP_SEC = "video_seek_step_sec" // 5 | 10 | 15 | 30
     const val K_VIDEO_HOLD_BOOST_SPEED = "video_hold_boost_speed" // "1.5" | "2.0" | "2.5" | "3.0"
-    const val K_VIDEO_HUD_TIMEOUT_MS = "video_hud_timeout_ms" // 2000 | 3500 | 5000 | 8000
-    const val K_VIDEO_PLAYER_PRESET = "video_player_preset" // "cinema" | "minimal" | "power" | "custom"
+    const val K_VIDEO_HUD_TIMEOUT_MS = "video_hud_timeout_ms" // 0 (Never) | 2000 | 3000 | 4000 | 5000
+    const val K_VIDEO_PLAYER_PRESET = "video_player_preset" // "standard" | "minimal" | "pro" | "custom"
     const val K_VIDEO_PLAYER_HIDDEN_BTNS = "video_player_hidden_btns"
     const val K_VIDEO_EDGE_ASSISTANT = "video_edge_media_assistant"
+    const val K_VIDEO_TOOLBAR_HIDDEN_HOSTS = "video_toolbar_hidden_hosts"
     const val K_VIDEO_RESUME_MEMORY = "video_resume_memory_enabled"
     const val K_VIDEO_RESUME_MAP_JSON = "video_resume_positions_json"
     const val K_VIDEO_AUDIO_BOOST_ENABLED = "video_audio_boost_enabled"
     const val K_VIDEO_SUB_FONT_SCALE = "video_subtitle_font_scale" // 70..180
-    const val K_VIDEO_SUB_BG_STYLE = "video_subtitle_bg_style" // "pill" | "shadow" | "solid" | "none"
+    const val K_VIDEO_SUB_BG_STYLE = "video_subtitle_bg_style" // "none" | "shadow" | "pill" | "solid"
     const val K_VIDEO_PREFER_NATIVE_PIP = "video_prefer_native_pip"
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
@@ -582,13 +606,15 @@ object SettingsPrefs {
     const val K_PULL_TO_REFRESH = "pull_to_refresh"
 
     const val K_DEFAULTS_MIGRATION_VER = "defaults_migration_ver"
-    const val CURRENT_DEFAULTS_MIGRATION_VER = 5
+    const val CURRENT_DEFAULTS_MIGRATION_VER = 6
     private const val K_USER_TOUCHED_AUTO_HIDE = "user_touched_auto_hide_bar"
     private const val K_USER_TOUCHED_SWIPE_FULLSCREEN = "user_touched_swipe_fullscreen"
     private const val K_USER_TOUCHED_DOH = "user_touched_doh"
     private const val K_USER_TOUCHED_WEB_DARK_IMMEDIATE = "user_touched_web_dark_immediate"
     private const val K_USER_TOUCHED_VIDEO_FS_OVERLAY = "user_touched_video_fs_overlay"
     private const val K_USER_TOUCHED_VIDEO_NATIVE_PIP = "user_touched_video_native_pip"
+    private const val K_USER_TOUCHED_SWIPE_BR_VOL = "user_touched_swipe_br_vol"
+    private const val K_USER_TOUCHED_SUB_BG_STYLE = "user_touched_sub_bg_style"
 
     const val K_SEARCH_SUGGESTIONS = "search_suggestions"
     const val K_SEARCH_SUGGESTIONS_PRIVATE = "search_suggestions_private"
