@@ -362,6 +362,7 @@ class HomeActivity : AppCompatActivity() {
                     ev = ev,
                     isHtml5Fullscreen = true,
                     isInPipMode = false,
+                    onCancelUnderlyingTouch = { cancelEv -> super.dispatchTouchEvent(cancelEv) },
                 )
             ) {
                 return true
@@ -460,8 +461,8 @@ class HomeActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM && ::pipController.isInitialized) {
             if (pipState.isTransitioningToPip) {
                 isInPipMode = true
-                pipController.onPipTransitioning(true)
             }
+            pipController.onPipTransitioning(pipState.isTransitioningToPip)
         }
     }
 

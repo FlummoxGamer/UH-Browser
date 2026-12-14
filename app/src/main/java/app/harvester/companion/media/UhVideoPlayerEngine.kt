@@ -7,7 +7,6 @@ import android.app.RemoteAction
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -73,6 +72,7 @@ internal data class ResolvedPlayerSource(
     val uri: Uri,
     val sourceKey: String,
     val title: String,
+    val hasExplicitTitle: Boolean,
     val isLocalFile: Boolean,
     val headersJson: String,
     val subtitleUrls: List<String>,
@@ -87,7 +87,7 @@ internal data class ResolvedPlayerSource(
 internal object UhVideoPlayerIntentHelper {
     private val ALLOWED_SCHEMES = setOf("content", "file", "http", "https")
 
-    fun resolveFromIntent(context: Context, intent: Intent?): ResolvedPlayerSource? {
+    fun resolveFromIntent(intent: Intent?): ResolvedPlayerSource? {
         if (intent == null) return null
         val extraUrl = intent.getStringExtra(UhVideoPlayerActivity.EXTRA_URL).orEmpty().trim()
         val rawUri: Uri = when {
@@ -100,11 +100,15 @@ internal object UhVideoPlayerIntentHelper {
 
         val isLocal = scheme == "content" || scheme == "file"
         val explicitTitle = intent.getStringExtra(UhVideoPlayerActivity.EXTRA_TITLE).orEmpty().trim()
-        val resolvedTitle = explicitTitle.ifBlank { resolveDisplayTitle(context, rawUri) }.ifBlank { "UH Player" }
+        // Instant non-blocking title fallback; ContentResolver DISPLAY_NAME resolves asynchronously on IO.
+        val quickTitle = explicitTitle.ifBlank {
+            rawUri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+        }.ifBlank { "UH Player" }
         return ResolvedPlayerSource(
             uri = rawUri,
             sourceKey = rawUri.toString(),
-            title = resolvedTitle,
+            title = quickTitle,
+            hasExplicitTitle = explicitTitle.isNotBlank(),
             isLocalFile = isLocal,
             headersJson = intent.getStringExtra(UhVideoPlayerActivity.EXTRA_HEADERS_JSON).orEmpty(),
             subtitleUrls = intent.getStringArrayListExtra(UhVideoPlayerActivity.EXTRA_SUBTITLE_URLS).orEmpty(),
@@ -115,7 +119,7 @@ internal object UhVideoPlayerIntentHelper {
         )
     }
 
-    fun resolveDisplayTitle(context: Context, uri: Uri): String {
+    fun resolveDisplayTitleAsync(context: Context, uri: Uri): String {
         if (uri.scheme.equals("content", ignoreCase = true)) {
             val queried = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -200,8 +204,7 @@ internal object UhVideoPlayerIntentHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val allowAuto = isPlaying && SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)
             builder.setAutoEnterEnabled(allowAuto)
-            // Keep seamless resize disabled for hardware SurfaceView to prevent black PiP frames.
-            builder.setSeamlessResizeEnabled(false)
+            builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }
@@ -389,55 +392,6 @@ object UhPlaybackResumeStore {
     }
 }
 
-// --- Section: AudioBoostController ---
-
-internal class UhAudioBoostController {
-    private var enhancer: LoudnessEnhancer? = null
-    private var attachedSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-    private var currentPercent: Int = 100
-
-    fun attach(audioSessionId: Int) {
-        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
-        if (attachedSessionId == audioSessionId && enhancer != null) {
-            applyPercent(currentPercent)
-            return
-        }
-        release()
-        attachedSessionId = audioSessionId
-        runCatching {
-            enhancer = LoudnessEnhancer(audioSessionId).also {
-                it.setTargetGain(percentToMillibels(currentPercent))
-                it.enabled = currentPercent > 100
-            }
-        }.onFailure {
-            enhancer = null
-        }
-    }
-
-    fun applyPercent(percent: Int) {
-        currentPercent = percent.coerceIn(100, 200)
-        val fx = enhancer ?: return
-        runCatching {
-            val mb = percentToMillibels(currentPercent)
-            fx.setTargetGain(mb)
-            fx.enabled = currentPercent > 100
-        }
-    }
-
-    fun release() {
-        runCatching { enhancer?.release() }
-        enhancer = null
-        attachedSessionId = C.AUDIO_SESSION_ID_UNSET
-    }
-
-    companion object {
-        fun percentToMillibels(percent: Int): Int {
-            val clamped = percent.coerceIn(100, 200)
-            return ((clamped - 100) * 10)
-        }
-    }
-}
-
 // --- Section: PlayerTrackAndMathHelpers ---
 
 object UhPlayerMathHelper {
@@ -470,9 +424,20 @@ object UhPlayerMathHelper {
         return String.format(java.util.Locale.US, "%s%.1fs", sign, sec)
     }
 
+    fun formatDelayMs(delayMs: Long): String {
+        val sign = if (delayMs > 0L) "+" else ""
+        return "${sign}${delayMs} ms"
+    }
+
     fun formatZoomScale(scale: Float): String {
         val rounded = (scale * 10f).roundToInt() / 10f
         return String.format(java.util.Locale.US, "%.1fx", rounded)
+    }
+
+    fun formatSpeed(speed: Float): String {
+        val rounded = (speed * 100f).roundToInt() / 100f
+        val num = String.format(java.util.Locale.US, "%.2f", rounded).trimEnd('0').trimEnd('.')
+        return if (num.contains('.')) "${num}x" else "${num}.0x"
     }
 }
 

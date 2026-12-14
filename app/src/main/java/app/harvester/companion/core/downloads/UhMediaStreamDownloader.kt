@@ -2,22 +2,14 @@ package app.harvester.companion.core.downloads
 
 import android.content.Context
 import android.widget.Toast
-import app.harvester.companion.UHLog
 import app.harvester.companion.core.network.UhHttpClient
 import app.harvester.companion.media.UhDetectedStream
 import app.harvester.companion.media.UhMediaSnapshot
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
-import java.io.File
-import java.io.IOException
-import java.io.OutputStream
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +30,22 @@ data class UhStreamQualityVariant(
     val mime: String = "video/mp4",
     val referer: String = "",
     val headers: Map<String, String> = emptyMap(),
+    val pairedAudioUrl: String = "",
+    val dashVideoRepId: String = "",
+    val dashAudioRepId: String = "",
+    val contentLength: Long = 0L,
+    val formatBadge: String = "MP4",
+) {
+    val isAudioTrack: Boolean get() = kind == "audio" || kind == "audio_extract"
+}
+
+internal data class UhStreamTaskMeta(
+    val kind: String,
+    val pairedAudioUrl: String = "",
+    val dashVideoRepId: String = "",
+    val dashAudioRepId: String = "",
+    val referer: String = "",
+    val headers: Map<String, String> = emptyMap(),
 )
 
 // --- Section: ProactiveStreamSnifferCacheAndProber ---
@@ -55,6 +63,7 @@ object UhMediaStreamDownloader {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val capturedHeadersCache = ConcurrentHashMap<String, Map<String, String>>()
     private val prefetchedVariantsCache = ConcurrentHashMap<String, CachedPrefetch>()
+    private val selectedTaskMetaCache = ConcurrentHashMap<String, UhStreamTaskMeta>()
     private val inFlightPrefetches = ConcurrentHashMap.newKeySet<String>()
 
     private val probeClient by lazy {
@@ -84,6 +93,25 @@ object UhMediaStreamDownloader {
         }?.value.orEmpty()
     }
 
+    internal fun registerSelectedVariant(variant: UhStreamQualityVariant) {
+        if (variant.headers.isNotEmpty()) {
+            recordCapturedHeaders(variant.url, variant.headers)
+        }
+        if (selectedTaskMetaCache.size >= MAX_CACHE_ENTRIES) {
+            selectedTaskMetaCache.clear()
+        }
+        selectedTaskMetaCache[variant.url] = UhStreamTaskMeta(
+            kind = variant.kind,
+            pairedAudioUrl = variant.pairedAudioUrl,
+            dashVideoRepId = variant.dashVideoRepId,
+            dashAudioRepId = variant.dashAudioRepId,
+            referer = variant.referer,
+            headers = variant.headers,
+        )
+    }
+
+    internal fun taskMetaFor(url: String): UhStreamTaskMeta? = selectedTaskMetaCache[url]
+
     fun isHlsStream(url: String, contentType: String? = null): Boolean {
         val lowerUrl = url.lowercase(Locale.ROOT)
         val lowerMime = contentType.orEmpty().lowercase(Locale.ROOT)
@@ -99,13 +127,11 @@ object UhMediaStreamDownloader {
     fun requiresRemuxDownload(url: String, contentType: String? = null): Boolean {
         val mime = contentType.orEmpty().lowercase(Locale.ROOT)
         if (mime == "audio/x-uh-extract-m4a") return true
+        val metaKind = selectedTaskMetaCache[url]?.kind
+        if (metaKind == "hls" || metaKind == "dash" || metaKind == "audio_extract") return true
         return isHlsStream(url, contentType) || isDashStream(url, contentType)
     }
 
-    /**
-     * Proactively parses detected HLS/DASH manifests in the background while the video plays
-     * so tapping Download renders all resolutions & audio choices instantaneously.
-     */
     fun prefetchStreamAsync(stream: UhDetectedStream) {
         if (stream.url.isBlank()) return
         if (stream.headers.isNotEmpty()) {
@@ -127,6 +153,7 @@ object UhMediaStreamDownloader {
                     mime = if (kind == "dash") "application/dash+xml" else "application/vnd.apple.mpegurl",
                     referer = stream.referer.ifBlank { stream.pageUrl },
                     headers = stream.headers,
+                    formatBadge = if (kind == "dash") "DASH" else "HLS",
                 )
                 val parsed = when (kind) {
                     "hls" -> runCatching { fetchAndParseHlsVariants(baseVariant, stream.pageUrl) }.getOrDefault(emptyList())
@@ -155,7 +182,7 @@ object UhMediaStreamDownloader {
         if (rawCandidates.isEmpty()) {
             Toast.makeText(
                 context,
-                "No downloadable MP4, WebM, HLS, or DASH stream found yet",
+                "No downloadable video or audio stream detected on this page yet",
                 Toast.LENGTH_SHORT,
             ).show()
             return
@@ -228,27 +255,55 @@ object UhMediaStreamDownloader {
         else -> "mp4"
     }
 
+    internal suspend fun executeStreamDownload(
+        context: Context,
+        initialState: DownloadState,
+        shouldUseScopedStorage: Boolean,
+        uhWriter: UhDownloadFileWriter,
+        isCancelledOrPaused: () -> Boolean,
+        onStateUpdate: (DownloadState) -> Unit,
+        onPostNotification: (DownloadState, Boolean) -> Unit,
+        onCompleted: (DownloadState, Long) -> Unit,
+    ) {
+        UhStreamDownloadEngine.executeStreamDownload(
+            context = context,
+            initialState = initialState,
+            shouldUseScopedStorage = shouldUseScopedStorage,
+            uhWriter = uhWriter,
+            isCancelledOrPaused = isCancelledOrPaused,
+            onStateUpdate = onStateUpdate,
+            onPostNotification = onPostNotification,
+            onCompleted = onCompleted,
+        )
+    }
+
+    // --- Section: CandidateCollectionAndSorting ---
+
     private fun mergeAndAppendAudioOption(list: List<UhStreamQualityVariant>): List<UhStreamQualityVariant> {
         val sorted = list
-            .distinctBy { "${it.kind}|${it.url}|${it.height}" }
+            .distinctBy { "${it.kind}|${it.url}|${it.height}|${it.dashVideoRepId}|${it.dashAudioRepId}" }
             .sortedWith(
-                compareBy<UhStreamQualityVariant> { if (it.kind == "audio" || it.kind == "audio_extract") 1 else 0 }
+                compareBy<UhStreamQualityVariant> { if (it.isAudioTrack) 1 else 0 }
                     .thenByDescending { it.height }
-                    .thenByDescending { it.bandwidthBps },
+                    .thenByDescending { it.bandwidthBps }
+                    .thenByDescending { it.contentLength },
             )
             .toMutableList()
-        val hasAudio = sorted.any { it.kind == "audio" || it.kind == "audio_extract" }
-        val primaryVideo = sorted.firstOrNull { it.kind == "video" || it.kind == "hls" || it.kind == "dash" }
+
+        val hasAudio = sorted.any { it.isAudioTrack }
+        val primaryVideo = sorted.firstOrNull { !it.isAudioTrack }
         if (!hasAudio && primaryVideo != null) {
             sorted.add(
                 UhStreamQualityVariant(
                     id = UUID.randomUUID().toString(),
-                    label = "Audio Only • M4A",
-                    url = primaryVideo.url,
+                    label = "Extract Audio Track",
+                    url = primaryVideo.pairedAudioUrl.ifBlank { primaryVideo.url },
                     kind = "audio_extract",
                     mime = "audio/x-uh-extract-m4a",
                     referer = primaryVideo.referer,
                     headers = primaryVideo.headers,
+                    dashAudioRepId = primaryVideo.dashAudioRepId,
+                    formatBadge = "M4A",
                 ),
             )
         }
@@ -261,27 +316,39 @@ object UhMediaStreamDownloader {
         return when {
             kindHint == "hls" || low.contains(".m3u8") || m.contains("mpegurl") -> "hls"
             kindHint == "dash" || low.contains(".mpd") || m.contains("dash+xml") -> "dash"
-            kindHint == "audio" || m.startsWith("audio/") || low.contains(".m4a") || low.contains(".mp3") -> "audio"
+            kindHint == "audio" || m.startsWith("audio/") || low.contains(".m4a") || low.contains(".mp3") || low.contains(".ogg") -> "audio"
             else -> "video"
         }
     }
 
     private fun collectStreamCandidates(media: UhMediaSnapshot, pageUrl: String): List<UhStreamQualityVariant> {
         val out = ArrayList<UhStreamQualityVariant>()
-        fun addIfHttp(url: String, kindHint: String, referer: String, mime: String, headers: Map<String, String>) {
+        fun addIfHttp(
+            url: String,
+            kindHint: String,
+            referer: String,
+            mime: String,
+            contentLength: Long,
+            headers: Map<String, String>,
+        ) {
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
             if (headers.isNotEmpty()) recordCapturedHeaders(url, headers)
             val kind = classifyKind(url, kindHint, mime)
+            val badge = when (kind) {
+                "hls" -> "HLS"
+                "dash" -> "DASH"
+                "audio" -> extensionForUrl(url).uppercase(Locale.ROOT)
+                else -> if (url.contains(".webm", true) || mime.contains("webm", true)) "WEBM" else "MP4"
+            }
             val label = when {
-                kind == "hls" -> "HLS Stream (Auto)"
-                kind == "dash" -> "DASH Stream (Auto)"
-                kind == "audio" -> "Audio Track (${extensionForUrl(url).uppercase(Locale.ROOT)})"
+                kind == "hls" -> "Adaptive Video Stream"
+                kind == "dash" -> "Adaptive Video Stream"
+                kind == "audio" -> "Original Audio"
                 url.contains("2160", true) -> "2160p Video"
                 url.contains("1080", true) -> "1080p Video"
                 url.contains("720", true) -> "720p Video"
                 url.contains("480", true) -> "480p Video"
-                url.contains(".webm", true) || mime.contains("webm", true) -> "WebM Video"
-                else -> "Original Video (${if (media.videoHeight > 0) "${media.videoHeight}p" else "Direct"})"
+                else -> if (media.videoHeight > 0) "${media.videoHeight}p Video" else "Original Video"
             }
             out.add(
                 UhStreamQualityVariant(
@@ -294,26 +361,28 @@ object UhMediaStreamDownloader {
                         "hls" -> "application/vnd.apple.mpegurl"
                         "dash" -> "application/dash+xml"
                         "audio" -> mime.ifBlank { "audio/mp4" }
-                        else -> mime.ifBlank { if (url.contains(".webm", true)) "video/webm" else "video/mp4" }
+                        else -> mime.ifBlank { if (badge == "WEBM") "video/webm" else "video/mp4" }
                     },
                     referer = referer.ifBlank { pageUrl },
                     headers = headers,
+                    contentLength = contentLength,
+                    formatBadge = badge,
                 ),
             )
         }
 
         if (media.streamUrl.isNotBlank()) {
-            addIfHttp(media.streamUrl, "", pageUrl, "", capturedHeadersFor(media.streamUrl))
+            addIfHttp(media.streamUrl, "", pageUrl, "", 0L, capturedHeadersFor(media.streamUrl))
         }
         media.detectedStreams.asReversed().forEach { s ->
-            addIfHttp(s.url, s.kind, s.referer, s.mime, s.headers)
+            addIfHttp(s.url, s.kind, s.referer, s.mime, s.contentLength, s.headers)
         }
         return out.distinctBy { it.url }
     }
 
     private fun extensionForUrl(url: String): String = when {
         url.contains(".mp3", true) -> "mp3"
-        url.contains(".ogg", true) -> "ogg"
+        url.contains(".ogg", true) || url.contains(".opus", true) -> "ogg"
         url.contains(".webm", true) -> "webm"
         else -> "m4a"
     }
@@ -328,30 +397,48 @@ object UhMediaStreamDownloader {
     ): List<UhStreamQualityVariant> {
         val lines = playlistText.replace("\r\n", "\n").split('\n')
         val out = ArrayList<UhStreamQualityVariant>()
+        val audioGroups = LinkedHashMap<String, String>()
+        var defaultAudioUrl = ""
+
+        // Pass 1: Collect #EXT-X-MEDIA audio renditions and group mappings
+        for (raw in lines) {
+            val line = raw.trim()
+            if (!line.startsWith("#EXT-X-MEDIA:", ignoreCase = true) ||
+                !line.contains("TYPE=AUDIO", ignoreCase = true)
+            ) {
+                continue
+            }
+            val uri = Regex("""URI="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+            val resolved = uri?.let { resolveRelativeUrl(masterUrl, it) } ?: continue
+            val groupId = Regex("""GROUP-ID="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1).orEmpty()
+            val name = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                .orEmpty().ifBlank { "Audio Track" }
+            val isDefault = line.contains("DEFAULT=YES", ignoreCase = true)
+            if (groupId.isNotBlank() && (!audioGroups.containsKey(groupId) || isDefault)) {
+                audioGroups[groupId] = resolved
+            }
+            if (defaultAudioUrl.isBlank() || isDefault) defaultAudioUrl = resolved
+            if (headers.isNotEmpty()) recordCapturedHeaders(resolved, headers)
+            out.add(
+                UhStreamQualityVariant(
+                    id = UUID.randomUUID().toString(),
+                    label = name,
+                    url = resolved,
+                    kind = "audio_extract",
+                    mime = "audio/x-uh-extract-m4a",
+                    referer = referer,
+                    headers = headers,
+                    formatBadge = "M4A",
+                ),
+            )
+        }
+
+        // Pass 2: Collect #EXT-X-STREAM-INF video variants with paired audio track URL
         var pendingInf: String? = null
         for (raw in lines) {
             val line = raw.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#EXT-X-MEDIA:", ignoreCase = true) && line.contains("TYPE=AUDIO", ignoreCase = true)) {
-                val uri = Regex("""URI="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
-                val resolved = uri?.let { resolveRelativeUrl(masterUrl, it) }
-                if (resolved != null) {
-                    val name = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
-                        .orEmpty().ifBlank { "Audio" }
-                    if (headers.isNotEmpty()) recordCapturedHeaders(resolved, headers)
-                    out.add(
-                        UhStreamQualityVariant(
-                            id = UUID.randomUUID().toString(),
-                            label = "Audio Only • $name (M4A)",
-                            url = resolved,
-                            kind = "audio_extract",
-                            mime = "audio/x-uh-extract-m4a",
-                            referer = referer,
-                            headers = headers,
-                        ),
-                    )
-                }
-            } else if (line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) {
+            if (line.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) {
                 pendingInf = line
             } else if (pendingInf != null && !line.startsWith('#')) {
                 val attrs = pendingInf
@@ -363,13 +450,13 @@ object UhMediaStreamDownloader {
                 val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(attrs)
                 val width = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 val height = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
-                val name = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE)
-                    .find(attrs)?.groupValues?.getOrNull(1).orEmpty()
-                val label = buildQualityLabel(height, name, bw, "HLS Variant")
+                val name = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                val audioGroup = Regex("""AUDIO="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                val pairedAudio = audioGroups[audioGroup] ?: defaultAudioUrl
                 out.add(
                     UhStreamQualityVariant(
                         id = UUID.randomUUID().toString(),
-                        label = label,
+                        label = buildQualityLabel(height, name, "HLS Video"),
                         url = resolvedUrl,
                         width = width,
                         height = height,
@@ -378,6 +465,8 @@ object UhMediaStreamDownloader {
                         mime = "application/vnd.apple.mpegurl",
                         referer = referer,
                         headers = headers,
+                        pairedAudioUrl = pairedAudio,
+                        formatBadge = "HLS",
                     ),
                 )
             }
@@ -391,78 +480,106 @@ object UhMediaStreamDownloader {
         referer: String,
         headers: Map<String, String> = emptyMap(),
     ): List<UhStreamQualityVariant> {
-        // Skip DRM-encrypted MPD manifests cleanly.
         if (mpdXml.contains("<ContentProtection", ignoreCase = true) &&
             (mpdXml.contains("cenc", true) || mpdXml.contains("edef8ba9", true) || mpdXml.contains("widevine", true))
         ) {
             return emptyList()
         }
-        val out = ArrayList<UhStreamQualityVariant>()
+        val audioCandidates = ArrayList<UhStreamQualityVariant>()
+        val videoCandidates = ArrayList<UhStreamQualityVariant>()
+        val adaptRegex = Regex("""<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>""", RegexOption.IGNORE_CASE)
         val repRegex = Regex("""<Representation\b([^>]*)>([\s\S]*?)</Representation>""", RegexOption.IGNORE_CASE)
-        for (m in repRegex.findAll(mpdXml)) {
-            val attrs = m.groupValues[1]
-            val body = m.groupValues[2]
-            val bw = Regex("""bandwidth="(\d+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-            val w = Regex("""width="(\d+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            val h = Regex("""height="(\d+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-            val mime = Regex("""mimeType="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1).orEmpty()
-            val baseUrlMatch = Regex("""<BaseURL[^>]*>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE).find(body)?.groupValues?.getOrNull(1)?.trim()
-            val targetUrl = baseUrlMatch?.let { resolveRelativeUrl(manifestUrl, it) } ?: manifestUrl
-            if (headers.isNotEmpty()) recordCapturedHeaders(targetUrl, headers)
+        val adaptMatches = adaptRegex.findAll(mpdXml).toList()
+        val blocks = if (adaptMatches.isNotEmpty()) {
+            adaptMatches.map { it.groupValues[1] to it.groupValues[2] }
+        } else {
+            listOf("" to mpdXml)
+        }
 
-            val isDirectBase = baseUrlMatch != null && !targetUrl.contains(".mpd", true)
-            val isAudio = mime.startsWith("audio/", true) || (h == 0 && w == 0 && bw in 1L..260_000L)
-            if (isAudio) {
-                out.add(
-                    UhStreamQualityVariant(
-                        id = UUID.randomUUID().toString(),
-                        label = "Audio Only • ${if (bw > 0) "${bw / 1000L} kbps" else "M4A"}",
-                        url = targetUrl,
-                        bandwidthBps = bw,
-                        kind = if (isDirectBase) "audio" else "audio_extract",
-                        mime = if (isDirectBase) mime.ifBlank { "audio/mp4" } else "audio/x-uh-extract-m4a",
-                        referer = referer,
-                        headers = headers,
-                    ),
-                )
-            } else if (h > 0 || isDirectBase) {
-                out.add(
-                    UhStreamQualityVariant(
-                        id = UUID.randomUUID().toString(),
-                        label = buildQualityLabel(h, "", bw, "DASH Video"),
-                        url = targetUrl,
-                        width = w,
-                        height = h,
-                        bandwidthBps = bw,
-                        kind = if (isDirectBase) "video" else "dash",
-                        mime = if (isDirectBase) mime.ifBlank { "video/mp4" } else "application/dash+xml",
-                        referer = referer,
-                        headers = headers,
-                    ),
-                )
+        for ((adaptAttrs, adaptBody) in blocks) {
+            val adaptMime = Regex("""mimeType="([^"]+)"""", RegexOption.IGNORE_CASE).find(adaptAttrs)?.groupValues?.getOrNull(1).orEmpty()
+            val adaptType = Regex("""contentType="([^"]+)"""", RegexOption.IGNORE_CASE).find(adaptAttrs)?.groupValues?.getOrNull(1).orEmpty()
+            for (m in repRegex.findAll(adaptBody)) {
+                val attrs = m.groupValues[1]
+                val body = m.groupValues[2]
+                val repId = Regex("""id="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1).orEmpty()
+                val bw = Regex("""bandwidth="(\d+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val w = Regex("""width="(\d+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val h = Regex("""height="(\d+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val mime = Regex("""mimeType="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1).orEmpty().ifBlank { adaptMime }
+                val baseUrlRaw = Regex("""<BaseURL[^>]*>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE).find(body)?.groupValues?.getOrNull(1)?.trim()
+                val hasTemplate = body.contains("<SegmentTemplate", true) || adaptBody.contains("<SegmentTemplate", true)
+                val targetUrl = if (!hasTemplate && baseUrlRaw != null) {
+                    resolveRelativeUrl(manifestUrl, baseUrlRaw.replace("&amp;", "&")) ?: manifestUrl
+                } else {
+                    manifestUrl
+                }
+                if (headers.isNotEmpty()) recordCapturedHeaders(targetUrl, headers)
+                val isDirectBase = !hasTemplate && baseUrlRaw != null && !targetUrl.contains(".mpd", true)
+                val isAudio = mime.startsWith("audio/", true) || adaptType.equals("audio", true) || (h == 0 && w == 0 && bw in 1L..320_000L)
+                if (isAudio) {
+                    audioCandidates.add(
+                        UhStreamQualityVariant(
+                            id = UUID.randomUUID().toString(),
+                            label = if (bw > 0) "Audio Track (${bw / 1000L} kbps)" else "Audio Track",
+                            url = targetUrl,
+                            bandwidthBps = bw,
+                            kind = if (isDirectBase) "audio" else "audio_extract",
+                            mime = if (isDirectBase) mime.ifBlank { "audio/mp4" } else "audio/x-uh-extract-m4a",
+                            referer = referer,
+                            headers = headers,
+                            dashAudioRepId = repId,
+                            formatBadge = if (mime.contains("webm", true)) "WEBM" else "M4A",
+                        ),
+                    )
+                } else if (h > 0 || isDirectBase) {
+                    videoCandidates.add(
+                        UhStreamQualityVariant(
+                            id = UUID.randomUUID().toString(),
+                            label = buildQualityLabel(h, "", "DASH Video"),
+                            url = targetUrl,
+                            width = w,
+                            height = h,
+                            bandwidthBps = bw,
+                            kind = if (isDirectBase) "video" else "dash",
+                            mime = if (isDirectBase) mime.ifBlank { "video/mp4" } else "application/dash+xml",
+                            referer = referer,
+                            headers = headers,
+                            dashVideoRepId = repId,
+                            formatBadge = if (isDirectBase) (if (mime.contains("webm", true)) "WEBM" else "MP4") else "DASH",
+                        ),
+                    )
+                }
             }
         }
-        return out.distinctBy { "${it.height}_${it.kind}_${it.url}" }
+
+        val bestAudio = audioCandidates.maxByOrNull { it.bandwidthBps }
+        val pairedVideos = videoCandidates.map { v ->
+            if (bestAudio != null && v.url != bestAudio.url) {
+                v.copy(
+                    url = manifestUrl,
+                    kind = "dash",
+                    mime = "application/dash+xml",
+                    dashAudioRepId = bestAudio.dashAudioRepId,
+                    pairedAudioUrl = bestAudio.url,
+                    formatBadge = "DASH",
+                )
+            } else {
+                v
+            }
+        }
+        return (pairedVideos + audioCandidates).distinctBy { "${it.height}_${it.kind}_${it.url}_${it.dashVideoRepId}_${it.dashAudioRepId}" }
     }
 
-    private fun buildQualityLabel(height: Int, name: String, bw: Long, fallback: String): String {
-        val parts = buildList {
-            when {
-                height > 0 -> add("${height}p")
-                name.isNotBlank() -> add(name)
-                else -> add(fallback)
-            }
-            if (bw > 0L) {
-                val mbps = bw / 1_000_000.0
-                add(if (mbps >= 1.0) String.format(Locale.US, "%.1f Mbps", mbps) else "${bw / 1000L} kbps")
-            }
-        }
-        return parts.joinToString(" • ")
+    private fun buildQualityLabel(height: Int, name: String, fallback: String): String = when {
+        height > 0 -> "${height}p"
+        name.isNotBlank() -> name
+        else -> fallback
     }
 
     private fun fetchAndParseHlsVariants(hls: UhStreamQualityVariant, pageUrl: String): List<UhStreamQualityVariant> {
         val hdrs = hls.headers.ifEmpty { capturedHeadersFor(hls.url) }
-        val req = buildHttpRequest(hls.url, hls.referer.ifBlank { pageUrl }, null, hdrs)
+        val req = buildHttpRequest(hls.url, hls.referer.ifBlank { pageUrl }, hdrs)
         probeClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
             val body = resp.body?.string().orEmpty()
@@ -477,7 +594,7 @@ object UhMediaStreamDownloader {
 
     private fun fetchAndParseDashVariants(dash: UhStreamQualityVariant, pageUrl: String): List<UhStreamQualityVariant> {
         val hdrs = dash.headers.ifEmpty { capturedHeadersFor(dash.url) }
-        val req = buildHttpRequest(dash.url, dash.referer.ifBlank { pageUrl }, null, hdrs)
+        val req = buildHttpRequest(dash.url, dash.referer.ifBlank { pageUrl }, hdrs)
         probeClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
             val body = resp.body?.string().orEmpty()
@@ -497,17 +614,15 @@ object UhMediaStreamDownloader {
     }
 
     private fun resolveRelativeUrl(baseUrl: String, rel: String): String? =
-        runCatching { URI(baseUrl).resolve(rel).toString() }.getOrNull()
+        runCatching { URI(baseUrl).resolve(rel.trim()).toString() }.getOrNull()
 
     private fun buildHttpRequest(
         url: String,
         referer: String?,
-        userAgent: String?,
         extraHeaders: Map<String, String> = emptyMap(),
     ): Request {
         val merged = capturedHeadersFor(url) + extraHeaders
         val ua = merged.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-            ?: userAgent?.takeIf { it.isNotBlank() }
             ?: UhHttpClient.DEFAULT_USER_AGENT
         val builder = Request.Builder().url(url).get().header("User-Agent", ua)
         val effectiveReferer = merged.entries.firstOrNull { it.key.equals("Referer", true) }?.value
@@ -519,279 +634,5 @@ object UhMediaStreamDownloader {
             }
         }
         return builder.build()
-    }
-
-    // --- Section: RemuxAndAudioExtractionExecution ---
-
-    internal suspend fun executeStreamDownload(
-        context: Context,
-        initialState: DownloadState,
-        shouldUseScopedStorage: Boolean,
-        uhWriter: UhDownloadFileWriter,
-        isCancelledOrPaused: () -> Boolean,
-        onStateUpdate: (DownloadState) -> Unit,
-        onPostNotification: (DownloadState, Boolean) -> Unit,
-        onCompleted: (DownloadState, Long) -> Unit,
-    ) {
-        val isAudioOnly = initialState.contentType.equals("audio/x-uh-extract-m4a", ignoreCase = true)
-        val outMime = if (isAudioOnly) "audio/mp4" else "video/mp4"
-        val outExt = if (isAudioOnly) "m4a" else "mp4"
-        val workDir = File(context.cacheDir, "uh_stream_${initialState.id.take(12)}")
-        workDir.mkdirs()
-        var latestState = initialState.copy(
-            contentType = outMime,
-            status = DownloadState.Status.DOWNLOADING,
-            response = null,
-        )
-        try {
-            val capturedHdrs = capturedHeadersFor(initialState.url)
-            val outputFile = File(workDir, "remuxed.$outExt")
-            val remuxInputSpec: String = if (!isAudioOnly && isHlsStream(initialState.url, initialState.contentType)) {
-                val playlistInfo = resolveMediaPlaylist(initialState.url, initialState.referrerUrl, initialState.userAgent, capturedHdrs)
-                    ?: throw IOException("Unable to read HLS playlist")
-                val hasAesKey = playlistInfo.text.contains("#EXT-X-KEY", ignoreCase = true)
-                val segments = parseSegmentUrls(playlistInfo.finalUrl, playlistInfo.text)
-                if (hasAesKey || segments.isEmpty()) {
-                    playlistInfo.finalUrl
-                } else {
-                    downloadSegmentsToLocalPlaylist(
-                        workDir = workDir,
-                        playlistInfo = playlistInfo,
-                        referer = initialState.referrerUrl,
-                        userAgent = initialState.userAgent,
-                        extraHeaders = capturedHdrs,
-                        isCancelledOrPaused = isCancelledOrPaused,
-                        onProgress = { copied, estTotal, segIdx ->
-                            latestState = latestState.copy(
-                                currentBytesCopied = copied,
-                                contentLength = estTotal.coerceAtLeast(copied),
-                                status = DownloadState.Status.DOWNLOADING,
-                            )
-                            onStateUpdate(latestState)
-                            if (segIdx % 3 == 0) onPostNotification(latestState, false)
-                        },
-                    )
-                }
-            } else {
-                initialState.url
-            }
-
-            if (isCancelledOrPaused()) throw CancellationException("User paused/cancelled stream download")
-
-            val cmdArgs = buildFfmpegArgs(
-                inputSpec = remuxInputSpec,
-                outputFile = outputFile,
-                isAudioOnly = isAudioOnly,
-                referer = initialState.referrerUrl,
-                userAgent = initialState.userAgent,
-                capturedHeaders = capturedHdrs,
-                useAdtsBsf = !isAudioOnly,
-            )
-            var session = FFmpegKit.executeWithArguments(cmdArgs)
-            if (!ReturnCode.isSuccess(session.returnCode) || !outputFile.exists() || outputFile.length() <= 0L) {
-                val retryArgs = buildFfmpegArgs(
-                    inputSpec = remuxInputSpec,
-                    outputFile = outputFile,
-                    isAudioOnly = isAudioOnly,
-                    referer = initialState.referrerUrl,
-                    userAgent = initialState.userAgent,
-                    capturedHeaders = capturedHdrs,
-                    useAdtsBsf = false,
-                    reencodeAudio = isAudioOnly,
-                )
-                session = FFmpegKit.executeWithArguments(retryArgs)
-                if (!ReturnCode.isSuccess(session.returnCode) || !outputFile.exists() || outputFile.length() <= 0L) {
-                    throw IOException("Stream remux failed: ${session.failStackTrace ?: session.output?.takeLast(180)}")
-                }
-            }
-
-            val finalSize = outputFile.length()
-            val finalState = latestState.copy(
-                currentBytesCopied = finalSize,
-                contentLength = finalSize,
-                contentType = outMime,
-            )
-            uhWriter.useFileStream(
-                download = finalState,
-                append = false,
-                shouldUseScopedStorage = shouldUseScopedStorage,
-                onUpdateState = { updated ->
-                    latestState = updated
-                    onStateUpdate(updated)
-                },
-            ) { outStream: OutputStream ->
-                outputFile.inputStream().use { input -> input.copyTo(outStream, bufferSize = 64 * 1024) }
-                outStream.flush()
-            }
-            onCompleted(finalState, finalSize)
-        } finally {
-            runCatching { workDir.deleteRecursively() }
-        }
-    }
-
-    private fun buildFfmpegArgs(
-        inputSpec: String,
-        outputFile: File,
-        isAudioOnly: Boolean,
-        referer: String?,
-        userAgent: String?,
-        capturedHeaders: Map<String, String>,
-        useAdtsBsf: Boolean,
-        reencodeAudio: Boolean = false,
-    ): Array<String> = buildList {
-        add("-y")
-        add("-allowed_extensions")
-        add("ALL")
-        add("-protocol_whitelist")
-        add("file,http,https,tcp,tls,crypto")
-        if (inputSpec.startsWith("http://", true) || inputSpec.startsWith("https://", true)) {
-            val ua = capturedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
-                ?: userAgent?.takeIf { it.isNotBlank() }
-                ?: UhHttpClient.DEFAULT_USER_AGENT
-            add("-user_agent")
-            add(ua)
-            val hdrString = buildString {
-                val ref = capturedHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: referer
-                ref?.takeIf { it.isNotBlank() }?.let { append("Referer: $it\r\n") }
-                capturedHeaders.forEach { (k, v) ->
-                    if (!k.equals("User-Agent", true) && !k.equals("Referer", true) && v.isNotBlank()) {
-                        append("$k: $v\r\n")
-                    }
-                }
-            }
-            if (hdrString.isNotBlank()) {
-                add("-headers")
-                add(hdrString)
-            }
-        }
-        add("-i")
-        add(inputSpec)
-        if (isAudioOnly) {
-            add("-vn")
-            if (reencodeAudio) {
-                add("-c:a"); add("aac"); add("-b:a"); add("192k")
-            } else {
-                add("-c:a"); add("copy")
-            }
-        } else {
-            add("-c")
-            add("copy")
-            if (useAdtsBsf) {
-                add("-bsf:a")
-                add("aac_adtstoasc")
-            }
-        }
-        add("-movflags")
-        add("+faststart")
-        add(outputFile.absolutePath)
-    }.toTypedArray()
-
-    private data class ResolvedPlaylist(val finalUrl: String, val text: String)
-
-    private fun resolveMediaPlaylist(
-        url: String,
-        referer: String?,
-        userAgent: String?,
-        extraHeaders: Map<String, String>,
-    ): ResolvedPlaylist? {
-        probeClient.newCall(buildHttpRequest(url, referer, userAgent, extraHeaders)).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body?.string().orEmpty()
-            val finalUrl = resp.request.url.toString()
-            if (body.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
-                val variants = parseHlsMasterPlaylistText(finalUrl, body, referer.orEmpty(), extraHeaders)
-                val best = variants.firstOrNull { it.kind == "hls" } ?: return null
-                return resolveMediaPlaylist(best.url, referer, userAgent, extraHeaders)
-            }
-            return ResolvedPlaylist(finalUrl, body)
-        }
-    }
-
-    private fun parseSegmentUrls(baseUrl: String, playlistText: String): List<String> {
-        val out = ArrayList<String>()
-        playlistText.replace("\r\n", "\n").split('\n').forEach { line ->
-            val t = line.trim()
-            if (t.isNotEmpty() && !t.startsWith('#')) {
-                resolveRelativeUrl(baseUrl, t)?.let { out.add(it) }
-            }
-        }
-        return out
-    }
-
-    private fun downloadSegmentsToLocalPlaylist(
-        workDir: File,
-        playlistInfo: ResolvedPlaylist,
-        referer: String?,
-        userAgent: String?,
-        extraHeaders: Map<String, String>,
-        isCancelledOrPaused: () -> Boolean,
-        onProgress: (Long, Long, Int) -> Unit,
-    ): String {
-        val segments = parseSegmentUrls(playlistInfo.finalUrl, playlistInfo.text)
-        val totalSeg = segments.size.coerceAtLeast(1)
-        val rewritten = ArrayList<String>(segments.size + 16)
-        val mapUrlToLocal = LinkedHashMap<String, String>()
-        var copiedBytes = 0L
-        var segIndex = 0
-        for (rawLine in playlistInfo.text.replace("\r\n", "\n").split('\n')) {
-            if (isCancelledOrPaused()) throw CancellationException("User paused/cancelled HLS download")
-            val trimmed = rawLine.trim()
-            if (trimmed.isEmpty()) continue
-            if (trimmed.startsWith("#EXT-X-MAP:", ignoreCase = true)) {
-                val mapUri = Regex("""URI="([^"]+)"""", RegexOption.IGNORE_CASE).find(trimmed)?.groupValues?.getOrNull(1)
-                val resolvedMap = mapUri?.let { resolveRelativeUrl(playlistInfo.finalUrl, it) }
-                if (resolvedMap != null) {
-                    val localName = "init_map.mp4"
-                    downloadSingleBinary(resolvedMap, referer, userAgent, extraHeaders, File(workDir, localName))
-                    rewritten.add(trimmed.replace(mapUri, localName))
-                    continue
-                }
-            }
-            if (!trimmed.startsWith('#')) {
-                val segUrl = resolveRelativeUrl(playlistInfo.finalUrl, trimmed)
-                if (segUrl != null) {
-                    val localSeg = mapUrlToLocal.getOrPut(segUrl) {
-                        val fname = String.format(Locale.US, "seg_%05d.ts", segIndex++)
-                        copiedBytes += downloadSingleBinary(segUrl, referer, userAgent, extraHeaders, File(workDir, fname))
-                        val estTotal = ((copiedBytes.toDouble() / segIndex.coerceAtLeast(1)) * totalSeg).roundToInt().toLong()
-                        onProgress(copiedBytes, estTotal, segIndex)
-                        fname
-                    }
-                    rewritten.add(localSeg)
-                    continue
-                }
-            }
-            rewritten.add(trimmed)
-        }
-        val localPlaylist = File(workDir, "local.m3u8")
-        localPlaylist.writeText(rewritten.joinToString("\n"))
-        return localPlaylist.absolutePath
-    }
-
-    private fun downloadSingleBinary(
-        url: String,
-        referer: String?,
-        userAgent: String?,
-        extraHeaders: Map<String, String>,
-        outFile: File,
-    ): Long {
-        probeClient.newCall(buildHttpRequest(url, referer, userAgent, extraHeaders)).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("Segment HTTP ${resp.code}")
-            val body = resp.body ?: throw IOException("Empty segment")
-            var written = 0L
-            body.byteStream().use { input ->
-                outFile.outputStream().use { output ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n == -1) break
-                        output.write(buf, 0, n)
-                        written += n
-                    }
-                    output.flush()
-                }
-            }
-            return written
-        }
     }
 }

@@ -138,6 +138,10 @@ class HomePipController(
     @Volatile
     var isInPipMode: Boolean = false
         private set
+    @Volatile
+    private var isTransitioningPip: Boolean = false
+    @Volatile
+    private var pipIsolationApplied: Boolean = false
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -172,17 +176,21 @@ class HomePipController(
         scope.launch {
             var lastActionSignature: String? = null
             UhMediaController.state.collect { snap ->
-                if (isInPipMode) {
+                if (isInPipMode && !isTransitioningPip) {
                     val sig = "${snap.isPlaying}|${snap.isMuted}"
                     if (lastActionSignature != sig) {
                         lastActionSignature = sig
                         runCatching {
                             activity.setPictureInPictureParams(
-                                buildPipParams(isPlaying = snap.isPlaying, isMuted = snap.isMuted),
+                                buildPipParams(
+                                    isPlaying = snap.isPlaying,
+                                    isMuted = snap.isMuted,
+                                    includeSourceRect = false,
+                                ),
                             )
                         }
                     }
-                } else {
+                } else if (!isInPipMode) {
                     lastActionSignature = null
                 }
             }
@@ -208,45 +216,61 @@ class HomePipController(
 
         val snap = UhMediaController.state.value
         try {
-            val params = buildPipParams(isPlaying = true, isMuted = snap.isMuted)
-            GeckoWebExtensionBridge.setPipVideoIsolation(true)
+            isTransitioningPip = true
+            val params = buildPipParams(isPlaying = true, isMuted = snap.isMuted, includeSourceRect = true)
+            applyIsolationIfChanged(true)
             browserViewModel.setPipMode(true)
             val entered = activity.enterPictureInPictureMode(params)
             if (!entered) {
-                GeckoWebExtensionBridge.setPipVideoIsolation(false)
+                isTransitioningPip = false
+                applyIsolationIfChanged(false)
                 browserViewModel.setPipMode(false)
             }
         } catch (e: Exception) {
-            GeckoWebExtensionBridge.setPipVideoIsolation(false)
+            isTransitioningPip = false
+            applyIsolationIfChanged(false)
             browserViewModel.setPipMode(false)
             UHLog.w("media", "PiP entry skipped: ${e.message}")
         }
     }
 
     fun onPipTransitioning(transitioning: Boolean) {
+        isTransitioningPip = transitioning
         if (transitioning) {
             browserViewModel.setPipMode(true)
-            GeckoWebExtensionBridge.setPipVideoIsolation(true)
+            applyIsolationIfChanged(true)
         }
     }
 
     fun onPipModeChanged(active: Boolean) {
         val wasInPip = isInPipMode
+        isTransitioningPip = false
         isInPipMode = active
         browserViewModel.setPipMode(active)
-        GeckoWebExtensionBridge.setPipVideoIsolation(active)
+        applyIsolationIfChanged(active)
         if (!active) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             // When user drags PiP window to the bottom X dismiss target, Android exits PiP
             // while moving the Activity to CREATED/STOPPED (not RESUMED). Pause video cleanly.
             val dismissedToBackground = wasInPip && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             if (dismissedToBackground) {
                 UhMediaController.pause()
+            } else {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
     }
 
-    private fun buildPipParams(isPlaying: Boolean, isMuted: Boolean): PictureInPictureParams {
+    private fun applyIsolationIfChanged(enable: Boolean) {
+        if (pipIsolationApplied == enable) return
+        pipIsolationApplied = enable
+        GeckoWebExtensionBridge.setPipVideoIsolation(enable)
+    }
+
+    private fun buildPipParams(
+        isPlaying: Boolean,
+        isMuted: Boolean,
+        includeSourceRect: Boolean = true,
+    ): PictureInPictureParams {
         val replayAction = RemoteAction(
             UhSystemIconHelper.platformIcon(activity, UhIconId.UH_IC_MEDIA_REPLAY10_24),
             "Rewind 10s",
@@ -289,36 +313,37 @@ class HomePipController(
             .setAspectRatio(UhMediaController.resolveActiveVideoAspectRatio())
             .setActions(actions)
 
-        val hostView = activity.findViewById<View>(UhHostViewIds.PERSISTENT_BROWSER_CONTAINER)
-        if (hostView != null && hostView.width > 0 && hostView.height > 0) {
-            val rect = Rect()
-            hostView.getGlobalVisibleRect(rect)
-            val snap = UhMediaController.state.value
-            val vRect = snap.videoRect
-            if (!rect.isEmpty && vRect != null && !snap.isDocumentFullscreen &&
-                (vRect.right - vRect.left) > 0.08f && (vRect.bottom - vRect.top) > 0.08f
-            ) {
-                val w = rect.width().toFloat()
-                val h = rect.height().toFloat()
-                val projected = Rect(
-                    (rect.left + vRect.left * w).toInt().coerceIn(rect.left, rect.right - 16),
-                    (rect.top + vRect.top * h).toInt().coerceIn(rect.top, rect.bottom - 16),
-                    (rect.left + vRect.right * w).toInt().coerceIn(rect.left + 16, rect.right),
-                    (rect.top + vRect.bottom * h).toInt().coerceIn(rect.top + 16, rect.bottom),
-                )
-                if (!projected.isEmpty) {
-                    builder.setSourceRectHint(projected)
-                } else {
+        if (includeSourceRect) {
+            val hostView = activity.findViewById<View>(UhHostViewIds.PERSISTENT_BROWSER_CONTAINER)
+            if (hostView != null && hostView.width > 0 && hostView.height > 0) {
+                val rect = Rect()
+                hostView.getGlobalVisibleRect(rect)
+                val snap = UhMediaController.state.value
+                val vRect = snap.videoRect
+                if (!rect.isEmpty && vRect != null && !snap.isDocumentFullscreen &&
+                    (vRect.right - vRect.left) > 0.08f && (vRect.bottom - vRect.top) > 0.08f
+                ) {
+                    val w = rect.width().toFloat()
+                    val h = rect.height().toFloat()
+                    val projected = Rect(
+                        (rect.left + vRect.left * w).toInt().coerceIn(rect.left, rect.right - 16),
+                        (rect.top + vRect.top * h).toInt().coerceIn(rect.top, rect.bottom - 16),
+                        (rect.left + vRect.right * w).toInt().coerceIn(rect.left + 16, rect.right),
+                        (rect.top + vRect.bottom * h).toInt().coerceIn(rect.top + 16, rect.bottom),
+                    )
+                    if (!projected.isEmpty) {
+                        builder.setSourceRectHint(projected)
+                    } else {
+                        builder.setSourceRectHint(rect)
+                    }
+                } else if (!rect.isEmpty) {
                     builder.setSourceRectHint(rect)
                 }
-            } else if (!rect.isEmpty) {
-                builder.setSourceRectHint(rect)
             }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // SurfaceView/GeckoView requires seamlessResize=false to avoid black frames on PiP transition.
-            builder.setSeamlessResizeEnabled(false)
+            builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
     }

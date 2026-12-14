@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -106,7 +107,7 @@ fun BrowserRenameDownloadDialog(
     val formatter = remember(context) { DefaultDownloadLocationFormatter(DefaultAndroidFileUtils(context)) }
     val sizeFormatter = remember(context) { UhDefaultFileSizeFormatter(context) }
 
-    var dialogState by remember(state.fileName, state.directoryPath) {
+    var dialogState by remember(state.directoryPath) {
         val initialDir = state.directoryPath.ifBlank { DownloadLocationResolver.resolveTargetDirectory(context) }
         mutableStateOf(
             RenameAndChangeLocationDialogState(
@@ -116,7 +117,17 @@ fun BrowserRenameDownloadDialog(
             ),
         )
     }
-    var actionHandled by remember(state.fileName, state.directoryPath) { mutableStateOf(false) }
+    LaunchedEffect(state.fileName) {
+        val newExt = state.fileName.substringAfterLast('.', "")
+        val curBase = dialogState.fileName.substringBeforeLast('.', dialogState.fileName).ifBlank {
+            state.fileName.substringBeforeLast('.', state.fileName)
+        }
+        val mergedName = if (newExt.isNotBlank()) "$curBase.$newExt" else curBase
+        if (mergedName != dialogState.fileName) {
+            dialogState = dialogState.copy(fileName = mergedName)
+        }
+    }
+    var actionHandled by remember(state.directoryPath) { mutableStateOf(false) }
 
     val directoryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),

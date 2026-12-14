@@ -23,12 +23,14 @@
         "x-requested-with"
     ]);
 
-    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg)(\?|$)/i;
-    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|stream|videoplayback)\b/i;
+    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg|opus|aac)(\?|#|$)/i;
+    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|dash|stream|videoplayback|manifest|playlist|master|chunklist)\b/i;
     const ETAG_TRACKING_TYPES = new Set(["main_frame", "sub_frame", "xmlhttprequest", "script", "ping", "beacon"]);
 
     const recentMediaHeaders = new Map();
+    const recentHostMediaHeaders = new Map();
     B.recentMediaHeaders = recentMediaHeaders;
+    B.recentHostMediaHeaders = recentHostMediaHeaders;
 
     function recordMediaRequestHeaders(url, rawHeaders) {
         if (!url || !Array.isArray(rawHeaders)) return;
@@ -44,11 +46,20 @@
             }
         }
         if (!found) return;
-        if (recentMediaHeaders.size >= 120) {
+        if (recentMediaHeaders.size >= 160) {
             const oldest = recentMediaHeaders.keys().next().value;
             if (oldest !== undefined) recentMediaHeaders.delete(oldest);
         }
         recentMediaHeaders.set(url, captured);
+        const host = B.normalizeHost(url);
+        if (host) {
+            if (recentHostMediaHeaders.size >= 64) {
+                const oldestHost = recentHostMediaHeaders.keys().next().value;
+                if (oldestHost !== undefined) recentHostMediaHeaders.delete(oldestHost);
+            }
+            const prevHost = recentHostMediaHeaders.get(host) || {};
+            recentHostMediaHeaders.set(host, Object.assign({}, prevHost, captured));
+        }
     }
 
     function isVideoOrEmbedRequest(details) {
@@ -84,8 +95,14 @@
                     const rawHeaders = details.requestHeaders;
                     if (!Array.isArray(rawHeaders)) return {};
 
-                    if (details.type === "media" || VIDEO_MEDIA_EXT_RE.test(String(details.url || "")) || VIDEO_EMBED_PATH_RE.test(String(details.url || ""))) {
-                        recordMediaRequestHeaders(details.url, rawHeaders);
+                    const reqUrlStr = String(details.url || "");
+                    if (
+                        details.type === "media" ||
+                        VIDEO_MEDIA_EXT_RE.test(reqUrlStr) ||
+                        VIDEO_EMBED_PATH_RE.test(reqUrlStr) ||
+                        ((details.type === "xmlhttprequest" || details.type === "fetch") && /(m3u8|mpd|video|audio|stream|hls|dash|media)/i.test(reqUrlStr))
+                    ) {
+                        recordMediaRequestHeaders(reqUrlStr, rawHeaders);
                     }
 
                     const reqHost = B.normalizeHost(details.url || "");

@@ -1,0 +1,1103 @@
+package app.harvester.companion.core.downloads
+
+import android.content.Context
+import app.harvester.companion.UHLog
+import app.harvester.companion.core.network.UhHttpClient
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.URI
+import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import mozilla.components.browser.state.state.content.DownloadState
+import okhttp3.Request
+
+// --- Section: LocalProtocolStreamExecutionEngine ---
+
+/**
+ * 100% local-protocol stream download & remux engine.
+ * Fetches all HLS (TS, fMP4, AES-128, paired audio), unencrypted DASH (BaseURL,
+ * SegmentTemplate, SegmentList), and direct audio-extract sources over OkHttp with
+ * captured browser cookies/headers and invokes FFmpegKit strictly on local file paths.
+ */
+internal object UhStreamDownloadEngine {
+
+    private const val PARALLEL_WORKERS = 4
+    private const val MAX_SEGMENT_RETRIES = 3
+
+    private val streamClient by lazy {
+        UhHttpClient.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    internal suspend fun executeStreamDownload(
+        context: Context,
+        initialState: DownloadState,
+        shouldUseScopedStorage: Boolean,
+        uhWriter: UhDownloadFileWriter,
+        isCancelledOrPaused: () -> Boolean,
+        onStateUpdate: (DownloadState) -> Unit,
+        onPostNotification: (DownloadState, Boolean) -> Unit,
+        onCompleted: (DownloadState, Long) -> Unit,
+    ) {
+        val meta = UhMediaStreamDownloader.taskMetaFor(initialState.url)
+        val isAudioOnly = initialState.contentType.equals("audio/x-uh-extract-m4a", ignoreCase = true) ||
+            meta?.kind == "audio_extract"
+        val outMime = if (isAudioOnly) "audio/mp4" else "video/mp4"
+        val outExt = if (isAudioOnly) "m4a" else "mp4"
+        val workDir = File(context.cacheDir, "uh_stream_${initialState.id.take(12)}_${System.currentTimeMillis() % 10000}")
+        workDir.mkdirs()
+
+        var latestState = initialState.copy(
+            contentType = outMime,
+            status = DownloadState.Status.DOWNLOADING,
+            response = null,
+        )
+        val capturedHdrs = (UhMediaStreamDownloader.capturedHeadersFor(initialState.url) + (meta?.headers.orEmpty()))
+        val referer = initialState.referrerUrl?.takeIf { it.isNotBlank() } ?: meta?.referer
+        val userAgent = initialState.userAgent
+
+        val progressUpdate: (Long, Long, Int) -> Unit = { copied, estTotal, tick ->
+            latestState = latestState.copy(
+                currentBytesCopied = copied,
+                contentLength = estTotal.coerceAtLeast(copied),
+                status = DownloadState.Status.DOWNLOADING,
+            )
+            onStateUpdate(latestState)
+            if (tick % 3 == 0) onPostNotification(latestState, false)
+        }
+
+        try {
+            val outputFile = File(workDir, "final_output.$outExt")
+            val isHls = UhMediaStreamDownloader.isHlsStream(initialState.url, initialState.contentType) || meta?.kind == "hls"
+            val isDash = UhMediaStreamDownloader.isDashStream(initialState.url, initialState.contentType) || meta?.kind == "dash"
+
+            when {
+                isHls -> {
+                    executeHlsLocalPipeline(
+                        url = initialState.url,
+                        pairedAudioUrl = meta?.pairedAudioUrl.orEmpty(),
+                        isAudioOnly = isAudioOnly,
+                        workDir = workDir,
+                        outputFile = outputFile,
+                        referer = referer,
+                        userAgent = userAgent,
+                        headers = capturedHdrs,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = progressUpdate,
+                    )
+                }
+                isDash -> {
+                    executeDashLocalPipeline(
+                        manifestUrl = initialState.url,
+                        videoRepId = meta?.dashVideoRepId.orEmpty(),
+                        audioRepId = meta?.dashAudioRepId.orEmpty(),
+                        isAudioOnly = isAudioOnly,
+                        workDir = workDir,
+                        outputFile = outputFile,
+                        referer = referer,
+                        userAgent = userAgent,
+                        headers = capturedHdrs,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = progressUpdate,
+                    )
+                }
+                isAudioOnly -> {
+                    executeDirectAudioExtractPipeline(
+                        url = initialState.url,
+                        workDir = workDir,
+                        outputFile = outputFile,
+                        referer = referer,
+                        userAgent = userAgent,
+                        headers = capturedHdrs,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = progressUpdate,
+                    )
+                }
+                else -> throw IOException("Unsupported stream download source")
+            }
+
+            if (isCancelledOrPaused()) throw CancellationException("User paused/cancelled stream download")
+            if (!outputFile.exists() || outputFile.length() <= 0L) {
+                throw IOException("Output media file was empty after local remux")
+            }
+
+            val finalSize = outputFile.length()
+            val finalState = latestState.copy(
+                currentBytesCopied = finalSize,
+                contentLength = finalSize,
+                contentType = outMime,
+            )
+            uhWriter.useFileStream(
+                download = finalState,
+                append = false,
+                shouldUseScopedStorage = shouldUseScopedStorage,
+                onUpdateState = { updated ->
+                    latestState = updated
+                    onStateUpdate(updated)
+                },
+            ) { outStream: OutputStream ->
+                outputFile.inputStream().use { input -> input.copyTo(outStream, bufferSize = 64 * 1024) }
+                outStream.flush()
+            }
+            onCompleted(finalState, finalSize)
+        } finally {
+            runCatching { workDir.deleteRecursively() }
+        }
+    }
+
+    // --- Section: HlsLocalDownloadAndDecryptPipeline ---
+
+    private data class HlsKeySpec(
+        val method: String,
+        val keyBytes: ByteArray?,
+        val explicitIv: ByteArray?,
+    )
+
+    private data class HlsSegmentJob(
+        val index: Int,
+        val sequence: Long,
+        val url: String,
+        val byteRange: String?,
+        val keySpec: HlsKeySpec?,
+    )
+
+    private data class LocalTrackArtifact(
+        val file: File,
+        val isMpegTs: Boolean,
+    )
+
+    private suspend fun executeHlsLocalPipeline(
+        url: String,
+        pairedAudioUrl: String,
+        isAudioOnly: Boolean,
+        workDir: File,
+        outputFile: File,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ) {
+        val (resolvedPrimaryUrl, resolvedPrimaryBody, discoveredPairedAudio) = resolveHlsMediaPlaylist(
+            url = url,
+            referer = referer,
+            userAgent = userAgent,
+            headers = headers,
+            preferAudioOnly = isAudioOnly,
+        ) ?: throw IOException("Could not load HLS playlist")
+
+        val effectiveAudioUrl = pairedAudioUrl.ifBlank { discoveredPairedAudio }
+        if (isAudioOnly) {
+            val targetUrl = if (effectiveAudioUrl.isNotBlank() && effectiveAudioUrl != resolvedPrimaryUrl) {
+                effectiveAudioUrl
+            } else {
+                resolvedPrimaryUrl
+            }
+            val audioPlaylist = if (targetUrl == resolvedPrimaryUrl) {
+                resolvedPrimaryUrl to resolvedPrimaryBody
+            } else {
+                val res = resolveHlsMediaPlaylist(targetUrl, referer, userAgent, headers, preferAudioOnly = true)
+                if (res != null) res.first to res.second else resolvedPrimaryUrl to resolvedPrimaryBody
+            }
+            val localAudio = downloadHlsPlaylistToSingleLocalFile(
+                playlistUrl = audioPlaylist.first,
+                playlistText = audioPlaylist.second,
+                prefix = "hls_audio",
+                workDir = workDir,
+                referer = referer,
+                userAgent = userAgent,
+                headers = headers,
+                isCancelledOrPaused = isCancelledOrPaused,
+                onProgress = onProgress,
+            )
+            remuxLocalFilesWithFfmpeg(
+                primaryInput = localAudio.file,
+                secondaryAudioInput = null,
+                outputFile = outputFile,
+                isAudioOnly = true,
+                primaryIsTs = localAudio.isMpegTs,
+            )
+            return
+        }
+
+        val localVideo = downloadHlsPlaylistToSingleLocalFile(
+            playlistUrl = resolvedPrimaryUrl,
+            playlistText = resolvedPrimaryBody,
+            prefix = "hls_video",
+            workDir = workDir,
+            referer = referer,
+            userAgent = userAgent,
+            headers = headers,
+            isCancelledOrPaused = isCancelledOrPaused,
+            onProgress = onProgress,
+        )
+
+        var localAudio: LocalTrackArtifact? = null
+        if (effectiveAudioUrl.isNotBlank() && effectiveAudioUrl != resolvedPrimaryUrl) {
+            val audioRes = runCatching {
+                resolveHlsMediaPlaylist(effectiveAudioUrl, referer, userAgent, headers, preferAudioOnly = true)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (audioRes != null) {
+                localAudio = runCatching {
+                    downloadHlsPlaylistToSingleLocalFile(
+                        playlistUrl = audioRes.first,
+                        playlistText = audioRes.second,
+                        prefix = "hls_audio",
+                        workDir = workDir,
+                        referer = referer,
+                        userAgent = userAgent,
+                        headers = headers,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = { _, _, _ -> },
+                    )
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            }
+        }
+
+        remuxLocalFilesWithFfmpeg(
+            primaryInput = localVideo.file,
+            secondaryAudioInput = localAudio?.file,
+            outputFile = outputFile,
+            isAudioOnly = false,
+            primaryIsTs = localVideo.isMpegTs,
+        )
+    }
+
+    private fun resolveHlsMediaPlaylist(
+        url: String,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        preferAudioOnly: Boolean,
+        depth: Int = 0,
+    ): Triple<String, String, String>? {
+        if (depth > 3) return null
+        val (finalUrl, body) = fetchTextResilient(url, referer, userAgent, headers) ?: return null
+        if (!body.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            return Triple(finalUrl, body, "")
+        }
+        val variants = UhMediaStreamDownloader.parseHlsMasterPlaylistText(finalUrl, body, referer.orEmpty(), headers)
+        if (preferAudioOnly) {
+            val audioTrack = variants.firstOrNull { it.kind == "audio_extract" || it.kind == "audio" }
+            if (audioTrack != null) {
+                return resolveHlsMediaPlaylist(audioTrack.url, referer, userAgent, headers, true, depth + 1)
+            }
+        }
+        val bestVideo = variants.firstOrNull { it.kind == "hls" } ?: return null
+        val sub = resolveHlsMediaPlaylist(bestVideo.url, referer, userAgent, headers, false, depth + 1)
+            ?: return null
+        return Triple(sub.first, sub.second, sub.third.ifBlank { bestVideo.pairedAudioUrl })
+    }
+
+    private suspend fun downloadHlsPlaylistToSingleLocalFile(
+        playlistUrl: String,
+        playlistText: String,
+        prefix: String,
+        workDir: File,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ): LocalTrackArtifact {
+        val lines = playlistText.replace("\r\n", "\n").split('\n')
+        var mediaSequence = 0L
+        var mapUrl: String? = null
+        var mapByteRange: String? = null
+        var currentKeySpec: HlsKeySpec? = null
+        var pendingByteRange: String? = null
+        var lastByteRangeEnd = 0L
+        val keyCache = HashMap<String, ByteArray>()
+        val jobs = ArrayList<HlsSegmentJob>()
+
+        for (raw in lines) {
+            if (isCancelledOrPaused()) throw CancellationException("Cancelled")
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            when {
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:", ignoreCase = true) -> {
+                    mediaSequence = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                }
+                line.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
+                    val uri = Regex("""URI="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                    mapUrl = uri?.let { resolveRelativeUrl(playlistUrl, it) }
+                    val br = Regex("""BYTERANGE="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                    mapByteRange = br?.let { parseHlsByteRangeHeader(it, 0L).first }
+                }
+                line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
+                    val method = Regex("""METHOD=([A-Z0-9-]+)""", RegexOption.IGNORE_CASE)
+                        .find(line)?.groupValues?.getOrNull(1)?.uppercase(Locale.ROOT) ?: "NONE"
+                    if (method == "NONE") {
+                        currentKeySpec = null
+                    } else if (method == "AES-128") {
+                        val keyUriRaw = Regex("""URI="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                        val keyUrl = keyUriRaw?.let { resolveRelativeUrl(playlistUrl, it) }
+                        val ivHex = Regex("""IV=0x([0-9a-fA-F]+)""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
+                        val keyBytes = keyUrl?.let { ku ->
+                            keyCache.getOrPut(ku) {
+                                fetchBytesResilient(ku, referer, userAgent, headers, null)
+                                    ?: throw IOException("Could not download HLS AES-128 key")
+                            }
+                        }
+                        currentKeySpec = HlsKeySpec(
+                            method = method,
+                            keyBytes = keyBytes,
+                            explicitIv = ivHex?.let { hexTo16Bytes(it) },
+                        )
+                    } else {
+                        throw IOException("Protected stream ($method) cannot be downloaded")
+                    }
+                }
+                line.startsWith("#EXT-X-BYTERANGE:", ignoreCase = true) -> {
+                    val spec = line.substringAfter(':').trim()
+                    val (hdr, nextEnd) = parseHlsByteRangeHeader(spec, lastByteRangeEnd)
+                    pendingByteRange = hdr
+                    lastByteRangeEnd = nextEnd
+                }
+                !line.startsWith('#') -> {
+                    val segUrl = resolveRelativeUrl(playlistUrl, line)
+                    if (segUrl != null) {
+                        val idx = jobs.size
+                        jobs.add(
+                            HlsSegmentJob(
+                                index = idx,
+                                sequence = mediaSequence + idx,
+                                url = segUrl,
+                                byteRange = pendingByteRange,
+                                keySpec = currentKeySpec,
+                            ),
+                        )
+                        pendingByteRange = null
+                    }
+                }
+            }
+        }
+
+        if (jobs.isEmpty()) throw IOException("HLS playlist contained no downloadable segments")
+
+        val segDir = File(workDir, "${prefix}_segs").apply { mkdirs() }
+        val initBytes: ByteArray? = mapUrl?.let { mUrl ->
+            fetchBytesResilient(mUrl, referer, userAgent, headers, mapByteRange)
+                ?: throw IOException("Could not download HLS init map")
+        }
+
+        val totalSeg = jobs.size
+        val copiedBytes = AtomicLong(initBytes?.size?.toLong() ?: 0L)
+        val doneCount = AtomicInteger(0)
+        val sem = Semaphore(PARALLEL_WORKERS)
+
+        coroutineScope {
+            jobs.map { job ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        if (isCancelledOrPaused()) throw CancellationException("Cancelled")
+                        val rawBytes = fetchBytesResilient(job.url, referer, userAgent, headers, job.byteRange)
+                            ?: throw IOException("Failed to fetch HLS segment #${job.index}")
+                        val plainBytes = decryptHlsSegmentIfNeeded(rawBytes, job.keySpec, job.sequence)
+                        val outSeg = File(segDir, String.format(Locale.US, "s_%06d.bin", job.index))
+                        outSeg.writeBytes(plainBytes)
+                        val done = doneCount.incrementAndGet()
+                        val copied = copiedBytes.addAndGet(plainBytes.size.toLong())
+                        val estTotal = ((copied.toDouble() / done.coerceAtLeast(1)) * totalSeg).roundToInt().toLong()
+                        onProgress(copied, estTotal, done)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val firstSegFile = File(segDir, "s_000000.bin")
+        val looksLikeFmp4 = initBytes != null ||
+            jobs.first().url.contains(".m4s", true) ||
+            jobs.first().url.contains(".mp4", true) ||
+            looksLikeMp4Box(firstSegFile)
+        val combinedFile = File(workDir, if (looksLikeFmp4) "${prefix}_combined.mp4" else "${prefix}_combined.ts")
+        FileOutputStream(combinedFile).use { out ->
+            if (initBytes != null) out.write(initBytes)
+            for (i in 0 until totalSeg) {
+                val f = File(segDir, String.format(Locale.US, "s_%06d.bin", i))
+                f.inputStream().use { it.copyTo(out, 64 * 1024) }
+                f.delete()
+            }
+            out.flush()
+        }
+        return LocalTrackArtifact(file = combinedFile, isMpegTs = !looksLikeFmp4)
+    }
+
+    // --- Section: DashLocalDownloadPipeline ---
+
+    private data class DashTrackSpec(
+        val id: String,
+        val isAudio: Boolean,
+        val height: Int,
+        val bandwidth: Long,
+        val mime: String,
+        val initUrl: String?,
+        val segmentUrls: List<String>,
+    )
+
+    private suspend fun executeDashLocalPipeline(
+        manifestUrl: String,
+        videoRepId: String,
+        audioRepId: String,
+        isAudioOnly: Boolean,
+        workDir: File,
+        outputFile: File,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ) {
+        val (finalMpdUrl, mpdXml) = fetchTextResilient(manifestUrl, referer, userAgent, headers)
+            ?: throw IOException("Could not load DASH manifest")
+        if (isDrmMpd(mpdXml)) {
+            throw IOException("DRM-protected DASH streams cannot be downloaded")
+        }
+
+        val tracks = parseDashTracksForDownload(finalMpdUrl, mpdXml)
+        val audioTracks = tracks.filter { it.isAudio && (it.initUrl != null || it.segmentUrls.isNotEmpty()) }
+        val videoTracks = tracks.filter { !it.isAudio && (it.initUrl != null || it.segmentUrls.isNotEmpty()) }
+
+        val chosenAudio = audioTracks.firstOrNull { audioRepId.isNotBlank() && it.id == audioRepId }
+            ?: audioTracks.maxByOrNull { it.bandwidth }
+
+        if (isAudioOnly) {
+            val target = chosenAudio ?: videoTracks.maxByOrNull { it.bandwidth }
+                ?: throw IOException("No audio track found in DASH manifest")
+            val localAudio = downloadDashTrackToFile(
+                track = target,
+                outFile = File(workDir, "dash_audio.bin"),
+                workDir = workDir,
+                referer = referer,
+                userAgent = userAgent,
+                headers = headers,
+                isCancelledOrPaused = isCancelledOrPaused,
+                onProgress = onProgress,
+            )
+            remuxLocalFilesWithFfmpeg(
+                primaryInput = localAudio,
+                secondaryAudioInput = null,
+                outputFile = outputFile,
+                isAudioOnly = true,
+                primaryIsTs = false,
+            )
+            return
+        }
+
+        val chosenVideo = videoTracks.firstOrNull { videoRepId.isNotBlank() && it.id == videoRepId }
+            ?: videoTracks.maxWithOrNull(compareBy<DashTrackSpec> { it.height }.thenBy { it.bandwidth })
+            ?: throw IOException("No downloadable video track found in DASH manifest")
+
+        val localVideo = downloadDashTrackToFile(
+            track = chosenVideo,
+            outFile = File(workDir, "dash_video.bin"),
+            workDir = workDir,
+            referer = referer,
+            userAgent = userAgent,
+            headers = headers,
+            isCancelledOrPaused = isCancelledOrPaused,
+            onProgress = onProgress,
+        )
+
+        val localAudio = if (chosenAudio != null) {
+            runCatching {
+                downloadDashTrackToFile(
+                    track = chosenAudio,
+                    outFile = File(workDir, "dash_audio.bin"),
+                    workDir = workDir,
+                    referer = referer,
+                    userAgent = userAgent,
+                    headers = headers,
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    onProgress = { _, _, _ -> },
+                )
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        } else {
+            null
+        }
+
+        remuxLocalFilesWithFfmpeg(
+            primaryInput = localVideo,
+            secondaryAudioInput = localAudio,
+            outputFile = outputFile,
+            isAudioOnly = false,
+            primaryIsTs = false,
+        )
+    }
+
+    private suspend fun downloadDashTrackToFile(
+        track: DashTrackSpec,
+        outFile: File,
+        workDir: File,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ): File {
+        if (track.initUrl == null && track.segmentUrls.size == 1) {
+            downloadDirectToFile(
+                url = track.segmentUrls.first(),
+                outFile = outFile,
+                referer = referer,
+                userAgent = userAgent,
+                headers = headers,
+                isCancelledOrPaused = isCancelledOrPaused,
+                onProgress = onProgress,
+            )
+            return outFile
+        }
+        val initBytes = track.initUrl?.let { u ->
+            fetchBytesResilient(u, referer, userAgent, headers, null)
+                ?: throw IOException("Could not download DASH init segment")
+        }
+        val segDir = File(workDir, "dash_segs_${track.id.replace(Regex("[^a-zA-Z0-9]"), "_")}").apply { mkdirs() }
+        val total = track.segmentUrls.size.coerceAtLeast(1)
+        val copiedBytes = AtomicLong(initBytes?.size?.toLong() ?: 0L)
+        val doneCount = AtomicInteger(0)
+        val sem = Semaphore(PARALLEL_WORKERS)
+
+        coroutineScope {
+            track.segmentUrls.mapIndexed { idx, segUrl ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        if (isCancelledOrPaused()) throw CancellationException("Cancelled")
+                        val bytes = fetchBytesResilient(segUrl, referer, userAgent, headers, null)
+                            ?: throw IOException("Failed to fetch DASH segment #$idx")
+                        File(segDir, String.format(Locale.US, "d_%06d.bin", idx)).writeBytes(bytes)
+                        val done = doneCount.incrementAndGet()
+                        val copied = copiedBytes.addAndGet(bytes.size.toLong())
+                        val estTotal = ((copied.toDouble() / done.coerceAtLeast(1)) * total).roundToInt().toLong()
+                        onProgress(copied, estTotal, done)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        FileOutputStream(outFile).use { out ->
+            if (initBytes != null) out.write(initBytes)
+            for (i in track.segmentUrls.indices) {
+                val f = File(segDir, String.format(Locale.US, "d_%06d.bin", i))
+                f.inputStream().use { it.copyTo(out, 64 * 1024) }
+                f.delete()
+            }
+            out.flush()
+        }
+        return outFile
+    }
+
+    private fun parseDashTracksForDownload(manifestUrl: String, mpdXml: String): List<DashTrackSpec> {
+        val mpdDurationSec = parseIsoDurationSec(
+            Regex("""mediaPresentationDuration="([^"]+)"""", RegexOption.IGNORE_CASE).find(mpdXml)?.groupValues?.getOrNull(1),
+        )
+        val mpdBaseUrl = extractFirstTagText(mpdXml.substringBefore("<Period", mpdXml), "BaseURL")
+            ?.let { resolveRelativeUrl(manifestUrl, unescapeXml(it)) } ?: manifestUrl
+
+        val tracks = ArrayList<DashTrackSpec>()
+        val adaptRegex = Regex("""<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>""", RegexOption.IGNORE_CASE)
+        val repRegex = Regex("""<Representation\b([^>]*)>([\s\S]*?)</Representation>""", RegexOption.IGNORE_CASE)
+
+        val adaptMatches = adaptRegex.findAll(mpdXml).toList()
+        val blocks = if (adaptMatches.isNotEmpty()) {
+            adaptMatches.map { it.groupValues[1] to it.groupValues[2] }
+        } else {
+            listOf("" to mpdXml)
+        }
+
+        for ((adaptAttrs, adaptBody) in blocks) {
+            val adaptMime = xmlAttr(adaptAttrs, "mimeType").orEmpty()
+            val adaptContentType = xmlAttr(adaptAttrs, "contentType").orEmpty()
+            val adaptBase = extractFirstTagText(adaptBody.substringBefore("<Representation", adaptBody), "BaseURL")
+                ?.let { resolveRelativeUrl(mpdBaseUrl, unescapeXml(it)) } ?: mpdBaseUrl
+            val adaptTemplate = extractSegmentTemplate(adaptBody.substringBefore("<Representation", adaptBody))
+
+            for (repMatch in repRegex.findAll(adaptBody)) {
+                val repAttrs = repMatch.groupValues[1]
+                val repBody = repMatch.groupValues[2]
+                val repId = xmlAttr(repAttrs, "id").orEmpty()
+                val repMime = xmlAttr(repAttrs, "mimeType").orEmpty().ifBlank { adaptMime }
+                val bw = xmlAttr(repAttrs, "bandwidth")?.toLongOrNull() ?: 0L
+                val h = xmlAttr(repAttrs, "height")?.toIntOrNull() ?: 0
+                val isAudio = repMime.startsWith("audio/", true) ||
+                    adaptContentType.equals("audio", true) ||
+                    (h == 0 && bw in 1L..320_000L && !repMime.startsWith("video/", true))
+
+                val repBase = extractFirstTagText(repBody, "BaseURL")
+                    ?.let { resolveRelativeUrl(adaptBase, unescapeXml(it)) }
+                val segTemplate = extractSegmentTemplate(repBody) ?: adaptTemplate
+                val segList = extractSegmentList(repBody, repBase ?: adaptBase)
+
+                val (initUrl, segUrls) = when {
+                    segTemplate != null -> expandSegmentTemplate(
+                        template = segTemplate,
+                        baseUrl = repBase ?: adaptBase,
+                        repId = repId,
+                        bandwidth = bw,
+                        mpdDurationSec = mpdDurationSec,
+                    )
+                    segList != null -> segList
+                    repBase != null && !repBase.contains(".mpd", true) -> null to listOf(repBase)
+                    else -> null to emptyList()
+                }
+                if (segUrls.isNotEmpty()) {
+                    tracks.add(
+                        DashTrackSpec(
+                            id = repId,
+                            isAudio = isAudio,
+                            height = h,
+                            bandwidth = bw,
+                            mime = repMime,
+                            initUrl = initUrl,
+                            segmentUrls = segUrls,
+                        ),
+                    )
+                }
+            }
+        }
+        return tracks
+    }
+
+    private data class DashSegTemplate(
+        val init: String?,
+        val media: String?,
+        val timescale: Long,
+        val duration: Long,
+        val startNumber: Long,
+        val timelineXml: String?,
+    )
+
+    private fun extractSegmentTemplate(xml: String): DashSegTemplate? {
+        val m = Regex("""<SegmentTemplate\b([^>]*)(?:/>|>([\s\S]*?)</SegmentTemplate>)""", RegexOption.IGNORE_CASE)
+            .find(xml) ?: return null
+        val attrs = m.groupValues[1]
+        val body = m.groupValues.getOrNull(2).orEmpty()
+        val media = xmlAttr(attrs, "media")?.let(::unescapeXml)
+        val init = xmlAttr(attrs, "initialization")?.let(::unescapeXml)
+        if (media.isNullOrBlank()) return null
+        val timeline = Regex("""<SegmentTimeline\b[^>]*>([\s\S]*?)</SegmentTimeline>""", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.getOrNull(1)
+        return DashSegTemplate(
+            init = init,
+            media = media,
+            timescale = xmlAttr(attrs, "timescale")?.toLongOrNull()?.coerceAtLeast(1L) ?: 1L,
+            duration = xmlAttr(attrs, "duration")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
+            startNumber = xmlAttr(attrs, "startNumber")?.toLongOrNull() ?: 1L,
+            timelineXml = timeline,
+        )
+    }
+
+    private fun expandSegmentTemplate(
+        template: DashSegTemplate,
+        baseUrl: String,
+        repId: String,
+        bandwidth: Long,
+        mpdDurationSec: Double,
+    ): Pair<String?, List<String>> {
+        val initUrl = template.init?.let { raw ->
+            val filled = substituteDashVars(raw, repId, bandwidth, template.startNumber, 0L)
+            resolveRelativeUrl(baseUrl, filled)
+        }
+        val mediaTpl = template.media ?: return initUrl to emptyList()
+        val urls = ArrayList<String>()
+
+        if (!template.timelineXml.isNullOrBlank()) {
+            val sRegex = Regex("""<S\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
+            var currentTime = 0L
+            var currentNumber = template.startNumber
+            for (s in sRegex.findAll(template.timelineXml)) {
+                val a = s.groupValues[1]
+                val t = xmlAttr(a, "t")?.toLongOrNull()
+                val d = xmlAttr(a, "d")?.toLongOrNull() ?: 0L
+                val rRaw = xmlAttr(a, "r")?.toLongOrNull() ?: 0L
+                if (t != null) currentTime = t
+                val repeats = if (rRaw < 0L && d > 0L && mpdDurationSec > 0.0) {
+                    val remaining = ((mpdDurationSec * template.timescale).toLong() - currentTime).coerceAtLeast(0L)
+                    (remaining / d).coerceIn(0L, 4000L)
+                } else {
+                    rRaw.coerceIn(0L, 4000L)
+                }
+                for (step in 0L..repeats) {
+                    val filled = substituteDashVars(mediaTpl, repId, bandwidth, currentNumber, currentTime)
+                    resolveRelativeUrl(baseUrl, filled)?.let { urls.add(it) }
+                    currentNumber++
+                    currentTime += d
+                    if (urls.size >= 4000) break
+                }
+                if (urls.size >= 4000) break
+            }
+        } else if (template.duration > 0L && mpdDurationSec > 0.0) {
+            val segDurSec = template.duration.toDouble() / template.timescale.toDouble()
+            val count = ceil(mpdDurationSec / segDurSec).toInt().coerceIn(1, 4000)
+            for (i in 0 until count) {
+                val num = template.startNumber + i
+                val time = i * template.duration
+                val filled = substituteDashVars(mediaTpl, repId, bandwidth, num, time)
+                resolveRelativeUrl(baseUrl, filled)?.let { urls.add(it) }
+            }
+        }
+        return initUrl to urls
+    }
+
+    private fun extractSegmentList(xml: String, baseUrl: String): Pair<String?, List<String>>? {
+        val m = Regex("""<SegmentList\b[^>]*>([\s\S]*?)</SegmentList>""", RegexOption.IGNORE_CASE).find(xml) ?: return null
+        val body = m.groupValues[1]
+        val initRaw = Regex("""<Initialization\b[^>]*sourceURL="([^"]+)"""", RegexOption.IGNORE_CASE)
+            .find(body)?.groupValues?.getOrNull(1)?.let(::unescapeXml)
+        val initUrl = initRaw?.let { resolveRelativeUrl(baseUrl, it) }
+        val segs = Regex("""<SegmentURL\b[^>]*media="([^"]+)"""", RegexOption.IGNORE_CASE)
+            .findAll(body)
+            .mapNotNull { resolveRelativeUrl(baseUrl, unescapeXml(it.groupValues[1])) }
+            .toList()
+        if (segs.isEmpty()) return null
+        return initUrl to segs
+    }
+
+    // --- Section: DirectAudioExtractAndLocalFfmpegMux ---
+
+    private fun executeDirectAudioExtractPipeline(
+        url: String,
+        workDir: File,
+        outputFile: File,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ) {
+        val localInput = File(workDir, "direct_media_source.bin")
+        downloadDirectToFile(
+            url = url,
+            outFile = localInput,
+            referer = referer,
+            userAgent = userAgent,
+            headers = headers,
+            isCancelledOrPaused = isCancelledOrPaused,
+            onProgress = onProgress,
+        )
+        remuxLocalFilesWithFfmpeg(
+            primaryInput = localInput,
+            secondaryAudioInput = null,
+            outputFile = outputFile,
+            isAudioOnly = true,
+            primaryIsTs = false,
+        )
+    }
+
+    private fun remuxLocalFilesWithFfmpeg(
+        primaryInput: File,
+        secondaryAudioInput: File?,
+        outputFile: File,
+        isAudioOnly: Boolean,
+        primaryIsTs: Boolean,
+    ) {
+        val attempts = buildList<Array<String>> {
+            if (isAudioOnly) {
+                add(
+                    arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", primaryInput.absolutePath,
+                        "-vn", "-c:a", "copy", "-movflags", "+faststart",
+                        outputFile.absolutePath,
+                    ),
+                )
+                add(
+                    arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", primaryInput.absolutePath,
+                        "-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                        outputFile.absolutePath,
+                    ),
+                )
+            } else if (secondaryAudioInput != null) {
+                add(
+                    arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", primaryInput.absolutePath,
+                        "-i", secondaryAudioInput.absolutePath,
+                        "-map", "0:v:0", "-map", "1:a:0",
+                        "-c", "copy", "-shortest", "-movflags", "+faststart",
+                        outputFile.absolutePath,
+                    ),
+                )
+                add(
+                    arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", primaryInput.absolutePath,
+                        "-i", secondaryAudioInput.absolutePath,
+                        "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                        "-shortest", "-movflags", "+faststart",
+                        outputFile.absolutePath,
+                    ),
+                )
+            } else {
+                if (primaryIsTs) {
+                    add(
+                        arrayOf(
+                            "-y", "-protocol_whitelist", "file",
+                            "-i", primaryInput.absolutePath,
+                            "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart",
+                            outputFile.absolutePath,
+                        ),
+                    )
+                }
+                add(
+                    arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", primaryInput.absolutePath,
+                        "-c", "copy", "-movflags", "+faststart",
+                        outputFile.absolutePath,
+                    ),
+                )
+                add(
+                    arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", primaryInput.absolutePath,
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                        outputFile.absolutePath,
+                    ),
+                )
+            }
+        }
+
+        var lastError = ""
+        for (cmd in attempts) {
+            if (outputFile.exists()) outputFile.delete()
+            val session = FFmpegKit.executeWithArguments(cmd)
+            if (ReturnCode.isSuccess(session.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
+                return
+            }
+            lastError = session.failStackTrace ?: session.output?.takeLast(240).orEmpty()
+            UHLog.w("download_warn", "Local FFmpeg attempt failed (${session.returnCode}): $lastError")
+        }
+        throw IOException("Local stream remux failed: $lastError")
+    }
+
+    // --- Section: ResilientHttpAndCryptoHelpers ---
+
+    private fun buildRequest(
+        url: String,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        rangeHeader: String? = null,
+        stripOrigin: Boolean = false,
+        minimalHeadersOnly: Boolean = false,
+    ): Request {
+        val merged = UhMediaStreamDownloader.capturedHeadersFor(url) + headers
+        val ua = merged.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+            ?: userAgent?.takeIf { it.isNotBlank() }
+            ?: UhHttpClient.DEFAULT_USER_AGENT
+        val builder = Request.Builder().url(url).get().header("User-Agent", ua)
+        val ref = merged.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+            ?: referer?.takeIf { it.isNotBlank() }
+        if (!ref.isNullOrBlank()) builder.header("Referer", ref)
+        if (!minimalHeadersOnly) {
+            merged.forEach { (k, v) ->
+                if (k.equals("User-Agent", true) || k.equals("Referer", true) || v.isBlank()) return@forEach
+                if (stripOrigin && k.equals("Origin", true)) return@forEach
+                builder.header(k, v)
+            }
+        }
+        if (!rangeHeader.isNullOrBlank()) builder.header("Range", rangeHeader)
+        return builder.build()
+    }
+
+    private fun fetchTextResilient(
+        url: String,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+    ): Pair<String, String>? {
+        val modes = listOf(false to false, true to false, false to true)
+        for ((stripOrigin, minimal) in modes) {
+            runCatching {
+                streamClient.newCall(buildRequest(url, referer, userAgent, headers, null, stripOrigin, minimal))
+                    .execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            return resp.request.url.toString() to resp.body?.string().orEmpty()
+                        }
+                    }
+            }
+        }
+        return null
+    }
+
+    private suspend fun fetchBytesResilient(
+        url: String,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        rangeHeader: String?,
+    ): ByteArray? {
+        for (attempt in 0 until MAX_SEGMENT_RETRIES) {
+            val stripOrigin = attempt == 1
+            val minimal = attempt == 2
+            val res = runCatching {
+                streamClient.newCall(buildRequest(url, referer, userAgent, headers, rangeHeader, stripOrigin, minimal))
+                    .execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.bytes() else null
+                    }
+            }.getOrNull()
+            if (res != null && res.isNotEmpty()) return res
+            if (attempt < MAX_SEGMENT_RETRIES - 1) delay(250L * (attempt + 1))
+        }
+        return null
+    }
+
+    private fun downloadDirectToFile(
+        url: String,
+        outFile: File,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ) {
+        val modes = listOf(false to false, true to false, false to true)
+        var lastCode = 0
+        for ((stripOrigin, minimal) in modes) {
+            val req = buildRequest(url, referer, userAgent, headers, null, stripOrigin, minimal)
+            streamClient.newCall(req).execute().use { resp ->
+                lastCode = resp.code
+                if (!resp.isSuccessful) return@use
+                val body = resp.body ?: throw IOException("Empty media body")
+                val totalLen = body.contentLength().coerceAtLeast(0L)
+                var copied = 0L
+                var tick = 0
+                body.byteStream().use { input ->
+                    outFile.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (isCancelledOrPaused()) throw CancellationException("Cancelled")
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            output.write(buf, 0, n)
+                            copied += n
+                            tick++
+                            if (tick % 12 == 0) onProgress(copied, totalLen.coerceAtLeast(copied), tick / 12)
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(copied, copied, 3)
+                return
+            }
+        }
+        throw IOException("Direct media fetch failed with HTTP $lastCode")
+    }
+
+    private fun decryptHlsSegmentIfNeeded(data: ByteArray, keySpec: HlsKeySpec?, sequence: Long): ByteArray {
+        val key = keySpec?.keyBytes ?: return data
+        if (keySpec.method != "AES-128" || key.size != 16) return data
+        val iv = keySpec.explicitIv ?: ByteBuffer.allocate(16).putLong(0L).putLong(sequence).array()
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        return cipher.doFinal(data)
+    }
+
+    private fun hexTo16Bytes(hex: String): ByteArray {
+        val clean = hex.trim().padStart(32, '0').takeLast(32)
+        val out = ByteArray(16)
+        for (i in 0 until 16) {
+            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+
+    private fun parseHlsByteRangeHeader(spec: String, defaultOffset: Long): Pair<String?, Long> {
+        val parts = spec.split('@')
+        val len = parts.getOrNull(0)?.toLongOrNull() ?: return null to defaultOffset
+        val offset = parts.getOrNull(1)?.toLongOrNull() ?: defaultOffset
+        if (len <= 0L || offset < 0L) return null to defaultOffset
+        val end = offset + len - 1L
+        return "bytes=$offset-$end" to (end + 1L)
+    }
+
+    private fun looksLikeMp4Box(file: File): Boolean {
+        if (!file.exists() || file.length() < 8L) return false
+        val header = ByteArray(12)
+        val read = runCatching { file.inputStream().use { it.read(header) } }.getOrDefault(0)
+        if (read < 8) return false
+        if (header[0] == 0x47.toByte()) return false
+        val box = String(header, 4, 4, Charsets.US_ASCII)
+        return box == "ftyp" || box == "styp" || box == "moof" || box == "moov" || box == "sidx"
+    }
+
+    private fun isDrmMpd(xml: String): Boolean =
+        xml.contains("<ContentProtection", ignoreCase = true) &&
+            (xml.contains("cenc", true) || xml.contains("edef8ba9", true) || xml.contains("widevine", true))
+
+    private fun xmlAttr(attrs: String, name: String): String? =
+        Regex("""\b$name="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)
+
+    private fun extractFirstTagText(xml: String, tag: String): String? =
+        Regex("""<$tag\b[^>]*>([^<]+)</$tag>""", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.getOrNull(1)?.trim()
+
+    private fun unescapeXml(raw: String): String = raw
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+
+    private fun substituteDashVars(
+        template: String,
+        repId: String,
+        bandwidth: Long,
+        number: Long,
+        time: Long,
+    ): String {
+        var out = template
+            .replace("\$RepresentationID\$", repId)
+            .replace("\$Bandwidth\$", bandwidth.toString())
+        out = Regex("\\\$Number(%0(\\d+)d)?\\\$").replace(out) { m ->
+            val width = m.groupValues.getOrNull(2)?.toIntOrNull()
+            if (width != null && width > 0) String.format(Locale.US, "%0${width}d", number) else number.toString()
+        }
+        out = Regex("\\\$Time(%0(\\d+)d)?\\\$").replace(out) { m ->
+            val width = m.groupValues.getOrNull(2)?.toIntOrNull()
+            if (width != null && width > 0) String.format(Locale.US, "%0${width}d", time) else time.toString()
+        }
+        return out.replace("$$", "$")
+    }
+
+    private fun parseIsoDurationSec(iso: String?): Double {
+        if (iso.isNullOrBlank()) return 0.0
+        val m = Regex("""PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?""", RegexOption.IGNORE_CASE)
+            .find(iso) ?: return 0.0
+        val h = m.groupValues.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+        val min = m.groupValues.getOrNull(2)?.toDoubleOrNull() ?: 0.0
+        val s = m.groupValues.getOrNull(3)?.toDoubleOrNull() ?: 0.0
+        return h * 3600.0 + min * 60.0 + s
+    }
+
+    private fun resolveRelativeUrl(baseUrl: String, rel: String): String? =
+        runCatching { URI(baseUrl).resolve(rel.trim()).toString() }.getOrNull()
+}

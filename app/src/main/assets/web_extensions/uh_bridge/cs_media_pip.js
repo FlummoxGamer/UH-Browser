@@ -1,6 +1,6 @@
 // -----------------------------------------------------------------------------
-// UH Bridge Content Module 3: Rich Media Metadata, Non-Destructive PiP &
-// Fullscreen Video Controls Bridge (Main Frame + Iframes + Open Shadow DOM)
+// UH Bridge Content Module 3: Rich Media Metadata, Smooth Scroll/Interaction
+// Tracking, Site-Aware Fullscreen, Stream-Only Resource Sniffing & Safe PiP
 // -----------------------------------------------------------------------------
 (function (C) {
     const api = C.api;
@@ -10,8 +10,14 @@
     let pipSavedAncestors = [];
     let pipSavedStyle = null;
     let currentAspectMode = "fit"; // canonical: "fit" | "fill" | "stretch"
+    let audioOnlyMode = false;
+    let isScrollingNow = false;
+    let lastInteractedAtMs = 0;
     let mediaReportTimer = null;
+    let scrollSettleTimer = null;
+    let rafRectPending = false;
     let mediaProgressInterval = 0;
+    const reportedPerfStreams = new Set();
 
     function collectMediaElementsDeep(root, tagName, out) {
         if (!root || out.length >= 24) return;
@@ -71,6 +77,41 @@
             }
         } catch (_e) {}
         return "";
+    }
+
+    // Bounded resource scan for stream-only / MSE / blob sites whose manifest URLs
+    // were fetched via JS before or outside standard <video src> tags.
+    function scanPerformanceMediaStreams() {
+        try {
+            if (!window.performance || typeof window.performance.getEntriesByType !== "function") return;
+            const entries = window.performance.getEntriesByType("resource");
+            if (!entries || !entries.length) return;
+            const start = Math.max(0, entries.length - 120);
+            for (let i = entries.length - 1; i >= start; i--) {
+                const name = String((entries[i] && entries[i].name) || "").trim();
+                if (!name || !/^https?:\/\//i.test(name)) continue;
+                if (reportedPerfStreams.has(name)) continue;
+                const low = name.toLowerCase();
+                let kind = "";
+                if (/\.m3u8(\?|#|$)/i.test(low) || low.includes("/hls/") && low.includes("m3u8")) kind = "hls";
+                else if (/\.mpd(\?|#|$)/i.test(low) || low.includes("manifest.mpd")) kind = "dash";
+                else if (/\.(mp4|webm|m4v)(\?|#|$)/i.test(low) && !/\.(m4s|ts)(\?|#|$)/i.test(low)) kind = "video";
+                else if (/\.(m4a|mp3|ogg|opus)(\?|#|$)/i.test(low)) kind = "audio";
+                else if (low.includes("/videoplayback") && (low.includes("mime=video") || low.includes("mime=audio"))) {
+                    kind = low.includes("mime=audio") ? "audio" : "video";
+                }
+                if (!kind) continue;
+                if (reportedPerfStreams.size > 160) reportedPerfStreams.clear();
+                reportedPerfStreams.add(name);
+                api.runtime.sendMessage({
+                    type: "UH_MEDIA_STREAM_FOUND",
+                    url: name,
+                    kind: kind,
+                    pageUrl: window.location.href,
+                    referer: window.location.href
+                }).catch(() => {});
+            }
+        } catch (_e) {}
     }
 
     function collectTextTracks(el) {
@@ -198,6 +239,9 @@
             streamUrl: resolvePlayableUrl(el),
             playing: !el.paused && !el.ended,
             muted: Boolean(el.muted),
+            audioOnly: audioOnlyMode,
+            isScrolling: isScrollingNow,
+            interactedAtMs: lastInteractedAtMs,
             playbackRate: rate,
             aspectMode: currentAspectMode,
             hasVideo: isVideo,
@@ -217,7 +261,16 @@
         mediaReportTimer = setTimeout(() => {
             mediaReportTimer = null;
             reportMediaStateNow();
-        }, typeof delayMs === "number" ? delayMs : 160);
+        }, typeof delayMs === "number" ? delayMs : 90);
+    }
+
+    function scheduleRafRectReport() {
+        if (rafRectPending) return;
+        rafRectPending = true;
+        requestAnimationFrame(() => {
+            rafRectPending = false;
+            reportMediaStateNow();
+        });
     }
 
     function syncMediaProgressTimer() {
@@ -230,7 +283,7 @@
                     return;
                 }
                 reportMediaStateNow();
-            }, 1200);
+            }, 1100);
         } else if (!playing && mediaProgressInterval) {
             clearInterval(mediaProgressInterval);
             mediaProgressInterval = 0;
@@ -242,26 +295,74 @@
             const t = e && e.target;
             if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) {
                 activeMediaEl = t;
+                if (evt === "play" || evt === "playing" || evt === "loadedmetadata") {
+                    lastInteractedAtMs = Date.now();
+                    scanPerformanceMediaStreams();
+                }
                 syncMediaProgressTimer();
-                scheduleMediaReport(120);
+                scheduleMediaReport(80);
             }
         }, true);
     });
 
-    function onViewportLayoutShift() {
-        if (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO" && !activeMediaEl.paused && !activeMediaEl.ended) {
-            scheduleMediaReport(110);
+    // Detect taps/clicks on video players so toolbar appears on interaction and reappears after scroll.
+    function findVideoNearEventTarget(target) {
+        if (!target || target.nodeType !== 1) return null;
+        if (target.tagName === "VIDEO") return target;
+        let cur = target;
+        let hops = 0;
+        while (cur && cur !== document.body && cur !== document.documentElement && hops < 6) {
+            hops++;
+            try {
+                if (cur.querySelector) {
+                    const v = cur.querySelector("video");
+                    if (v && v.isConnected) return v;
+                }
+            } catch (_e) {}
+            cur = cur.parentElement;
         }
+        return null;
     }
-    window.addEventListener("scroll", onViewportLayoutShift, { passive: true, capture: true });
-    window.addEventListener("resize", onViewportLayoutShift, { passive: true });
+
+    document.addEventListener("pointerdown", (e) => {
+        const v = findVideoNearEventTarget(e && e.target);
+        if (v) {
+            activeMediaEl = v;
+            isScrollingNow = false;
+            lastInteractedAtMs = Date.now();
+            scanPerformanceMediaStreams();
+            scheduleRafRectReport();
+        }
+    }, { passive: true, capture: true });
+
+    // O(1) passive scroll observer: hides toolbar immediately on scroll and re-reports settled rect.
+    function onViewportScroll() {
+        if (!activeMediaEl || !activeMediaEl.isConnected || activeMediaEl.tagName !== "VIDEO") return;
+        if (!isScrollingNow) {
+            isScrollingNow = true;
+            reportMediaStateNow();
+        }
+        if (scrollSettleTimer) clearTimeout(scrollSettleTimer);
+        scrollSettleTimer = setTimeout(() => {
+            scrollSettleTimer = null;
+            isScrollingNow = false;
+            scheduleRafRectReport();
+        }, 220);
+    }
+
+    window.addEventListener("scroll", onViewportScroll, { passive: true, capture: true });
+    window.addEventListener("resize", () => {
+        if (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO") {
+            scheduleRafRectReport();
+        }
+    }, { passive: true });
 
     document.addEventListener("fullscreenchange", () => {
         if (!document.fullscreenElement && activeMediaEl && currentAspectMode !== "fit") {
             currentAspectMode = "fit";
             try { activeMediaEl.style.objectFit = ""; } catch (_e) {}
         }
-        scheduleMediaReport(80);
+        scheduleRafRectReport();
     }, true);
 
     function normalizeCanonicalAspect(mode) {
@@ -285,6 +386,115 @@
         } catch (_e) {}
     }
 
+    function applyAudioOnlyMode(el, enable) {
+        audioOnlyMode = Boolean(enable);
+        if (!el || el.tagName !== "VIDEO") return;
+        try {
+            if (audioOnlyMode) {
+                el.style.setProperty("opacity", "0.02", "important");
+                if (el.paused) el.play().catch(() => {});
+            } else {
+                el.style.removeProperty("opacity");
+            }
+        } catch (_e) {}
+    }
+
+    // Site-aware fullscreen: finds the website's own fullscreen control inside the active
+    // video's player container first, or fullscreens the enclosing player wrapper (preserving
+    // site seekbar, captions, and quality controls) rather than isolating bare <video>.
+    function findEnclosingPlayerContainer(videoEl) {
+        if (!videoEl || !videoEl.parentElement) return videoEl;
+        let vr;
+        try { vr = videoEl.getBoundingClientRect(); } catch (_e) { return videoEl; }
+        const vW = Math.max(1, vr.width);
+        const vH = Math.max(1, vr.height);
+        let best = videoEl;
+        let cur = videoEl.parentElement;
+        let depth = 0;
+        while (cur && cur !== document.body && cur !== document.documentElement && depth < 7) {
+            depth++;
+            try {
+                const r = cur.getBoundingClientRect();
+                const fitsPlayerSize = r.width <= vW * 1.35 + 40 && r.height <= vH * 1.45 + 90;
+                if (!fitsPlayerSize) break;
+                const hasControls = Boolean(cur.querySelector("button, [role='button'], input[type='range']"));
+                if (hasControls) best = cur;
+            } catch (_e) {
+                break;
+            }
+            cur = cur.parentElement;
+        }
+        return best;
+    }
+
+    function findSiteFullscreenButton(container) {
+        const selectors = [
+            "button.fullscreen-icon",
+            ".fullscreen-icon",
+            ".ytp-fullscreen-button",
+            ".vjs-fullscreen-control",
+            ".plyr__control[data-plyr='fullscreen']",
+            ".jw-icon-fullscreen",
+            "button[aria-label*='full screen' i]",
+            "button[aria-label*='fullscreen' i]",
+            "button[title*='full screen' i]",
+            "button[title*='fullscreen' i]",
+            "[data-testid*='fullscreen' i]",
+            "[role='button'][aria-label*='full' i]"
+        ];
+        const scopes = container && container !== document ? [container, document] : [document];
+        for (let s = 0; s < scopes.length; s++) {
+            const root = scopes[s];
+            for (let i = 0; i < selectors.length; i++) {
+                try {
+                    const btn = root.querySelector(selectors[i]);
+                    if (btn && typeof btn.click === "function") {
+                        const rect = btn.getBoundingClientRect();
+                        if (rect.width > 0 || rect.height > 0 || s === 0) return btn;
+                    }
+                } catch (_e) {}
+            }
+        }
+        return null;
+    }
+
+    function triggerSiteAwareFullscreen(el) {
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+            if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+            return;
+        }
+        if (!el || el.tagName !== "VIDEO") return;
+        const playerContainer = findEnclosingPlayerContainer(el);
+        try {
+            playerContainer.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true }));
+        } catch (_e) {}
+
+        const fsBtn = findSiteFullscreenButton(playerContainer);
+        if (fsBtn) {
+            try {
+                fsBtn.click();
+                setTimeout(() => {
+                    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+                        const target = playerContainer || el;
+                        if (target.requestFullscreen) target.requestFullscreen().catch(() => {});
+                        else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+                    }
+                }, 160);
+                return;
+            } catch (_e) {}
+        }
+
+        const target = playerContainer && playerContainer !== document.body ? playerContainer : el;
+        if (target.requestFullscreen) {
+            target.requestFullscreen().catch(() => {
+                if (target !== el && el.requestFullscreen) el.requestFullscreen().catch(() => {});
+            });
+        } else if (el.webkitEnterFullscreen) {
+            el.webkitEnterFullscreen();
+        }
+    }
+
     function handleMediaControlAction(msg) {
         const el = (activeMediaEl && activeMediaEl.isConnected) ? activeMediaEl : findPrimaryMediaElement();
         if (!el) return;
@@ -301,6 +511,9 @@
                     break;
                 case "TOGGLE_MUTE":
                     el.muted = !el.muted;
+                    break;
+                case "TOGGLE_AUDIO_ONLY":
+                    applyAudioOnlyMode(el, !audioOnlyMode);
                     break;
                 case "SET_RATE": {
                     const r = Number(msg.rate);
@@ -366,20 +579,7 @@
                     break;
                 }
                 case "TOGGLE_FULLSCREEN":
-                    try {
-                        if (document.fullscreenElement || document.webkitFullscreenElement) {
-                            if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
-                        } else if (el.tagName === "VIDEO") {
-                            const containerFs = document.querySelector(".ytp-fullscreen-button, button[aria-label*='fullscreen' i], [data-testid*='fullscreen' i]");
-                            if (containerFs && typeof containerFs.click === "function") {
-                                containerFs.click();
-                            } else if (el.requestFullscreen) {
-                                el.requestFullscreen().catch(() => {});
-                            } else if (el.webkitEnterFullscreen) {
-                                el.webkitEnterFullscreen();
-                            }
-                        }
-                    } catch (_e) {}
+                    triggerSiteAwareFullscreen(el);
                     break;
                 case "EXIT_FULLSCREEN_AND_PAUSE":
                     try { el.pause(); } catch (_e) {}
@@ -390,23 +590,25 @@
                     } catch (_e) {}
                     break;
                 case "REQUEST_MEDIA_SNAPSHOT":
+                    scanPerformanceMediaStreams();
                     reportMediaStateNow();
                     return;
             }
-            setTimeout(reportMediaStateNow, 100);
+            setTimeout(reportMediaStateNow, 90);
         } catch (_e) {}
     }
 
-    // Safe non-destructive PiP framing: brings <video> cleanly above page chrome without
-    // hiding body * (which breaks Shadow DOM & iframe-hosted video elements and causes black PiP).
+    // Single-shot, idempotent PiP framing: prevents redundant CSS reflows and frame stalls.
     function setPipVideoIsolation(enable) {
         const styleId = "__uh_pip_isolation_style";
         if (enable) {
-            if (pipIsolatedVideo) return;
             const video = (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO")
                 ? activeMediaEl
                 : findPrimaryMediaElement();
             if (!video || video.tagName !== "VIDEO") return;
+            if (pipIsolatedVideo === video && document.documentElement.classList.contains("__uh_pip_active")) {
+                return;
+            }
 
             pipIsolatedVideo = video;
             pipSavedStyle = video.getAttribute("style");
@@ -437,6 +639,9 @@
             document.documentElement.classList.add("__uh_pip_active");
             video.classList.add("__uh_pip_video_only");
         } else {
+            if (!pipIsolatedVideo && !document.documentElement.classList.contains("__uh_pip_active")) {
+                return;
+            }
             document.documentElement.classList.remove("__uh_pip_active");
             const styleEl = document.getElementById(styleId);
             if (styleEl) styleEl.remove();
@@ -451,6 +656,7 @@
                 video.classList.remove("__uh_pip_video_only");
                 if (pipSavedStyle !== null) video.setAttribute("style", pipSavedStyle);
                 else video.removeAttribute("style");
+                if (audioOnlyMode) applyAudioOnlyMode(video, true);
                 if (currentAspectMode !== "fit") applyAspectMode(video, currentAspectMode);
             }
             pipIsolatedVideo = null;

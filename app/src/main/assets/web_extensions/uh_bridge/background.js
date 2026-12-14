@@ -180,6 +180,9 @@
                 streamUrl: message.streamUrl || "",
                 playing: message.playing === true,
                 muted: message.muted === true,
+                audioOnly: message.audioOnly === true,
+                isScrolling: message.isScrolling === true,
+                interactedAtMs: Number(message.interactedAtMs) || 0,
                 playbackRate: Number(message.playbackRate) || 1,
                 aspectMode: String(message.aspectMode || "fit"),
                 hasVideo: message.hasVideo === true,
@@ -191,6 +194,20 @@
                 videoHeight: Number(message.videoHeight) || 0,
                 subtitles: Array.isArray(message.subtitles) ? message.subtitles : [],
                 audioTracks: Array.isArray(message.audioTracks) ? message.audioTracks : []
+            }).catch(() => {});
+            return Promise.resolve(true);
+        }
+        if (message.type === "UH_MEDIA_STREAM_FOUND" && message.url) {
+            const url = String(message.url || "").trim();
+            const captured = (B.recentMediaHeaders && B.recentMediaHeaders.get(url)) || {};
+            api.runtime.sendNativeMessage("uhApp", {
+                type: "MEDIA_STREAM_DETECTED",
+                kind: String(message.kind || "video"),
+                url: url,
+                pageUrl: String(message.pageUrl || ""),
+                referer: String(message.referer || message.pageUrl || ""),
+                mime: String(message.mime || ""),
+                headers: captured
             }).catch(() => {});
             return Promise.resolve(true);
         }

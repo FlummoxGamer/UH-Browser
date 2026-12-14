@@ -117,7 +117,10 @@
                     if (!reqHost) return {};
                     const isThirdParty = !pageHost || B.getRegistrableBase(reqHost) !== B.getRegistrableBase(pageHost);
 
-                    if (isPaused) return {};
+                    if (isPaused) {
+                        detectStandaloneMediaUrl(details, pageUrl, "", 0);
+                        return {};
+                    }
 
                     const typeBit = B.mapDetailsTypeToBit(details.type);
                     const cacheableStatic = isStaticCacheableType(details.type);
@@ -127,6 +130,7 @@
                         const baseKeyUrl = qIdx > 0 ? details.url.slice(0, qIdx) : details.url;
                         staticCacheKey = shieldState.shieldLevel + "|" + pageHost + "|" + details.type + "|" + baseKeyUrl;
                         if (allowDecisionCache.has(staticCacheKey)) {
+                            detectStandaloneMediaUrl(details, pageUrl, "", 0);
                             return {};
                         }
                     }
@@ -352,7 +356,7 @@
                     if (cacheableStatic && staticCacheKey && !unresolvedFirstPartySub) {
                         putAllowCache(staticCacheKey);
                     }
-                    detectStandaloneMediaUrl(details, pageUrl, "");
+                    detectStandaloneMediaUrl(details, pageUrl, "", 0);
                     if (isThirdParty || details.type === "script" || details.type === "xmlhttprequest" || details.type === "fetch" || details.type === "sub_frame") {
                         B.queueRequestLog(pageHost, reqHost, details.url, details.type, "ALLOWED", isThirdParty ? "3P" : "1P");
                     }
@@ -373,25 +377,67 @@
         if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower)) return "dash";
         if (/\.vtt(\?|#|$)|\.srt(\?|#|$)|\.ttml(\?|#|$)|\.ass(\?|#|$)/i.test(lower) || m.startsWith("text/vtt")) return "subtitle";
         if (/\.(ts|m4s|cmf[av]|key)(\?|#|$)/i.test(lower)) return "";
-        if (m.startsWith("audio/") || /\.(m4a|mp3|ogg|opus)(\?|#|$)/i.test(lower)) return "audio";
+        if (type !== "media" && /(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b/i.test(lower) && !m.includes("mpegurl") && !m.includes("dash")) return "";
+        if (m.startsWith("audio/") || /\.(m4a|mp3|ogg|opus|aac|flac)(\?|#|$)/i.test(lower)) return "audio";
         if (type === "media" || m.startsWith("video/") || /\.(mp4|webm|m4v|mov|mkv)(\?|#|$)/i.test(lower)) return "video";
+        if (lower.includes("/videoplayback") && (m.startsWith("application/octet-stream") || m.includes("video") || m.includes("audio"))) {
+            return m.includes("audio") ? "audio" : "video";
+        }
         return "";
     }
 
-    function detectStandaloneMediaUrl(details, pageUrl, contentType) {
+    function parseResponseContentLength(respHeaders) {
+        let len = 0;
+        let rangeTotal = 0;
+        for (let i = 0; i < respHeaders.length; i++) {
+            const h = respHeaders[i];
+            if (!h || !h.name || !h.value) continue;
+            const ln = h.name.toLowerCase();
+            if (ln === "content-range") {
+                const slash = String(h.value).lastIndexOf("/");
+                if (slash >= 0) {
+                    const parsed = parseInt(String(h.value).slice(slash + 1).trim(), 10);
+                    if (Number.isFinite(parsed) && parsed > 0) rangeTotal = parsed;
+                }
+            } else if (ln === "content-length") {
+                const parsed = parseInt(String(h.value).trim(), 10);
+                if (Number.isFinite(parsed) && parsed > 0) len = parsed;
+            }
+        }
+        return rangeTotal > 0 ? rangeTotal : len;
+    }
+
+    function collectHeadersForUrl(url) {
+        const host = B.normalizeHost(url);
+        const hostHdrs = (host && B.recentHostMediaHeaders && B.recentHostMediaHeaders.get(host)) || null;
+        const exactHdrs = (B.recentMediaHeaders && B.recentMediaHeaders.get(url)) || null;
+        if (!hostHdrs && !exactHdrs) return {};
+        return Object.assign({}, hostHdrs || {}, exactHdrs || {});
+    }
+
+    function detectStandaloneMediaUrl(details, pageUrl, contentType, contentLength) {
         if (!details || !details.url) return;
         const kind = classifyMediaHint(details.url, details.type, contentType);
         if (!kind) return;
         const tabId = (typeof details.tabId === "number") ? details.tabId : -1;
         const cacheKey = tabId + "|" + details.url;
         const now = Date.now();
-        const prevTs = recentMediaEmitCache.get(cacheKey) || 0;
-        const hasNewMime = Boolean(contentType);
-        if (!hasNewMime && (now - prevTs < 8000)) return;
-        if (hasNewMime && (now - prevTs < 2500)) return;
-        if (recentMediaEmitCache.size > 240) recentMediaEmitCache.clear();
-        recentMediaEmitCache.set(cacheKey, now);
-        const capturedHeaders = (B.recentMediaHeaders && B.recentMediaHeaders.get(details.url)) || null;
+        const prev = recentMediaEmitCache.get(cacheKey);
+        const capturedHeaders = collectHeadersForUrl(details.url);
+        const hasHeaders = Object.keys(capturedHeaders).length > 0;
+        const hasNewMeta = Boolean(contentType) || (contentLength > 0) || hasHeaders;
+        if (prev) {
+            const age = now - prev.ts;
+            const upgraded = (!prev.hadMeta && hasNewMeta) || (contentLength > prev.len);
+            if (!upgraded && age < 8000) return;
+            if (upgraded && age < 150) return;
+        }
+        if (recentMediaEmitCache.size > 260) recentMediaEmitCache.clear();
+        recentMediaEmitCache.set(cacheKey, {
+            ts: now,
+            hadMeta: hasNewMeta,
+            len: Math.max(prev ? prev.len : 0, contentLength || 0)
+        });
         try {
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STREAM_DETECTED",
@@ -400,12 +446,13 @@
                 pageUrl: pageUrl || details.documentUrl || details.originUrl || "",
                 referer: details.documentUrl || pageUrl || "",
                 mime: contentType || "",
-                headers: capturedHeaders || {}
+                contentLength: contentLength || 0,
+                headers: capturedHeaders
             }).catch(() => {});
         } catch (_e) {}
     }
 
-    // 4) $csp=... response header injection + media Content-Type detection
+    // 4) $csp=... response header injection + media Content-Type & header detection
     if (api.webRequest && api.webRequest.onHeadersReceived) {
         api.webRequest.onHeadersReceived.addListener(
             (details) => {
@@ -421,11 +468,10 @@
                                 break;
                             }
                         }
-                        if (ct) {
-                            const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
-                            const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
-                            detectStandaloneMediaUrl(details, tabUrl, ct);
-                        }
+                        const clen = parseResponseContentLength(respHeaders);
+                        const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
+                        const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
+                        detectStandaloneMediaUrl(details, tabUrl, ct, clen);
                         return {};
                     }
                     if (shieldState.shieldLevel === 0) return {};

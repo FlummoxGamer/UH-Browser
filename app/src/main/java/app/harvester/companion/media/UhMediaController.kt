@@ -44,6 +44,7 @@ data class UhDetectedStream(
     val pageUrl: String = "",
     val referer: String = "",
     val mime: String = "",
+    val contentLength: Long = 0L,
     val headers: Map<String, String> = emptyMap(),
     val detectedAtMs: Long = System.currentTimeMillis(),
 )
@@ -59,6 +60,9 @@ data class UhMediaSnapshot(
     val isPrivate: Boolean = false,
     val isPlaying: Boolean = false,
     val isMuted: Boolean = false,
+    val audioOnly: Boolean = false,
+    val isScrolling: Boolean = false,
+    val interactedAtMs: Long = 0L,
     val isActive: Boolean = false,
     val isNativePlayer: Boolean = false,
     val hasVideo: Boolean = false,
@@ -246,6 +250,7 @@ object UhMediaController {
         val pageUrl = json.optString("pageUrl", "").trim()
         val referer = json.optString("referer", "").trim()
         val mime = json.optString("mime", "").trim()
+        val contentLength = json.optLong("contentLength", 0L).coerceAtLeast(0L)
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         val hdrsObj = json.optJSONObject("headers")
         val capturedHeaders = if (hdrsObj != null) {
@@ -281,6 +286,7 @@ object UhMediaController {
                     pageUrl = pageUrl.ifBlank { prev?.pageUrl.orEmpty() },
                     referer = referer.ifBlank { prev?.referer.orEmpty() }.ifBlank { pageUrl },
                     mime = mime.ifBlank { prev?.mime.orEmpty() },
+                    contentLength = maxOf(prev?.contentLength ?: 0L, contentLength),
                     headers = mergedHeaders,
                 )
                 recentStreams.removeAll { it.url == url }
@@ -346,6 +352,9 @@ object UhMediaController {
             streamUrl = streamUrl,
             playing = json.optBoolean("playing", false),
             muted = json.optBoolean("muted", false),
+            audioOnly = json.optBoolean("audioOnly", false),
+            isScrolling = json.optBoolean("isScrolling", false),
+            interactedAtMs = json.optLong("interactedAtMs", 0L).coerceAtLeast(0L),
             playbackRate = rate,
             aspectMode = normalizeAspectMode(json.optString("aspectMode", "fit")),
             hasVideo = json.optBoolean("hasVideo", false),
@@ -614,6 +623,11 @@ object UhMediaController {
         }
         GeckoWebExtensionBridge.sendMediaControlAction("TOGGLE_MUTE")
         _state.update { it.copy(isMuted = !it.isMuted, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    fun toggleAudioOnly() {
+        GeckoWebExtensionBridge.sendMediaControlAction("TOGGLE_AUDIO_ONLY")
+        _state.update { it.copy(audioOnly = !it.audioOnly, updatedAtMs = System.currentTimeMillis()) }
     }
 
     fun setPlaybackRate(rate: Float) {

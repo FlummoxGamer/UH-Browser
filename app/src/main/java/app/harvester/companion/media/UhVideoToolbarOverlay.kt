@@ -7,11 +7,17 @@ import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateIntOffsetAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,12 +41,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -64,9 +77,13 @@ import kotlin.math.roundToInt
 // --- Section: FloatingWebVideoToolbar ---
 
 /**
- * Floating pill toolbar anchored directly below the bottom-right corner of the active playing
- * webpage video. Never covers the video frame or interferes with the website's own player UI.
- * Actions: Download (instant quality sheet), PiP, Fullscreen, and Overflow (Hide / Video Options).
+ * Always-translucent, theme-adaptive neutral monochrome floating Video Toolbar.
+ * - Appears when a webpage video is playing OR recently tapped/interacted with.
+ * - Hides automatically while the page is scrolling and reappears smoothly when scroll settles.
+ * - Follows the active video smoothly with spring animation AND supports free hold-and-drag
+ *   repositioning anywhere within safe viewport bounds.
+ * - 3-dot overflow exposes Playback Speed, Mute/Unmute, Background Audio Only, Reset Position,
+ *   Hide for this video, Hide on host, and Video Options.
  */
 @Composable
 fun UhWebVideoToolbar(
@@ -84,10 +101,14 @@ fun UhWebVideoToolbar(
     }
 
     var hiddenForSessionKey by remember { mutableStateOf("") }
-    var hiddenHostsVersion by remember { mutableStateOf(0) }
+    var hiddenHostsVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
 
     val sessionKey = "${media.tabId}|${media.pageUrl}"
+    var hasUserDragged by remember(sessionKey) { mutableStateOf(false) }
+    var dragPosX by remember(sessionKey) { mutableFloatStateOf(0f) }
+    var dragPosY by remember(sessionKey) { mutableFloatStateOf(0f) }
+
     val isHostHidden = remember(currentHost, hiddenHostsVersion) {
         currentHost.isNotBlank() &&
             currentHost in SettingsPrefs.getStringSet(context, SettingsPrefs.K_VIDEO_TOOLBAR_HIDDEN_HOSTS)
@@ -100,12 +121,31 @@ fun UhWebVideoToolbar(
         (vRect.right - vRect.left) > 0.14f &&
         (vRect.bottom - vRect.top) > 0.08f
 
+    var interactionWindowActive by remember(sessionKey) { mutableStateOf(false) }
+    LaunchedEffect(media.interactedAtMs, media.isPlaying, menuExpanded) {
+        if (media.interactedAtMs <= 0L) {
+            interactionWindowActive = false
+            return@LaunchedEffect
+        }
+        val remaining = 12_000L - (System.currentTimeMillis() - media.interactedAtMs)
+        if (remaining > 0L) {
+            interactionWindowActive = true
+            if (!media.isPlaying && !menuExpanded) {
+                delay(remaining)
+                interactionWindowActive = false
+            }
+        } else {
+            interactionWindowActive = menuExpanded
+        }
+    }
+
     val shouldShow = !isHtml5Fullscreen &&
         media.isActive &&
         media.hasVideo &&
-        media.isPlaying &&
         !media.isNativePlayer &&
         media.updatedAtMs > 0L &&
+        (media.isPlaying || interactionWindowActive || menuExpanded) &&
+        !media.isScrolling &&
         videoVisibleInViewport &&
         !isHostHidden &&
         hiddenForSessionKey != sessionKey
@@ -114,7 +154,10 @@ fun UhWebVideoToolbar(
         if (!shouldShow) menuExpanded = false
     }
 
-    if (!shouldShow) return
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val pillBg = if (isDark) Color(0xB8121212) else Color(0xD9FFFFFF)
+    val pillFg = if (isDark) Color.White else Color(0xFF111111)
+    val pillBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.14f)
 
     val density = LocalDensity.current
 
@@ -125,37 +168,84 @@ fun UhWebVideoToolbar(
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(240f)
         val maxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(240f)
-        val pillWidthPx = with(density) { 184.dp.toPx() }
-        val pillHeightPx = with(density) { 44.dp.toPx() }
+        val pillWidthPx = with(density) { 176.dp.toPx() }
+        val pillHeightPx = with(density) { 42.dp.toPx() }
         val edgePadPx = with(density) { 12.dp.toPx() }
         val gapBelowVideoPx = with(density) { 8.dp.toPx() }
         val topMinY = with(density) { if (isBarBottom) 12.dp.toPx() else 68.dp.toPx() }
         val bottomMaxY = (maxHeightPx - with(density) { if (isBarBottom) 76.dp.toPx() else 18.dp.toPx() } - pillHeightPx)
             .coerceAtLeast(topMinY)
+        val maxClampX = (maxWidthPx - pillWidthPx - edgePadPx).coerceAtLeast(edgePadPx)
 
-        // Anchor directly beneath the bottom-right corner of the playing video frame.
-        val desiredX = (vRect.right * maxWidthPx - pillWidthPx - with(density) { 4.dp.toPx() })
-            .coerceIn(edgePadPx, (maxWidthPx - pillWidthPx - edgePadPx).coerceAtLeast(edgePadPx))
-        val desiredY = (vRect.bottom * maxHeightPx + gapBelowVideoPx)
-            .coerceIn(topMinY, bottomMaxY)
+        val autoX = if (vRect != null) {
+            (vRect.right * maxWidthPx - pillWidthPx - with(density) { 4.dp.toPx() })
+                .coerceIn(edgePadPx, maxClampX)
+        } else {
+            maxClampX
+        }
+        val autoY = if (vRect != null) {
+            (vRect.bottom * maxHeightPx + gapBelowVideoPx)
+                .coerceIn(topMinY, bottomMaxY)
+        } else {
+            bottomMaxY
+        }
+
+        val targetOffset = if (hasUserDragged) {
+            IntOffset(
+                dragPosX.coerceIn(edgePadPx, maxClampX).roundToInt(),
+                dragPosY.coerceIn(topMinY, bottomMaxY).roundToInt(),
+            )
+        } else {
+            IntOffset(autoX.roundToInt(), autoY.roundToInt())
+        }
+
+        val animatedOffset by animateIntOffsetAsState(
+            targetValue = targetOffset,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "video_toolbar_offset",
+        )
+
+        val renderOffset = if (hasUserDragged) targetOffset else animatedOffset
+
+        val latestAutoX by rememberUpdatedState(autoX)
+        val latestAutoY by rememberUpdatedState(autoY)
 
         Box(
-            modifier = Modifier
-                .offset { IntOffset(desiredX.roundToInt(), desiredY.roundToInt()) },
+            modifier = Modifier.offset { renderOffset },
         ) {
             AnimatedVisibility(
-                visible = true,
+                visible = shouldShow,
                 enter = fadeIn() + scaleIn(initialScale = 0.92f),
                 exit = fadeOut() + scaleOut(targetScale = 0.92f),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = RoundedCornerShape(21.dp),
+                    color = pillBg,
+                    contentColor = pillFg,
+                    border = BorderStroke(1.dp, pillBorder),
                     shadowElevation = 6.dp,
+                    modifier = Modifier.pointerInput(sessionKey, maxClampX, topMinY, bottomMaxY) {
+                        detectDragGestures(
+                            onDragStart = {
+                                if (!hasUserDragged) {
+                                    dragPosX = latestAutoX
+                                    dragPosY = latestAutoY
+                                    hasUserDragged = true
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragPosX = (dragPosX + dragAmount.x).coerceIn(edgePadPx, maxClampX)
+                                dragPosY = (dragPosY + dragAmount.y).coerceIn(topMinY, bottomMaxY)
+                            },
+                        )
+                    },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
@@ -172,7 +262,8 @@ fun UhWebVideoToolbar(
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24),
                                 contentDescription = "Download video",
-                                modifier = Modifier.size(20.dp),
+                                tint = pillFg,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
 
@@ -183,7 +274,8 @@ fun UhWebVideoToolbar(
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24),
                                 contentDescription = "Picture-in-Picture",
-                                modifier = Modifier.size(20.dp),
+                                tint = pillFg,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
 
@@ -194,7 +286,8 @@ fun UhWebVideoToolbar(
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_FULLSCREEN_24),
                                 contentDescription = "Fullscreen",
-                                modifier = Modifier.size(20.dp),
+                                tint = pillFg,
+                                modifier = Modifier.size(19.dp),
                             )
                         }
 
@@ -205,8 +298,9 @@ fun UhWebVideoToolbar(
                             ) {
                                 Icon(
                                     painter = uhIconPainter(UhIconId.UH_IC_MORE_24),
-                                    contentDescription = "More video options",
-                                    modifier = Modifier.size(20.dp),
+                                    contentDescription = "More video controls",
+                                    tint = pillFg,
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
 
@@ -214,6 +308,92 @@ fun UhWebVideoToolbar(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
                             ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Playback Speed",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { rate ->
+                                            val active = abs(media.playbackRate - rate) < 0.05f
+                                            val chipBg = if (active) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                            }
+                                            val chipFg = if (active) {
+                                                MaterialTheme.colorScheme.surface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(chipBg)
+                                                    .clickable {
+                                                        UhMediaController.setPlaybackRate(rate)
+                                                        menuExpanded = false
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (rate == 1.0f) "1x" else "${rate}x",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = chipFg,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                DropdownMenuItem(
+                                    text = { Text(if (media.isMuted) "Unmute video" else "Mute video") },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = uhIconPainter(
+                                                if (media.isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24,
+                                            ),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        UhMediaController.toggleMute()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (media.audioOnly) "Exit background audio mode" else "Background audio only")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        UhMediaController.toggleAudioOnly()
+                                    },
+                                )
+                                if (hasUserDragged) {
+                                    DropdownMenuItem(
+                                        text = { Text("Reset toolbar position") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            hasUserDragged = false
+                                        },
+                                    )
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                                 DropdownMenuItem(
                                     text = { Text("Hide for this video") },
                                     onClick = {
@@ -268,8 +448,9 @@ internal data class WebFsGestureHudState(
 
 /**
  * Non-invasive touch gesture observer for webpage HTML5 fullscreen videos.
- * Runs from HomeActivity.dispatchTouchEvent so single taps and website player controls
- * (play/pause, seekbar, captions, quality) pass straight through to GeckoView untouched.
+ * Dispatches a synthetic ACTION_CANCEL to the underlying browser surface the moment
+ * a vertical drag, horizontal drag, or hold-boost claims ownership so GeckoView's
+ * touch/click state machine never locks up after gestures.
  */
 object UhWebFullscreenGestureController {
 
@@ -291,6 +472,7 @@ object UhWebFullscreenGestureController {
     private var activeVerticalDrag = false
     private var activeHorizontalDrag = false
     private var isHoldBoosting = false
+    private var cancelledUnderlying = false
     private var preBoostRate = 1f
     private var dragSideBrightness = false
     private var verticalAccum = 0f
@@ -302,6 +484,7 @@ object UhWebFullscreenGestureController {
         ev: MotionEvent,
         isHtml5Fullscreen: Boolean,
         isInPipMode: Boolean,
+        onCancelUnderlyingTouch: ((MotionEvent) -> Unit)? = null,
     ): Boolean {
         if (!isHtml5Fullscreen || isInPipMode) {
             if (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag) {
@@ -320,11 +503,22 @@ object UhWebFullscreenGestureController {
         val density = metrics.density.coerceAtLeast(1f)
         val screenW = metrics.widthPixels.coerceAtLeast(1).toFloat()
         val screenH = metrics.heightPixels.coerceAtLeast(1).toFloat()
-        val slopPx = 16f * density
+        val slopPx = 18f * density
 
         if (ev.pointerCount > 1) {
             resetGestureState(restoreBoost = true)
             return false
+        }
+
+        fun emitCancelOnce(source: MotionEvent) {
+            if (cancelledUnderlying) return
+            cancelledUnderlying = true
+            val cancelEv = MotionEvent.obtain(source).apply { action = MotionEvent.ACTION_CANCEL }
+            try {
+                onCancelUnderlyingTouch?.invoke(cancelEv)
+            } finally {
+                cancelEv.recycle()
+            }
         }
 
         when (ev.actionMasked) {
@@ -336,9 +530,10 @@ object UhWebFullscreenGestureController {
                 downTimeMs = ev.eventTime
                 activeVerticalDrag = false
                 activeHorizontalDrag = false
+                cancelledUnderlying = false
                 verticalAccum = 0f
 
-                if (holdBoostOn && downY > screenH * 0.14f && downY < screenH * 0.84f) {
+                if (holdBoostOn && downY > screenH * 0.18f && downY < screenH * 0.80f) {
                     val boostSpeed = SettingsPrefs.getString(activity, SettingsPrefs.K_VIDEO_HOLD_BOOST_SPEED, "2.0")
                         .toFloatOrNull()?.coerceIn(1.25f, 3.0f) ?: 2.0f
                     val task = Runnable {
@@ -351,7 +546,7 @@ object UhWebFullscreenGestureController {
                         }
                     }
                     holdBoostRunnable = task
-                    mainHandler.postDelayed(task, 440L)
+                    mainHandler.postDelayed(task, 460L)
                 }
                 return false
             }
@@ -362,23 +557,28 @@ object UhWebFullscreenGestureController {
                 if (hypot(dx.toDouble(), dy.toDouble()) > slopPx) {
                     cancelHoldTimer()
                 }
-                if (isHoldBoosting) return true
+                if (isHoldBoosting) {
+                    emitCancelOnce(ev)
+                    return true
+                }
 
                 if (!activeVerticalDrag && !activeHorizontalDrag) {
-                    val inTopOrBottomSystemZone = downY < screenH * 0.12f || downY > screenH * 0.88f
-                    if (!inTopOrBottomSystemZone && swipeBrVolOn && abs(dy) > slopPx && abs(dy) > abs(dx) * 1.4f) {
-                        val onLeft = downX < screenW * 0.42f
-                        val onRight = downX > screenW * 0.58f
+                    val inTopOrBottomControlBand = downY < screenH * 0.16f || downY > screenH * 0.82f
+                    if (!inTopOrBottomControlBand && swipeBrVolOn && abs(dy) > slopPx && abs(dy) > abs(dx) * 1.5f) {
+                        val onLeft = downX < screenW * 0.36f
+                        val onRight = downX > screenW * 0.64f
                         if (onLeft || onRight) {
                             activeVerticalDrag = true
                             dragSideBrightness = onLeft
                             lastY = ev.rawY
+                            emitCancelOnce(ev)
                         }
-                    } else if (!inTopOrBottomSystemZone && swipeSeekOn && abs(dx) > slopPx * 1.3f && abs(dx) > abs(dy) * 1.5f) {
+                    } else if (!inTopOrBottomControlBand && swipeSeekOn && abs(dx) > slopPx * 1.4f && abs(dx) > abs(dy) * 1.6f) {
                         activeHorizontalDrag = true
                         val snap = UhMediaController.state.value
                         horizBaseMs = snap.positionMs
                         horizTargetMs = horizBaseMs
+                        emitCancelOnce(ev)
                     }
                 }
 
@@ -417,6 +617,7 @@ object UhWebFullscreenGestureController {
                 cancelHoldTimer()
                 if (isHoldBoosting) {
                     isHoldBoosting = false
+                    emitCancelOnce(ev)
                     UhMediaController.setPlaybackRate(preBoostRate)
                     _hudState.value = _hudState.value.copy(holdBoostLabel = null)
                     return true
@@ -435,27 +636,31 @@ object UhWebFullscreenGestureController {
                     return true
                 }
 
-                // Detect double-tap on outer thirds without blocking single taps on website controls.
+                // Double-tap on outer edges without interfering with single taps on site player controls.
                 if (ev.actionMasked == MotionEvent.ACTION_UP && doubleTapOn) {
                     val dt = ev.eventTime - downTimeMs
                     val moved = hypot((ev.rawX - downX).toDouble(), (ev.rawY - downY).toDouble())
-                    if (dt < 260L && moved < slopPx) {
+                    if (dt < 250L && moved < slopPx) {
                         val sinceLastTap = ev.eventTime - lastTapUpTimeMs
                         val tapDist = hypot((ev.rawX - lastTapUpX).toDouble(), (ev.rawY - lastTapUpY).toDouble())
-                        val inMiddleBand = ev.rawY > screenH * 0.16f && ev.rawY < screenH * 0.84f
-                        if (sinceLastTap in 40L..300L && tapDist < 56f * density && inMiddleBand) {
+                        val inMiddleBand = ev.rawY > screenH * 0.18f && ev.rawY < screenH * 0.80f
+                        if (sinceLastTap in 40L..290L && tapDist < 52f * density && inMiddleBand) {
                             val stepSec = SettingsPrefs.getInt(activity, SettingsPrefs.K_VIDEO_SEEK_STEP_SEC, 10)
                                 .coerceIn(5, 30)
                             when {
-                                ev.rawX < screenW * 0.34f -> {
+                                ev.rawX < screenW * 0.30f -> {
+                                    emitCancelOnce(ev)
                                     UhMediaController.seekRelative(-stepSec.toLong())
                                     showTransientBadge("-${stepSec}s")
                                     lastTapUpTimeMs = 0L
+                                    return true
                                 }
-                                ev.rawX > screenW * 0.66f -> {
+                                ev.rawX > screenW * 0.70f -> {
+                                    emitCancelOnce(ev)
                                     UhMediaController.seekRelative(stepSec.toLong())
                                     showTransientBadge("+${stepSec}s")
                                     lastTapUpTimeMs = 0L
+                                    return true
                                 }
                             }
                         } else {
@@ -476,7 +681,7 @@ object UhWebFullscreenGestureController {
         _hudState.value = _hudState.value.copy(badgeText = text)
         val r = Runnable { _hudState.value = _hudState.value.copy(badgeText = null) }
         clearBadgeRunnable = r
-        mainHandler.postDelayed(r, 950L)
+        mainHandler.postDelayed(r, 900L)
     }
 
     private fun scheduleClearGauge() {
@@ -484,7 +689,7 @@ object UhWebFullscreenGestureController {
             if (!activeVerticalDrag) {
                 _hudState.value = _hudState.value.copy(gaugeMode = GaugeMode.NONE)
             }
-        }, 800L)
+        }, 780L)
     }
 
     private fun cancelHoldTimer() {
@@ -500,6 +705,7 @@ object UhWebFullscreenGestureController {
         isHoldBoosting = false
         activeVerticalDrag = false
         activeHorizontalDrag = false
+        cancelledUnderlying = false
         _hudState.value = WebFsGestureHudState()
     }
 
@@ -523,20 +729,19 @@ object UhWebFullscreenGestureController {
 }
 
 /**
- * Purely visual, non-interactive feedback overlay for webpage fullscreen gestures.
+ * Pure monochrome visual feedback overlay for webpage fullscreen gestures.
  */
 @Composable
 fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
     if (!isHtml5Fullscreen) return
     val hud by UhWebFullscreenGestureController.hudState.collectAsState()
-    val accent = MaterialTheme.colorScheme.primary
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         hud.holdBoostLabel?.let { lbl ->
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color(0xDD11141B),
-                border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                color = Color(0xCC000000),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -547,7 +752,7 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Text(lbl, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -556,15 +761,15 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
         hud.seekPreviewMs?.let { targetMs ->
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xDD11141B),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                color = Color(0xCC000000),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(formatPlayerTime(targetMs), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text(UhPlayerMathHelper.formatSeekDelta(hud.seekDeltaMs), color = accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text(UhPlayerMathHelper.formatSeekDelta(hud.seekDeltaMs), color = Color.White.copy(alpha = 0.78f), fontWeight = FontWeight.Medium, fontSize = 12.sp)
                 }
             }
         }
@@ -573,7 +778,6 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
             VerticalGestureGauge(
                 mode = hud.gaugeMode,
                 percent = hud.gaugePercent,
-                accent = accent,
                 modifier = Modifier
                     .align(if (hud.gaugeMode == GaugeMode.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
                     .padding(horizontal = 24.dp),
@@ -584,8 +788,8 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
             if (hud.seekPreviewMs == null && hud.gaugeMode == GaugeMode.NONE) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xDD11141B),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                    color = Color(0xCC000000),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
                 ) {
                     Text(
                         text = badge,

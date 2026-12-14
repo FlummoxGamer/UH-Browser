@@ -20,9 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,25 +32,39 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
-internal enum class PlayerSheetMode { NONE, QUALITY, AUDIO, SUBTITLES, TOOLS }
+internal enum class PlayerSheetMode {
+    NONE,
+    TOOLS_GRID,
+    SPEED,
+    EQUALIZER,
+    AUDIO_DELAY,
+    TRACKS,
+    SLEEP_TIMER,
+    JUMP_TIME,
+    AB_LOOP,
+    ZOOM_ASPECT,
+    QUALITY,
+}
 
 internal enum class GaugeMode { NONE, BRIGHTNESS, VOLUME }
 
-// --- Section: PlayerModalHost ---
+// --- Section: PlayerModalHostAndToolsGrid ---
 
 @Composable
 internal fun PlayerModalHost(
     activeSheet: PlayerSheetMode,
-    accent: Color,
     currentPosMs: Long,
+    durationMs: Long,
     playbackSpeed: Float,
+    repeatOne: Boolean,
+    aspectMode: String,
     zoomScale: Float,
     qualities: List<NativeQualityChoice>,
     isAutoQuality: Boolean,
@@ -62,220 +73,287 @@ internal fun PlayerModalHost(
     subtitleConfig: PlayerSubtitleConfig,
     audioBoostEnabled: Boolean,
     audioBoostPercent: Int,
+    audioDelayMs: Long,
+    eqEnabled: Boolean,
+    eqPreset: EqPreset,
+    eqBands: List<EqBandUi>,
     sleepTimer: SleepTimerOption,
     abLoop: AbLoopState,
     onDismiss: () -> Unit,
+    onNavigateSheet: (PlayerSheetMode) -> Unit,
     onSelectQuality: (NativeQualityChoice?) -> Unit,
     onSelectTrack: (Boolean, NativeTrackChoice?) -> Unit,
     onLoadLocalSubtitle: () -> Unit,
     onClearLocalSubtitle: () -> Unit,
     onUpdateSubtitleConfig: (PlayerSubtitleConfig) -> Unit,
     onSetAudioBoostPercent: (Int) -> Unit,
+    onSetAudioDelayMs: (Long) -> Unit,
+    onToggleEqEnabled: (Boolean) -> Unit,
+    onSelectEqPreset: (EqPreset) -> Unit,
+    onSetEqBandLevel: (Int, Int) -> Unit,
     onSetSpeed: (Float) -> Unit,
+    onToggleRepeatOne: () -> Unit,
+    onPlayAsAudio: () -> Unit,
+    onJumpToTime: (Long) -> Unit,
     onSetAbPointA: (Long) -> Unit,
     onSetAbPointB: (Long) -> Unit,
     onClearAbLoop: () -> Unit,
+    onSetAspectMode: (String) -> Unit,
     onSetZoomScale: (Float) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
+    onShare: () -> Unit,
     onOpenCustomize: () -> Unit,
 ) {
     when (activeSheet) {
-        PlayerSheetMode.QUALITY -> {
-            PlayerPickerModal(title = "Video Quality", onDismiss = onDismiss) {
-                PickerChoiceRow(
-                    label = "Auto (Adaptive)",
-                    selected = isAutoQuality,
-                    onClick = { onSelectQuality(null); onDismiss() },
+        PlayerSheetMode.TOOLS_GRID -> {
+            PlayerPickerModal(title = "Player Tools", onDismiss = onDismiss) {
+                PlayerToolsGridContent(
+                    playbackSpeed = playbackSpeed,
+                    eqEnabled = eqEnabled,
+                    audioBoostPercent = audioBoostPercent,
+                    audioDelayMs = audioDelayMs,
+                    sleepTimer = sleepTimer,
+                    abLoop = abLoop,
+                    repeatOne = repeatOne,
+                    zoomScale = zoomScale,
+                    onNavigate = onNavigateSheet,
+                    onToggleRepeatOne = onToggleRepeatOne,
+                    onPlayAsAudio = onPlayAsAudio,
+                    onShare = onShare,
+                    onOpenCustomize = onOpenCustomize,
                 )
-                if (qualities.isEmpty()) {
-                    Text(
-                        "Single quality stream",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                    )
-                } else {
-                    qualities.forEach { q ->
-                        PickerChoiceRow(
-                            label = q.label,
-                            selected = !isAutoQuality && q.selected,
-                            onClick = { onSelectQuality(q); onDismiss() },
-                        )
-                    }
-                }
             }
         }
 
-        PlayerSheetMode.AUDIO -> {
-            PlayerPickerModal(title = "Audio & Volume Boost", onDismiss = onDismiss) {
-                Text("AUDIO TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                if (audioTracks.isEmpty()) {
-                    Text("Default stream audio", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
-                } else {
-                    audioTracks.forEach { t ->
-                        PickerChoiceRow(
-                            label = t.label,
-                            selected = t.selected,
-                            onClick = { onSelectTrack(false, t); onDismiss() },
-                        )
-                    }
-                }
-                if (audioBoostEnabled) {
-                    Spacer(Modifier.height(14.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("VOLUME BOOST", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        Text("${audioBoostPercent}%", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Slider(
-                        value = audioBoostPercent.toFloat(),
-                        onValueChange = { onSetAudioBoostPercent(it.roundToInt()) },
-                        valueRange = 100f..200f,
-                        steps = 9,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = accent),
-                    )
-                }
-            }
-        }
+        PlayerSheetMode.SPEED -> SpeedToolSheet(
+            playbackSpeed = playbackSpeed,
+            onSetSpeed = onSetSpeed,
+            onDismiss = onDismiss,
+        )
 
-        PlayerSheetMode.SUBTITLES -> {
-            PlayerPickerModal(title = "Subtitles & Sync", onDismiss = onDismiss) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassActionChip(label = "Load .srt / .vtt File", onClick = {
-                        onDismiss()
-                        onLoadLocalSubtitle()
-                    })
-                    if (subtitleConfig.localLabel.isNotBlank()) {
-                        GlassActionChip(label = "Remove Local", onClick = onClearLocalSubtitle)
-                    }
-                }
-                if (subtitleConfig.localLabel.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Loaded: ${subtitleConfig.localLabel}", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                PickerChoiceRow(
-                    label = "Off",
-                    selected = subtitleConfig.localLabel.isBlank() && subtitleTracks.none { it.selected },
-                    onClick = { onClearLocalSubtitle(); onSelectTrack(true, null); onDismiss() },
-                )
-                subtitleTracks.forEach { t ->
-                    PickerChoiceRow(
-                        label = t.label,
-                        selected = subtitleConfig.localLabel.isBlank() && t.selected,
-                        onClick = { onClearLocalSubtitle(); onSelectTrack(true, t); onDismiss() },
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("SYNC OFFSET", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text(UhPlayerMathHelper.formatOffsetSeconds(subtitleConfig.offsetMs), color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(-500L to "-0.5s", -100L to "-0.1s", 0L to "0.0s", 100L to "+0.1s", 500L to "+0.5s").forEach { (delta, lbl) ->
-                        GlassActionChip(label = lbl) {
-                            val next = if (delta == 0L) 0L else (subtitleConfig.offsetMs + delta).coerceIn(-5000L, 5000L)
-                            onUpdateSubtitleConfig(subtitleConfig.copy(offsetMs = next))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("FONT SIZE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${subtitleConfig.fontScalePercent}%", color = Color.White, fontSize = 12.sp)
-                }
-                Slider(
-                    value = subtitleConfig.fontScalePercent.toFloat(),
-                    onValueChange = { onUpdateSubtitleConfig(subtitleConfig.copy(fontScalePercent = it.roundToInt().coerceIn(70, 180))) },
-                    valueRange = 70f..180f,
-                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = accent),
-                )
-                Text("BACKGROUND STYLE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("none" to "None", "shadow" to "Shadow", "pill" to "Pill", "solid" to "Solid").forEach { (id, lbl) ->
-                        val sel = subtitleConfig.bgStyle == id
-                        GlassActionChip(label = if (sel) "• $lbl" else lbl) {
-                            onUpdateSubtitleConfig(subtitleConfig.copy(bgStyle = id))
-                        }
-                    }
-                }
-            }
-        }
+        PlayerSheetMode.EQUALIZER -> EqualizerAndBoostSheet(
+            eqEnabled = eqEnabled,
+            eqPreset = eqPreset,
+            eqBands = eqBands,
+            audioBoostEnabled = audioBoostEnabled,
+            audioBoostPercent = audioBoostPercent,
+            onToggleEqEnabled = onToggleEqEnabled,
+            onSelectEqPreset = onSelectEqPreset,
+            onSetEqBandLevel = onSetEqBandLevel,
+            onSetAudioBoostPercent = onSetAudioBoostPercent,
+            onDismiss = onDismiss,
+        )
 
-        PlayerSheetMode.TOOLS -> {
-            PlayerPickerModal(title = "Speed, Timer & Layout", onDismiss = onDismiss) {
-                Text("PLAYBACK SPEED", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.25f).forEach { sp ->
-                        GlassActionChip(label = if (abs(playbackSpeed - sp) < 0.05f) "• ${sp}x" else "${sp}x") { onSetSpeed(sp) }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1.5f, 2.0f, 2.5f, 3.0f).forEach { sp ->
-                        GlassActionChip(label = if (abs(playbackSpeed - sp) < 0.05f) "• ${sp}x" else "${sp}x") { onSetSpeed(sp) }
-                    }
-                }
+        PlayerSheetMode.AUDIO_DELAY -> AudioDelaySheet(
+            audioDelayMs = audioDelayMs,
+            onSetAudioDelayMs = onSetAudioDelayMs,
+            onDismiss = onDismiss,
+        )
 
-                Spacer(Modifier.height(14.dp))
-                Text("A-B LOOP", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassActionChip(label = abLoop.pointAMs?.let { "A: ${formatPlayerTime(it)}" } ?: "Set A") {
-                        onSetAbPointA(currentPosMs)
-                    }
-                    GlassActionChip(label = abLoop.pointBMs?.let { "B: ${formatPlayerTime(it)}" } ?: "Set B") {
-                        onSetAbPointB(currentPosMs)
-                    }
-                    if (abLoop.pointAMs != null || abLoop.pointBMs != null) {
-                        GlassActionChip(label = "Clear", onClick = onClearAbLoop)
-                    }
-                }
+        PlayerSheetMode.TRACKS -> TracksAndSubtitlesSheet(
+            audioTracks = audioTracks,
+            subtitleTracks = subtitleTracks,
+            subtitleConfig = subtitleConfig,
+            onSelectTrack = onSelectTrack,
+            onLoadLocalSubtitle = onLoadLocalSubtitle,
+            onClearLocalSubtitle = onClearLocalSubtitle,
+            onUpdateSubtitleConfig = onUpdateSubtitleConfig,
+            onDismiss = onDismiss,
+        )
 
-                Spacer(Modifier.height(14.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("FRAME ZOOM", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text(UhPlayerMathHelper.formatZoomScale(zoomScale), color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Slider(
-                        value = zoomScale,
-                        onValueChange = { onSetZoomScale(it.coerceIn(1.0f, 3.0f)) },
-                        valueRange = 1.0f..3.0f,
-                        modifier = Modifier.weight(1f),
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = accent),
-                    )
-                    if (zoomScale > 1.05f) {
-                        Spacer(Modifier.width(8.dp))
-                        GlassActionChip(label = "1.0x") { onSetZoomScale(1.0f) }
-                    }
-                }
+        PlayerSheetMode.SLEEP_TIMER -> SleepTimerSheet(
+            sleepTimer = sleepTimer,
+            onSelectSleepTimer = onSelectSleepTimer,
+            onDismiss = onDismiss,
+        )
 
-                Spacer(Modifier.height(10.dp))
-                Text("SLEEP TIMER", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                SleepTimerOption.entries.forEach { opt ->
-                    PickerChoiceRow(
-                        label = opt.label,
-                        selected = sleepTimer == opt,
-                        onClick = { onSelectSleepTimer(opt); onDismiss() },
-                    )
-                }
+        PlayerSheetMode.JUMP_TIME -> JumpToTimeSheet(
+            currentPosMs = currentPosMs,
+            durationMs = durationMs,
+            onJumpToTime = onJumpToTime,
+            onDismiss = onDismiss,
+        )
 
-                Spacer(Modifier.height(12.dp))
-                GlassActionChip(label = "Customize Player Buttons & Preset") {
-                    onDismiss()
-                    onOpenCustomize()
-                }
-            }
-        }
+        PlayerSheetMode.AB_LOOP -> AbLoopSheet(
+            currentPosMs = currentPosMs,
+            abLoop = abLoop,
+            onSetAbPointA = onSetAbPointA,
+            onSetAbPointB = onSetAbPointB,
+            onClearAbLoop = onClearAbLoop,
+            onDismiss = onDismiss,
+        )
+
+        PlayerSheetMode.ZOOM_ASPECT -> ZoomAndAspectSheet(
+            aspectMode = aspectMode,
+            zoomScale = zoomScale,
+            onSetAspectMode = onSetAspectMode,
+            onSetZoomScale = onSetZoomScale,
+            onDismiss = onDismiss,
+        )
+
+        PlayerSheetMode.QUALITY -> QualityPickerSheet(
+            qualities = qualities,
+            isAutoQuality = isAutoQuality,
+            onSelectQuality = onSelectQuality,
+            onDismiss = onDismiss,
+        )
 
         PlayerSheetMode.NONE -> Unit
+    }
+}
+
+private data class ToolTileSpec(
+    val iconId: Int,
+    val label: String,
+    val badge: String = "",
+    val active: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun PlayerToolsGridContent(
+    playbackSpeed: Float,
+    eqEnabled: Boolean,
+    audioBoostPercent: Int,
+    audioDelayMs: Long,
+    sleepTimer: SleepTimerOption,
+    abLoop: AbLoopState,
+    repeatOne: Boolean,
+    zoomScale: Float,
+    onNavigate: (PlayerSheetMode) -> Unit,
+    onToggleRepeatOne: () -> Unit,
+    onPlayAsAudio: () -> Unit,
+    onShare: () -> Unit,
+    onOpenCustomize: () -> Unit,
+) {
+    val tiles = listOf(
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_SPEED_24,
+            label = "Speed",
+            badge = UhPlayerMathHelper.formatSpeed(playbackSpeed),
+            active = abs(playbackSpeed - 1f) > 0.02f,
+            onClick = { onNavigate(PlayerSheetMode.SPEED) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_AUDIO_24,
+            label = "Equalizer",
+            badge = if (audioBoostPercent > 100) "${audioBoostPercent}%" else if (eqEnabled) "On" else "",
+            active = eqEnabled || audioBoostPercent > 100,
+            onClick = { onNavigate(PlayerSheetMode.EQUALIZER) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VOLUME_ON_24,
+            label = "Audio Sync",
+            badge = if (audioDelayMs != 0L) "${audioDelayMs}ms" else "",
+            active = audioDelayMs != 0L,
+            onClick = { onNavigate(PlayerSheetMode.AUDIO_DELAY) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_CAPTURE_SUBTITLES_24,
+            label = "Tracks & CC",
+            onClick = { onNavigate(PlayerSheetMode.TRACKS) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_SLEEP_TIMER_24,
+            label = "Sleep Timer",
+            badge = if (sleepTimer != SleepTimerOption.OFF) sleepTimer.label else "",
+            active = sleepTimer != SleepTimerOption.OFF,
+            onClick = { onNavigate(PlayerSheetMode.SLEEP_TIMER) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.IC_HISTORY,
+            label = "Jump to Time",
+            onClick = { onNavigate(PlayerSheetMode.JUMP_TIME) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_LOOP_24,
+            label = "A-B Repeat",
+            badge = if (abLoop.isActive) "Active" else "",
+            active = abLoop.isActive,
+            onClick = { onNavigate(PlayerSheetMode.AB_LOOP) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_RELOAD_24,
+            label = if (repeatOne) "Repeat: One" else "Repeat: Off",
+            active = repeatOne,
+            onClick = onToggleRepeatOne,
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_FILE_AUDIO_24,
+            label = "Play as Audio",
+            onClick = onPlayAsAudio,
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_ASPECT_24,
+            label = "Zoom & Fit",
+            badge = if (zoomScale > 1.05f) UhPlayerMathHelper.formatZoomScale(zoomScale) else "",
+            active = zoomScale > 1.05f,
+            onClick = { onNavigate(PlayerSheetMode.ZOOM_ASPECT) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_SHARE_24,
+            label = "Share",
+            onClick = onShare,
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_CUSTOMIZE_24,
+            label = "Customize",
+            onClick = onOpenCustomize,
+        ),
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        tiles.chunked(3).forEach { rowTiles ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowTiles.forEach { tile ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (tile.active) Color.White else Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (tile.active) Color.White else Color.White.copy(alpha = 0.14f),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = tile.onClick),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                painter = uhIconPainter(tile.iconId),
+                                contentDescription = tile.label,
+                                tint = if (tile.active) Color.Black else Color.White,
+                                modifier = Modifier.size(21.dp),
+                            )
+                            Text(
+                                text = tile.label,
+                                color = if (tile.active) Color.Black else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = if (tile.active) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (tile.badge.isNotEmpty()) {
+                                Text(
+                                    text = tile.badge,
+                                    color = if (tile.active) Color.Black.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.65f),
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -327,13 +405,12 @@ fun SubtitleOverlayText(
 internal fun VerticalGestureGauge(
     mode: GaugeMode,
     percent: Int,
-    accent: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = Color(0xCC11141B),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        color = Color(0xCC000000),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         modifier = modifier,
     ) {
         Column(
@@ -354,7 +431,7 @@ internal fun VerticalGestureGauge(
                     .width(5.dp)
                     .height(104.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.22f)),
+                    .background(Color.White.copy(alpha = 0.24f)),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Box(
@@ -362,7 +439,7 @@ internal fun VerticalGestureGauge(
                         .fillMaxWidth()
                         .fillMaxHeight((percent.coerceIn(0, 100) / 100f))
                         .clip(RoundedCornerShape(4.dp))
-                        .background(accent),
+                        .background(Color.White),
                 )
             }
             Text("$percent%", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -370,21 +447,30 @@ internal fun VerticalGestureGauge(
     }
 }
 
-// --- Section: SharedPlayerUiPrimitives ---
+// --- Section: SharedMonochromePlayerPrimitives ---
 
 @Composable
-internal fun GlassActionChip(label: String, onClick: () -> Unit) {
+internal fun MonochromeActionChip(
+    label: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color(0x9911141B),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        color = if (active) Color.White else Color(0x99000000),
+        border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.22f)),
         modifier = Modifier
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
-            Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = label,
+                color = if (active) Color.Black else Color.White,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            )
         }
     }
 }
@@ -400,11 +486,11 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = Color(0xF212151C),
+            color = Color(0xF2121212),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
             modifier = Modifier
-                .fillMaxWidth(0.86f)
-                .heightIn(max = 520.dp)
+                .fillMaxWidth(0.88f)
+                .heightIn(max = 540.dp)
                 .clickable(enabled = false) {}
                 .padding(4.dp),
         ) {
@@ -414,7 +500,7 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 content()
             }
         }
@@ -423,26 +509,25 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
 
 @Composable
 internal fun PickerChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 46.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) accent.copy(alpha = 0.22f) else Color.Transparent)
+            .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.82f),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 13.sp,
             modifier = Modifier.weight(1f),
         )
         if (selected) {
-            Icon(uhIconPainter(UhIconId.UH_IC_CHECK_24), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+            Icon(uhIconPainter(UhIconId.UH_IC_CHECK_24), contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
         }
     }
 }

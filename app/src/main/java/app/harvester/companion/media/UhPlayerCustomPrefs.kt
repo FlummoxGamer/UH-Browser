@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,46 +53,36 @@ enum class PlayerPreset(
     STANDARD(
         id = "standard",
         label = "Standard",
-        description = "Balanced controls for everyday watching",
-        hiddenButtons = setOf(PlayerBtnId.SHARE),
-        hudTimeoutMs = 3000L,
-    ),
-    MINIMAL(
-        id = "minimal",
-        label = "Minimal",
-        description = "Clean frame with play, scrub, and screen lock",
+        description = "Clean everyday player HUD; extra tools stay one tap away in More",
         hiddenButtons = setOf(
-            PlayerBtnId.ROTATE,
-            PlayerBtnId.PIP,
             PlayerBtnId.SHARE,
             PlayerBtnId.QUALITY,
-            PlayerBtnId.AUDIO,
-            PlayerBtnId.SUBTITLES,
-            PlayerBtnId.ASPECT,
-            PlayerBtnId.SPEED_TOOLS,
-            PlayerBtnId.MUTE,
+            PlayerBtnId.EQUALIZER,
+            PlayerBtnId.AB_LOOP,
+            PlayerBtnId.REPEAT,
+            PlayerBtnId.AUDIO_ONLY,
+            PlayerBtnId.SLEEP_TIMER,
         ),
-        hudTimeoutMs = 2000L,
+        hudTimeoutMs = 3000L,
     ),
     PRO(
         id = "pro",
         label = "Pro",
-        description = "All playback buttons and quick tools visible at a glance",
+        description = "Power-user HUD with Speed, Equalizer, A-B Loop, Repeat, Audio-Only, and Sleep shortcuts on screen",
         hiddenButtons = emptySet(),
         hudTimeoutMs = 5000L,
     ),
     CUSTOM(
         id = "custom",
         label = "Custom",
-        description = "Your own button layout and auto-hide delay",
+        description = "Your own visible button layout and auto-hide delay",
         hiddenButtons = emptySet(),
         hudTimeoutMs = 3000L,
     );
 
     companion object {
         fun fromId(id: String): PlayerPreset = when (id.trim().lowercase()) {
-            "standard", "cinema" -> STANDARD
-            "minimal" -> MINIMAL
+            "standard", "cinema", "minimal" -> STANDARD
             "pro", "power" -> PRO
             "custom" -> CUSTOM
             else -> STANDARD
@@ -103,11 +94,15 @@ object PlayerBtnId {
     const val ROTATE = "rotate"
     const val PIP = "pip"
     const val SHARE = "share"
+    const val TRACKS = "tracks"
     const val QUALITY = "quality"
-    const val AUDIO = "audio"
-    const val SUBTITLES = "subtitles"
     const val ASPECT = "aspect"
-    const val SPEED_TOOLS = "speed_tools"
+    const val SPEED = "speed"
+    const val EQUALIZER = "equalizer"
+    const val AB_LOOP = "ab_loop"
+    const val REPEAT = "repeat"
+    const val AUDIO_ONLY = "audio_only"
+    const val SLEEP_TIMER = "sleep_timer"
     const val MUTE = "mute"
     const val LOCK = "lock"
 }
@@ -134,15 +129,19 @@ data class PlayerUiCustomConfig(
 object UhPlayerCustomStore {
 
     val allButtonOptions = listOf(
-        PlayerButtonOption(PlayerBtnId.ROTATE, "Rotate button"),
-        PlayerButtonOption(PlayerBtnId.PIP, "PiP button"),
+        PlayerButtonOption(PlayerBtnId.ROTATE, "Rotate screen"),
+        PlayerButtonOption(PlayerBtnId.PIP, "Picture-in-Picture"),
         PlayerButtonOption(PlayerBtnId.SHARE, "Share video"),
-        PlayerButtonOption(PlayerBtnId.QUALITY, "Quality selector"),
-        PlayerButtonOption(PlayerBtnId.AUDIO, "Audio & boost"),
-        PlayerButtonOption(PlayerBtnId.SUBTITLES, "Subtitles (CC)"),
-        PlayerButtonOption(PlayerBtnId.ASPECT, "Aspect mode"),
-        PlayerButtonOption(PlayerBtnId.SPEED_TOOLS, "Speed & tools"),
-        PlayerButtonOption(PlayerBtnId.MUTE, "Mute button"),
+        PlayerButtonOption(PlayerBtnId.TRACKS, "Audio & Subtitles"),
+        PlayerButtonOption(PlayerBtnId.QUALITY, "Video quality"),
+        PlayerButtonOption(PlayerBtnId.ASPECT, "Aspect ratio"),
+        PlayerButtonOption(PlayerBtnId.SPEED, "Playback speed"),
+        PlayerButtonOption(PlayerBtnId.EQUALIZER, "Equalizer & boost"),
+        PlayerButtonOption(PlayerBtnId.AB_LOOP, "A-B repeat loop"),
+        PlayerButtonOption(PlayerBtnId.REPEAT, "Repeat video"),
+        PlayerButtonOption(PlayerBtnId.AUDIO_ONLY, "Play as audio"),
+        PlayerButtonOption(PlayerBtnId.SLEEP_TIMER, "Sleep timer"),
+        PlayerButtonOption(PlayerBtnId.MUTE, "Mute audio"),
         PlayerButtonOption(PlayerBtnId.LOCK, "Screen lock"),
     )
 
@@ -208,13 +207,18 @@ fun PlayerCustomizeDialog(
     var hiddenButtons by remember(initialConfig) { mutableStateOf(initialConfig.hiddenButtons) }
     var hudTimeoutMs by remember(initialConfig) { mutableLongStateOf(initialConfig.hudTimeoutMs) }
 
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.onSurface,
+        selectedLabelColor = MaterialTheme.colorScheme.surface,
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
                 painter = uhIconPainter(UhIconId.UH_IC_VIDEO_CUSTOMIZE_24),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(26.dp),
             )
         },
@@ -223,7 +227,7 @@ fun PlayerCustomizeDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -240,6 +244,7 @@ fun PlayerCustomizeDialog(
                     PlayerPreset.entries.forEach { option ->
                         FilterChip(
                             selected = preset == option,
+                            colors = chipColors,
                             onClick = {
                                 preset = option
                                 if (option != PlayerPreset.CUSTOM) {
@@ -267,6 +272,7 @@ fun PlayerCustomizeDialog(
                     UhPlayerCustomStore.timeoutChoices.forEach { (ms, label) ->
                         FilterChip(
                             selected = hudTimeoutMs == ms,
+                            colors = chipColors,
                             onClick = {
                                 hudTimeoutMs = ms
                                 if (preset != PlayerPreset.CUSTOM && ms != preset.hudTimeoutMs) {
@@ -279,7 +285,7 @@ fun PlayerCustomizeDialog(
                 }
 
                 Text(
-                    text = "VISIBLE PLAYER CONTROLS",
+                    text = "ON-SCREEN HUD CONTROLS",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold,
@@ -301,7 +307,7 @@ fun PlayerCustomizeDialog(
                                         hiddenButtons = nextHidden
                                         preset = PlayerPreset.CUSTOM
                                     }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(btn.label, fontSize = 13.sp, modifier = Modifier.weight(1f))

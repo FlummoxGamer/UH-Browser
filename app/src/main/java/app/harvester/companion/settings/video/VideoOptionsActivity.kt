@@ -68,14 +68,17 @@ import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlin.math.roundToInt
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.luminance
+
 private enum class VideoOptionModal {
     NONE,
     DOUBLE_TAP_SKIP,
     HOLD_SPEED,
     ASPECT_MODE,
     HUD_TIMEOUT,
-    SUB_FONT_SCALE,
-    SUB_BG_STYLE,
+    SUB_STYLE_AND_SIZE,
     PLAYER_CUSTOMIZE,
     HIDDEN_TOOLBAR_SITES,
 }
@@ -244,32 +247,27 @@ class VideoOptionsActivity : AppCompatActivity() {
                         )
                         UhSettingsDivider()
                         SettingsRow(
-                            title = "Subtitle Background Style",
-                            subtitle = when (subBgStyle) {
-                                "shadow" -> "Drop shadow — crisp readable shadow"
-                                "pill" -> "Soft pill — translucent dark backdrop"
-                                "solid" -> "Solid bar — opaque dark backdrop"
-                                else -> "None — clean borderless text"
-                            },
+                            title = "Subtitle Style & Size",
+                            subtitle = "${
+                                when (subBgStyle) {
+                                    "shadow" -> "Shadow"
+                                    "pill" -> "Soft Pill"
+                                    "solid" -> "Solid Bar"
+                                    else -> "None"
+                                }
+                            } • $subFontScale% font size",
                             iconRes = UhIconId.UH_IC_VIDEO_SUBTITLE_STYLE_24,
                             showChevron = true,
                             insideCard = true,
-                            onClick = { activeModal = VideoOptionModal.SUB_BG_STYLE },
-                        )
-                        UhSettingsDivider()
-                        SettingsRow(
-                            title = "Subtitle Font Size",
-                            subtitle = "$subFontScale% subtitle scale",
-                            iconRes = UhIconId.UH_IC_ACCESSIBILITY_24,
-                            showChevron = true,
-                            insideCard = true,
-                            onClick = { activeModal = VideoOptionModal.SUB_FONT_SCALE },
+                            onClick = { activeModal = VideoOptionModal.SUB_STYLE_AND_SIZE },
                         )
                         UhSettingsDivider()
                         SettingsRow(
                             title = "Default Aspect Mode",
                             subtitle = when (defaultAspect) {
                                 "fill" -> "Fill — zoom to fill screen edges"
+                                "16:9" -> "16:9 — widescreen cinema frame"
+                                "4:3" -> "4:3 — classic video frame"
                                 "stretch" -> "Stretch — match full viewport"
                                 else -> "Fit — preserve original aspect ratio"
                             },
@@ -354,6 +352,8 @@ class VideoOptionsActivity : AppCompatActivity() {
                         options = listOf(
                             "fit" to "Fit — preserve original aspect ratio",
                             "fill" to "Fill — crop to fill screen edges",
+                            "16:9" to "16:9 — widescreen cinema frame",
+                            "4:3" to "4:3 — classic video frame",
                             "stretch" to "Stretch — fill entire viewport",
                         ),
                         selectedKey = defaultAspect,
@@ -382,57 +382,18 @@ class VideoOptionsActivity : AppCompatActivity() {
                         onDismiss = { activeModal = VideoOptionModal.NONE },
                     )
 
-                    VideoOptionModal.SUB_BG_STYLE -> SubtitleStylePreviewDialog(
-                        selectedStyle = subBgStyle,
-                        fontScalePercent = subFontScale,
-                        onSelect = { styleId ->
-                            subBgStyle = styleId
-                            SettingsPrefs.setString(context, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, styleId)
+                    VideoOptionModal.SUB_STYLE_AND_SIZE -> SubtitleStyleAndSizeDialog(
+                        initialStyle = subBgStyle,
+                        initialFontScalePercent = subFontScale,
+                        onApply = { nextStyle, nextScale ->
+                            subBgStyle = nextStyle
+                            subFontScale = nextScale
+                            SettingsPrefs.setString(context, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, nextStyle)
+                            SettingsPrefs.setInt(context, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, nextScale)
                             activeModal = VideoOptionModal.NONE
                         },
                         onDismiss = { activeModal = VideoOptionModal.NONE },
                     )
-
-                    VideoOptionModal.SUB_FONT_SCALE -> {
-                        var draftScale by remember(subFontScale) { mutableIntStateOf(subFontScale) }
-                        AlertDialog(
-                            onDismissRequest = { activeModal = VideoOptionModal.NONE },
-                            icon = { Icon(uhIconPainter(UhIconId.UH_IC_ACCESSIBILITY_24), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp)) },
-                            title = { Text("Subtitle Font Size") },
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(74.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(Brush.linearGradient(listOf(ComposeColor(0xFF1F2A38), ComposeColor(0xFF101319)))),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        SubtitleOverlayText(
-                                            text = "Sample Subtitle ($draftScale%)",
-                                            config = PlayerSubtitleConfig(fontScalePercent = draftScale, bgStyle = subBgStyle),
-                                            inPip = false,
-                                        )
-                                    }
-                                    Slider(
-                                        value = draftScale.toFloat(),
-                                        onValueChange = { draftScale = it.roundToInt().coerceIn(70, 180) },
-                                        valueRange = 70f..180f,
-                                        steps = 10,
-                                    )
-                                }
-                            },
-                            dismissButton = { TextButton(onClick = { activeModal = VideoOptionModal.NONE }) { Text("Cancel") } },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    subFontScale = draftScale
-                                    SettingsPrefs.setInt(context, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, draftScale)
-                                    activeModal = VideoOptionModal.NONE
-                                }) { Text("Apply") }
-                            },
-                        )
-                    }
 
                     VideoOptionModal.PLAYER_CUSTOMIZE -> PlayerCustomizeDialog(
                         initialConfig = customConfig,
@@ -491,8 +452,11 @@ class VideoOptionsActivity : AppCompatActivity() {
 
 @Composable
 private fun VideoToolbarPreviewCard() {
-    val accent = MaterialTheme.colorScheme.primary
-    val onAccent = MaterialTheme.colorScheme.onPrimary
+    val isLightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val pillBg = if (isLightTheme) ComposeColor(0xD9FFFFFF) else ComposeColor(0xB8121212)
+    val pillFg = if (isLightTheme) ComposeColor(0xFF111111) else ComposeColor.White
+    val pillBorder = if (isLightTheme) ComposeColor(0x26000000) else ComposeColor(0x33FFFFFF)
+
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -529,16 +493,21 @@ private fun VideoToolbarPreviewCard() {
                         Box(Modifier.fillMaxWidth(0.75f).height(9.dp).clip(CircleShape).background(ComposeColor(0xFF24272E)))
                         Box(Modifier.fillMaxWidth(0.52f).height(9.dp).clip(CircleShape).background(ComposeColor(0xFF24272E)))
                     }
-                    Surface(shape = CircleShape, color = accent, shadowElevation = 4.dp) {
+                    Surface(
+                        shape = CircleShape,
+                        color = pillBg,
+                        border = BorderStroke(1.dp, pillBorder),
+                        shadowElevation = 4.dp,
+                    ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(uhIconPainter(UhIconId.UH_IC_DOWNLOADS_24), null, tint = onAccent, modifier = Modifier.size(14.dp))
-                            Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), null, tint = onAccent, modifier = Modifier.size(14.dp))
-                            Icon(uhIconPainter(UhIconId.UH_IC_FULLSCREEN_24), null, tint = onAccent, modifier = Modifier.size(14.dp))
-                            Icon(uhIconPainter(UhIconId.UH_IC_MORE_24), null, tint = onAccent, modifier = Modifier.size(14.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_DOWNLOADS_24), null, tint = pillFg, modifier = Modifier.size(14.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), null, tint = pillFg, modifier = Modifier.size(14.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_FULLSCREEN_24), null, tint = pillFg, modifier = Modifier.size(14.dp))
+                            Icon(uhIconPainter(UhIconId.UH_IC_MORE_24), null, tint = pillFg, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
@@ -546,7 +515,7 @@ private fun VideoToolbarPreviewCard() {
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Display a floating toolbar while videos are playing for easier control",
+            text = "Display a translucent floating toolbar when interacting with or playing webpage videos. Hold and drag to reposition.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -554,63 +523,174 @@ private fun VideoToolbarPreviewCard() {
 }
 
 @Composable
-private fun SubtitleStylePreviewDialog(
-    selectedStyle: String,
-    fontScalePercent: Int,
-    onSelect: (String) -> Unit,
+private fun SubtitleStyleAndSizeDialog(
+    initialStyle: String,
+    initialFontScalePercent: Int,
+    onApply: (String, Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var draftStyle by remember(initialStyle) { mutableStateOf(initialStyle) }
+    var draftScale by remember(initialFontScalePercent) { mutableIntStateOf(initialFontScalePercent.coerceIn(70, 180)) }
+
     val styles = listOf(
-        Triple("none", "None (Default)", "Clean borderless text"),
-        Triple("shadow", "Shadow", "Crisp drop shadow for bright scenes"),
-        Triple("pill", "Soft Pill", "Translucent rounded backdrop"),
-        Triple("solid", "Solid Bar", "High-contrast dark bar"),
+        Triple("none", "None", "Borderless text"),
+        Triple("shadow", "Shadow", "Drop shadow"),
+        Triple("pill", "Soft Pill", "Translucent pill"),
+        Triple("solid", "Solid Bar", "High contrast"),
     )
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SUBTITLE_STYLE_24), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp)) },
-        title = { Text("Subtitle Background Style") },
+        icon = {
+            Icon(
+                uhIconPainter(UhIconId.UH_IC_VIDEO_SUBTITLE_STYLE_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(26.dp),
+            )
+        },
+        title = { Text("Subtitle Style & Size") },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                styles.forEach { (id, title, desc) ->
-                    val selected = id == selectedStyle
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onSelect(id) },
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Brush.horizontalGradient(listOf(ComposeColor(0xFF2E3B4E), ComposeColor(0xFF566B82), ComposeColor(0xFF232C3A)))),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                SubtitleOverlayText(
-                                    text = "Sample subtitle preview",
-                                    config = PlayerSubtitleConfig(fontScalePercent = fontScalePercent.coerceAtMost(110), bgStyle = id),
-                                    inPip = false,
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                                    Text(desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // Unified split bright-and-dark realistic video scene preview stage
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(148.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(ComposeColor(0xFFCEDCEB), ComposeColor(0xFFF2F5F8), ComposeColor(0xFFD5DFEA)),
+                                    ),
+                                ),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(ComposeColor(0xFF1F2630), ComposeColor(0xFF101318), ComposeColor(0xFF07080A)),
+                                    ),
+                                ),
+                        )
+                    }
+                    // Subtle split scene labels so users instantly compare readability on bright vs dark frames
+                    Text(
+                        text = "Bright scene",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ComposeColor(0xAA111111),
+                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                    )
+                    Text(
+                        text = "Dark scene",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ComposeColor(0xAAFFFFFF),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    )
+                    SubtitleOverlayText(
+                        text = "This is how your subtitles look\non both bright and dark scenes.",
+                        config = PlayerSubtitleConfig(fontScalePercent = draftScale, bgStyle = draftStyle),
+                        inPip = false,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
+                    )
+                }
+
+                // 2x2 style selector tiles
+                Text(
+                    text = "BACKGROUND STYLE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    styles.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            pair.forEach { (id, title, desc) ->
+                                val selected = id == draftStyle
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { draftStyle = id },
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+                                        Text(
+                                            text = title,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = desc,
+                                            fontSize = 10.sp,
+                                            color = if (selected) MaterialTheme.colorScheme.surface.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
-                                RadioButton(selected = selected, onClick = { onSelect(id) })
                             }
                         }
                     }
                 }
+
+                // Combined live Font Size slider
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "FONT SIZE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "$draftScale%",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Slider(
+                    value = draftScale.toFloat(),
+                    onValueChange = { draftScale = it.roundToInt().coerceIn(70, 180) },
+                    valueRange = 70f..180f,
+                    steps = 10,
+                )
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(onClick = { onApply(draftStyle, draftScale) }) { Text("Apply") }
+        },
     )
 }
 

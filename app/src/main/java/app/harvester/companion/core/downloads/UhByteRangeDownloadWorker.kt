@@ -196,6 +196,8 @@ internal class UhByteRangeDownloadWorker(
                 }
 
                 try {
+                    val stripOrigin = attempt == 2
+                    val minimalHeadersOnly = attempt >= 3
                     val capturedHeaders = UhMediaStreamDownloader.capturedHeadersFor(initial.url)
                     val resolvedUa = capturedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
                         ?: initial.userAgent?.takeIf { it.isNotBlank() }
@@ -210,8 +212,10 @@ internal class UhByteRangeDownloadWorker(
                     if (!resolvedRef.isNullOrBlank()) {
                         requestBuilder.header("Referer", resolvedRef)
                     }
-                    capturedHeaders.forEach { (k, v) ->
-                        if (!k.equals("User-Agent", true) && !k.equals("Referer", true) && v.isNotBlank()) {
+                    if (!minimalHeadersOnly) {
+                        capturedHeaders.forEach { (k, v) ->
+                            if (k.equals("User-Agent", true) || k.equals("Referer", true) || v.isBlank()) return@forEach
+                            if (stripOrigin && k.equals("Origin", true)) return@forEach
                             requestBuilder.header(k, v)
                         }
                     }
@@ -232,7 +236,7 @@ internal class UhByteRangeDownloadWorker(
                     call.execute().use { response ->
                         val code = response.code
 
-                        if (code in 500..599 && attempt < backoffDelaysMs.size) {
+                        if ((code in 500..599 || code == 400 || code == 401 || code == 403) && attempt < backoffDelaysMs.size) {
                             return@use
                         }
 
