@@ -28,6 +28,7 @@ internal data class NativeTrackChoice(
     val trackIndex: Int,
     val label: String,
     val selected: Boolean,
+    val language: String = "",
 )
 
 internal data class NativeQualityChoice(
@@ -502,7 +503,7 @@ internal object UhPlayerTrackHelper {
                         val base = fmt.label?.takeIf { it.isNotBlank() }
                             ?: if (lang.isNotBlank()) lang else "Audio ${audio.size + 1}"
                         val label = if (ch.isNotBlank() && !base.contains(ch, ignoreCase = true)) "$base • $ch" else base
-                        audio.add(NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx)))
+                        audio.add(NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx), fmt.language.orEmpty()))
                     }
                 }
                 C.TRACK_TYPE_TEXT -> {
@@ -512,7 +513,7 @@ internal object UhPlayerTrackHelper {
                         val lang = fmt.language?.uppercase().orEmpty()
                         val label = fmt.label?.takeIf { it.isNotBlank() }
                             ?: if (lang.isNotBlank()) lang else "Subtitle ${subs.size + 1}"
-                        subs.add(NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx)))
+                        subs.add(NativeTrackChoice(gIdx, tIdx, label, group.isTrackSelected(tIdx), fmt.language.orEmpty()))
                     }
                 }
             }

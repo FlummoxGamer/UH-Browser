@@ -71,10 +71,41 @@
         if (S.isVerificationChallengePage && S.isVerificationChallengePage()) return;
         bgPlayInstalled = true;
         try {
-            Object.defineProperty(document, "hidden", { get: () => false, configurable: true });
-            Object.defineProperty(document, "visibilityState", { get: () => "visible", configurable: true });
-            window.addEventListener("visibilitychange", (e) => { e.stopImmediatePropagation(); }, true);
-            window.addEventListener("webkitvisibilitychange", (e) => { e.stopImmediatePropagation(); }, true);
+            const hasActivePlayback = () => {
+                try {
+                    if (document.documentElement && document.documentElement.classList.contains("__uh_pip_active")) return true;
+                    const media = document.querySelectorAll("video, audio");
+                    for (let i = 0; i < media.length; i++) {
+                        const m = media[i];
+                        if (m && !m.paused && !m.ended) return true;
+                    }
+                } catch (_e) {}
+                return false;
+            };
+            const hiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+            const visDesc = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+            const realHidden = () => {
+                try { return hiddenDesc && hiddenDesc.get ? Boolean(hiddenDesc.get.call(document)) : false; } catch (_e) { return false; }
+            };
+            const realVis = () => {
+                try { return visDesc && visDesc.get ? String(visDesc.get.call(document)) : "visible"; } catch (_e) { return "visible"; }
+            };
+            Object.defineProperty(document, "hidden", {
+                get: () => (hasActivePlayback() ? false : realHidden()),
+                configurable: true
+            });
+            Object.defineProperty(document, "visibilityState", {
+                get: () => (hasActivePlayback() ? "visible" : realVis()),
+                configurable: true
+            });
+            const guardVisibility = (e) => {
+                // Only suppress backgrounding events while media is actively playing; always let foreground "visible" recovery pass through.
+                if (realHidden() && hasActivePlayback()) {
+                    e.stopImmediatePropagation();
+                }
+            };
+            window.addEventListener("visibilitychange", guardVisibility, true);
+            window.addEventListener("webkitvisibilitychange", guardVisibility, true);
         } catch (_e) {}
     }
 
@@ -142,17 +173,25 @@
             }
         };
 
+        const PLAYER_GUARD_SELECTOR = "video, .html5-video-player, .jwplayer, .video-js, .plyr, .artplayer-app, .dplayer, .shaka-video-container, [class*='player'], [id*='player'], [class*='video'], [id*='video']";
         const isOverlayTrapElement = (el) => {
             if (!el || el.nodeType !== 1) return false;
             try {
+                if (document.fullscreenElement && document.fullscreenElement.contains(el)) return false;
+                if (el.closest && el.closest(PLAYER_GUARD_SELECTOR)) return false;
+                if (window !== window.top && document.querySelector("video") && el.tagName !== "A") return false;
+                const parent = el.parentElement;
+                if (parent && parent.querySelector && parent.querySelector("video") && el.tagName !== "A") return false;
                 const cs = getComputedStyle(el);
-                if (cs.position !== "fixed" && cs.position !== "absolute") return false;
+                if (cs.position !== "fixed") return false;
+                if (el.parentElement !== document.body && el.parentElement !== document.documentElement) return false;
                 const z = parseInt(cs.zIndex, 10) || 0;
                 const rect = el.getBoundingClientRect();
                 const coversLargeArea = rect.width > window.innerWidth * 0.45 && rect.height > window.innerHeight * 0.35;
                 const isTransparent = parseFloat(cs.opacity) < 0.08 || cs.backgroundColor === "rgba(0, 0, 0, 0)" || cs.backgroundColor === "transparent";
                 const hasNoRealContent = (el.textContent || "").trim().length === 0 && !el.querySelector("video, input, form, img");
-                return z >= 99 && coversLargeArea && isTransparent && hasNoRealContent;
+                const isInteractiveTrap = el.tagName === "A" || cs.cursor === "pointer" || el.hasAttribute("onclick");
+                return z >= 99 && coversLargeArea && isTransparent && hasNoRealContent && isInteractiveTrap;
             } catch (_e) {
                 return false;
             }

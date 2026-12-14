@@ -150,6 +150,28 @@ internal class UhEqualizerController {
         return snapshotBands()
     }
 
+    fun restoreState(isEnabled: Boolean, preset: EqPreset, bandsMb: List<Int>): List<EqBandUi> {
+        enabled = isEnabled
+        currentPreset = preset
+        if (preset == EqPreset.CUSTOM) {
+            for (i in customBandsMb.indices) {
+                val saved = bandsMb.getOrNull(i) ?: 0
+                customBandsMb[i] = saved.coerceIn(minMb, maxMb)
+            }
+        } else {
+            val count = customBandsMb.size.coerceAtLeast(1)
+            val ref = preset.gainsNormalized
+            for (i in 0 until count) {
+                val srcIdx = ((i.toFloat() / (count - 1).coerceAtLeast(1)) * (ref.size - 1)).roundToInt()
+                    .coerceIn(0, ref.lastIndex)
+                val g = ref[srcIdx]
+                customBandsMb[i] = if (g >= 0f) (g * maxMb).roundToInt() else (g * -minMb).roundToInt()
+            }
+        }
+        applyCurrentToHardware()
+        return snapshotBands()
+    }
+
     fun snapshotBands(): List<EqBandUi> {
         val count = min(bandLabels.size, customBandsMb.size)
         return (0 until count).map { i ->

@@ -54,8 +54,10 @@ import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.media.PlayerCustomizeDialog
 import app.harvester.companion.media.PlayerSubtitleConfig
 import app.harvester.companion.media.SubtitleOverlayText
+import app.harvester.companion.media.UhNativePlayerPrefs
 import app.harvester.companion.media.UhPlaybackResumeStore
 import app.harvester.companion.media.UhPlayerCustomStore
+import app.harvester.companion.media.UhWebVideoPrefs
 import app.harvester.companion.privacy.UhPrivacyController
 import app.harvester.companion.settings.components.SettingsCategory
 import app.harvester.companion.settings.components.SettingsRow
@@ -77,7 +79,6 @@ private enum class VideoOptionModal {
     DOUBLE_TAP_SKIP,
     HOLD_SPEED,
     ASPECT_MODE,
-    HUD_TIMEOUT,
     SUB_STYLE_AND_SIZE,
     PLAYER_CUSTOMIZE,
     HIDDEN_TOOLBAR_SITES,
@@ -101,7 +102,11 @@ class VideoOptionsActivity : AppCompatActivity() {
 
                 var customConfig by remember { mutableStateOf(UhPlayerCustomStore.load(context)) }
                 var defaultAspect by remember {
-                    mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit"))
+                    mutableStateOf(
+                        UhNativePlayerPrefs.normalizeAspect(
+                            SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit"),
+                        ),
+                    )
                 }
                 var seekStepSec by remember {
                     mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_SEEK_STEP_SEC, 10).coerceIn(5, 30))
@@ -238,15 +243,6 @@ class VideoOptionsActivity : AppCompatActivity() {
                         )
                         UhSettingsDivider()
                         SettingsRow(
-                            title = "HUD Auto-Hide Delay",
-                            subtitle = UhPlayerCustomStore.formatTimeoutLabel(customConfig.hudTimeoutMs),
-                            iconRes = UhIconId.UH_IC_VIDEO_SLEEP_TIMER_24,
-                            showChevron = true,
-                            insideCard = true,
-                            onClick = { activeModal = VideoOptionModal.HUD_TIMEOUT },
-                        )
-                        UhSettingsDivider()
-                        SettingsRow(
                             title = "Subtitle Style & Size",
                             subtitle = "${
                                 when (subBgStyle) {
@@ -266,8 +262,6 @@ class VideoOptionsActivity : AppCompatActivity() {
                             title = "Default Aspect Mode",
                             subtitle = when (defaultAspect) {
                                 "fill" -> "Fill — zoom to fill screen edges"
-                                "16:9" -> "16:9 — widescreen cinema frame"
-                                "4:3" -> "4:3 — classic video frame"
                                 "stretch" -> "Stretch — match full viewport"
                                 else -> "Fit — preserve original aspect ratio"
                             },
@@ -352,31 +346,14 @@ class VideoOptionsActivity : AppCompatActivity() {
                         options = listOf(
                             "fit" to "Fit — preserve original aspect ratio",
                             "fill" to "Fill — crop to fill screen edges",
-                            "16:9" to "16:9 — widescreen cinema frame",
-                            "4:3" to "4:3 — classic video frame",
                             "stretch" to "Stretch — fill entire viewport",
                         ),
                         selectedKey = defaultAspect,
                         onSelect = { key ->
-                            defaultAspect = key
-                            SettingsPrefs.setString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, key)
-                            activeModal = VideoOptionModal.NONE
-                        },
-                        onDismiss = { activeModal = VideoOptionModal.NONE },
-                    )
-
-                    VideoOptionModal.HUD_TIMEOUT -> VideoRadioChoiceDialog(
-                        title = "HUD Auto-Hide Delay",
-                        iconRes = UhIconId.UH_IC_VIDEO_SLEEP_TIMER_24,
-                        options = UhPlayerCustomStore.timeoutChoices.map { (ms, _) ->
-                            ms.toString() to UhPlayerCustomStore.formatTimeoutLabel(ms)
-                        },
-                        selectedKey = customConfig.hudTimeoutMs.toString(),
-                        onSelect = { key ->
-                            val ms = key.toLongOrNull() ?: 3000L
-                            val updated = customConfig.copy(hudTimeoutMs = ms)
-                            customConfig = updated
-                            UhPlayerCustomStore.save(context, updated)
+                            val safe = UhNativePlayerPrefs.normalizeAspect(key)
+                            defaultAspect = safe
+                            SettingsPrefs.setString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, safe)
+                            UhWebVideoPrefs.setGlobalAspect(context, safe)
                             activeModal = VideoOptionModal.NONE
                         },
                         onDismiss = { activeModal = VideoOptionModal.NONE },

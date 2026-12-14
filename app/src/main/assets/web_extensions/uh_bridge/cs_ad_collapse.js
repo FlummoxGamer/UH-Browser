@@ -78,6 +78,7 @@
 
     function collapseElement(el) {
         if (!el || el.nodeType !== 1 || el.dataset.uhCollapsed === "1") return;
+        if (el.tagName === "VIDEO" || el.tagName === "SOURCE" || (el.querySelector && el.querySelector("video"))) return;
         forceZeroBox(el);
         collapseEmptyAdAncestors(el.parentElement);
     }
@@ -278,7 +279,7 @@
         const budgetStart = performance.now();
         const toCollapse = [];
         try {
-            const nodes = scope.querySelectorAll("img, iframe, object, embed, video, source");
+            const nodes = scope.querySelectorAll("img, iframe, object, embed");
             const nodeLimit = Math.min(nodes.length, scope === document ? 160 : 90);
             for (let i = 0; i < nodeLimit; i++) {
                 if ((i & 15) === 15 && (performance.now() - budgetStart) > 2.2) break;
@@ -287,8 +288,7 @@
                 const src = el.currentSrc || el.src || el.getAttribute("src") || el.getAttribute("data-src") || el.getAttribute("data") || "";
                 const srcset = el.getAttribute("srcset") || "";
                 if (C.blockedUrls.size > 0 && (urlMatchesBlocked(src) || (srcset && urlMatchesBlocked(srcset.split(",")[0].trim().split(/\s+/)[0])))) {
-                    const target = el.tagName === "SOURCE" && el.parentElement ? el.parentElement : el;
-                    toCollapse.push(target);
+                    toCollapse.push(el);
                     checkedMedia.add(el);
                     continue;
                 }

@@ -399,7 +399,7 @@ internal fun ZoomAndAspectSheet(
         Spacer(Modifier.height(12.dp))
         Text("ASPECT RATIO", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
-        listOf("fit" to "Fit (Original)", "fill" to "Fill (Crop)", "16:9" to "16:9", "4:3" to "4:3", "stretch" to "Stretch").forEach { (id, lbl) ->
+        listOf("fit" to "Fit (Original)", "fill" to "Fill (Crop)", "stretch" to "Stretch").forEach { (id, lbl) ->
             PickerChoiceRow(label = lbl, selected = aspectMode == id, onClick = { onSetAspectMode(id) })
         }
     }

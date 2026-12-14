@@ -140,13 +140,16 @@ internal fun buildUhToolbarActions(
             try {
                 viewModel.exitEditMode()
                 viewModel.setPendingUrl(target)
+                val shouldHoldHome = router.currentRoute is UhRoute.Home
+                if (shouldHoldHome) {
+                    viewModel.setHoldingHomeForFirstPaint(true)
+                }
                 val newId = components.useCases.tabsUseCases.addTab(
                     url = target,
                     selectTab = true,
                     private = openPrivate,
                 )
                 if (!openPrivate) TabHistoryStore.recordTabAccess(newId)
-                val shouldHoldHome = router.currentRoute is UhRoute.Home
                 router.navigateToBrowser(
                     deferRevealUntilFirstPaint = shouldHoldHome,
                     targetTabId = newId,

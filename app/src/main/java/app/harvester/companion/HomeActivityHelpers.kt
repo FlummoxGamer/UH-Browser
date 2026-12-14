@@ -126,6 +126,7 @@ object HomeIntentRouter {
 class HomePipController(
     private val activity: HomeActivity,
     private val browserViewModel: BrowserViewModel,
+    private val onPipChromeHidden: (Boolean) -> Unit = {},
 ) {
     companion object {
         private const val ACTION_PIP_REPLAY_10 = "app.harvester.companion.pip.REPLAY_10"
@@ -142,6 +143,12 @@ class HomePipController(
     private var isTransitioningPip: Boolean = false
     @Volatile
     private var pipIsolationApplied: Boolean = false
+    @Volatile
+    private var autoEnterArmed: Boolean = false
+    @Volatile
+    private var lockedPipAspectRatio: android.util.Rational? = null
+    @Volatile
+    private var activePipTabId: String? = null
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -174,24 +181,59 @@ class HomePipController(
         }
 
         scope.launch {
-            var lastActionSignature: String? = null
+            var lastPipActionSig: String? = null
+            var lastAutoEnterSig: String? = null
             UhMediaController.state.collect { snap ->
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@collect
                 if (isInPipMode && !isTransitioningPip) {
                     val sig = "${snap.isPlaying}|${snap.isMuted}"
-                    if (lastActionSignature != sig) {
-                        lastActionSignature = sig
+                    if (lastPipActionSig != sig) {
+                        lastPipActionSig = sig
                         runCatching {
+                            // Keep aspect ratio locked while inside PiP so play/pause/mute updates never jump window size.
                             activity.setPictureInPictureParams(
                                 buildPipParams(
                                     isPlaying = snap.isPlaying,
                                     isMuted = snap.isMuted,
                                     includeSourceRect = false,
+                                    autoEnter = false,
+                                    aspectOverride = lockedPipAspectRatio,
                                 ),
                             )
                         }
                     }
-                } else if (!isInPipMode) {
-                    lastActionSignature = null
+                } else if (!isInPipMode && !isTransitioningPip) {
+                    lastPipActionSig = null
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val pipEnabled = SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)
+                        val onBrowser = activity.appRouter.currentRoute is UhRoute.Browser &&
+                            activity.isPersistentBrowserVisible()
+                        val tab = (activity.application as? UHApp)?.components?.store?.state?.selectedTab
+                        val canAutoEnter = pipEnabled && onBrowser &&
+                            UhMediaController.hasActivePlayingVideo(tab, allowPaused = false)
+                        val ratio = if (canAutoEnter) UhMediaController.resolveActiveVideoAspectRatio() else null
+                        val rectSig = if (canAutoEnter && snap.videoRect != null) {
+                            "${(snap.videoRect.left * 20).toInt()},${(snap.videoRect.top * 20).toInt()},${(snap.videoRect.right * 20).toInt()},${(snap.videoRect.bottom * 20).toInt()}"
+                        } else {
+                            ""
+                        }
+                        val nextAutoSig = "$canAutoEnter|${snap.isMuted}|$ratio|$rectSig"
+                        if (nextAutoSig != lastAutoEnterSig) {
+                            lastAutoEnterSig = nextAutoSig
+                            autoEnterArmed = canAutoEnter
+                            runCatching {
+                                activity.setPictureInPictureParams(
+                                    buildPipParams(
+                                        isPlaying = true,
+                                        isMuted = snap.isMuted,
+                                        includeSourceRect = canAutoEnter,
+                                        autoEnter = canAutoEnter,
+                                        aspectOverride = ratio,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -202,41 +244,114 @@ class HomePipController(
             runCatching { activity.unregisterReceiver(pipActionReceiver) }
             receiverRegistered = false
         }
+        activePipTabId = null
+        app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(null)
     }
 
-    fun tryEnterPipIfVideoPlaying(isOnBrowserDestination: Boolean) {
+    fun tryEnterPipIfVideoPlaying(isOnBrowserDestination: Boolean, isManualRequest: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)) return
+        if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)) {
+            if (isManualRequest) {
+                android.widget.Toast.makeText(activity, "Picture-in-Picture is disabled in Video Options", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         if (!isOnBrowserDestination) return
-        if (activity.isFinishing || activity.isDestroyed || activity.isInPictureInPictureMode) return
+        if (activity.isFinishing || activity.isDestroyed || activity.isInPictureInPictureMode || isTransitioningPip) return
         if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
         val tab = (activity.application as? UHApp)?.components?.store?.state?.selectedTab ?: return
 
-        if (!UhMediaController.hasActivePlayingVideo(tab)) return
+        if (!UhMediaController.hasActivePlayingVideo(tab, allowPaused = isManualRequest)) {
+            if (isManualRequest) {
+                android.widget.Toast.makeText(
+                    activity,
+                    "Picture-in-Picture isn't available for this video",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+            return
+        }
+
+        // On Android 12+, if user swiped Home with auto-enter already armed, prepare video isolation immediately
+        // and let Android execute the native seamless auto-enter transition without double-calling enterPictureInPictureMode.
+        if (!isManualRequest && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && autoEnterArmed) {
+            val ratio = UhMediaController.resolveActiveVideoAspectRatio()
+            lockedPipAspectRatio = ratio
+            activePipTabId = tab.id
+            app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(tab.id)
+            onPipChromeHidden(true)
+            browserViewModel.setPipMode(true)
+            applyIsolationIfChanged(true)
+            return
+        }
 
         val snap = UhMediaController.state.value
-        try {
-            isTransitioningPip = true
-            val params = buildPipParams(isPlaying = true, isMuted = snap.isMuted, includeSourceRect = true)
-            applyIsolationIfChanged(true)
-            browserViewModel.setPipMode(true)
-            val entered = activity.enterPictureInPictureMode(params)
-            if (!entered) {
-                isTransitioningPip = false
-                applyIsolationIfChanged(false)
-                browserViewModel.setPipMode(false)
+        val ratio = UhMediaController.resolveActiveVideoAspectRatio()
+        val params = buildPipParams(
+            isPlaying = snap.isPlaying,
+            isMuted = snap.isMuted,
+            includeSourceRect = true,
+            autoEnter = false,
+            aspectOverride = ratio,
+        )
+
+        isTransitioningPip = true
+        lockedPipAspectRatio = ratio
+        activePipTabId = tab.id
+        app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(tab.id)
+        // Hide browser chrome and isolate the video layer BEFORE entering PiP so the toolbar never flashes in PiP.
+        onPipChromeHidden(true)
+        browserViewModel.setPipMode(true)
+        applyIsolationIfChanged(true)
+
+        val enterNow = {
+            if (!activity.isFinishing && !activity.isDestroyed && !activity.isInPictureInPictureMode) {
+                try {
+                    val entered = activity.enterPictureInPictureMode(params)
+                    if (!entered) {
+                        rollbackPipEntry()
+                    }
+                } catch (e: Exception) {
+                    rollbackPipEntry()
+                    UHLog.w("media", "PiP entry skipped: ${e.message}")
+                }
             }
-        } catch (e: Exception) {
-            isTransitioningPip = false
-            applyIsolationIfChanged(false)
-            browserViewModel.setPipMode(false)
-            UHLog.w("media", "PiP entry skipped: ${e.message}")
         }
+
+        if (isManualRequest) {
+            val decor = activity.window?.decorView
+            if (decor != null) {
+                decor.postOnAnimation { decor.postDelayed({ enterNow() }, 24L) }
+            } else {
+                enterNow()
+            }
+        } else {
+            enterNow()
+        }
+    }
+
+    private fun rollbackPipEntry() {
+        isTransitioningPip = false
+        lockedPipAspectRatio = null
+        activePipTabId = null
+        app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(null)
+        applyIsolationIfChanged(false)
+        browserViewModel.setPipMode(false)
+        onPipChromeHidden(false)
     }
 
     fun onPipTransitioning(transitioning: Boolean) {
         isTransitioningPip = transitioning
         if (transitioning) {
+            val tabId = (activity.application as? UHApp)?.components?.store?.state?.selectedTabId
+            if (!tabId.isNullOrBlank()) {
+                activePipTabId = tabId
+                app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(tabId)
+            }
+            if (lockedPipAspectRatio == null) {
+                lockedPipAspectRatio = UhMediaController.resolveActiveVideoAspectRatio()
+            }
+            onPipChromeHidden(true)
             browserViewModel.setPipMode(true)
             applyIsolationIfChanged(true)
         }
@@ -246,9 +361,22 @@ class HomePipController(
         val wasInPip = isInPipMode
         isTransitioningPip = false
         isInPipMode = active
+        onPipChromeHidden(active)
         browserViewModel.setPipMode(active)
         applyIsolationIfChanged(active)
-        if (!active) {
+        if (active) {
+            val tabId = activePipTabId ?: (activity.application as? UHApp)?.components?.store?.state?.selectedTabId
+            if (!tabId.isNullOrBlank()) {
+                activePipTabId = tabId
+                app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(tabId)
+            }
+            if (lockedPipAspectRatio == null) {
+                lockedPipAspectRatio = UhMediaController.resolveActiveVideoAspectRatio()
+            }
+        } else {
+            lockedPipAspectRatio = null
+            activePipTabId = null
+            app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(null)
             // When user drags PiP window to the bottom X dismiss target, Android exits PiP
             // while moving the Activity to CREATED/STOPPED (not RESUMED). Pause video cleanly.
             val dismissedToBackground = wasInPip && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -270,6 +398,8 @@ class HomePipController(
         isPlaying: Boolean,
         isMuted: Boolean,
         includeSourceRect: Boolean = true,
+        autoEnter: Boolean = false,
+        aspectOverride: android.util.Rational? = null,
     ): PictureInPictureParams {
         val replayAction = RemoteAction(
             UhSystemIconHelper.platformIcon(activity, UhIconId.UH_IC_MEDIA_REPLAY10_24),
@@ -310,7 +440,7 @@ class HomePipController(
         }
 
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(UhMediaController.resolveActiveVideoAspectRatio())
+            .setAspectRatio(aspectOverride ?: UhMediaController.resolveActiveVideoAspectRatio())
             .setActions(actions)
 
         if (includeSourceRect) {
@@ -344,6 +474,7 @@ class HomePipController(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setSeamlessResizeEnabled(true)
+            builder.setAutoEnterEnabled(autoEnter)
         }
         return builder.build()
     }

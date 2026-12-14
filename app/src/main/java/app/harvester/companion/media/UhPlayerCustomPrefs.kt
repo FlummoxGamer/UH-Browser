@@ -347,3 +347,233 @@ fun PlayerCustomizeDialog(
         },
     )
 }
+
+// --- Section: WebAndNativeVideoSettingsStore ---
+
+data class NativePlayerSavedPrefs(
+    val aspectMode: String = "fit",
+    val playbackSpeed: Float = 1.0f,
+    val repeatOne: Boolean = false,
+    val isMuted: Boolean = false,
+    val audioBoostPercent: Int = 100,
+    val audioDelayMs: Long = 0L,
+    val eqEnabled: Boolean = false,
+    val eqPreset: String = "Flat",
+    val eqBands: List<Int> = listOf(0, 0, 0, 0, 0),
+    val subtitleOffsetMs: Long = 0L,
+    val preferredAudioLang: String = "",
+    val preferredSubtitleLang: String = "",
+)
+
+/**
+ * Persists all user-chosen UH Native Player settings across sessions.
+ */
+object UhNativePlayerPrefs {
+    private const val PREFS_NAME = "uh_native_player_state"
+    private const val K_ASPECT = "aspect_mode"
+    private const val K_SPEED = "playback_speed"
+    private const val K_REPEAT = "repeat_one"
+    private const val K_MUTED = "is_muted"
+    private const val K_BOOST = "audio_boost_pct"
+    private const val K_AUDIO_DELAY = "audio_delay_ms"
+    private const val K_EQ_ENABLED = "eq_enabled"
+    private const val K_EQ_PRESET = "eq_preset"
+    private const val K_EQ_BANDS = "eq_bands_csv"
+    private const val K_SUB_OFFSET = "sub_offset_ms"
+    private const val K_AUDIO_LANG = "pref_audio_lang"
+    private const val K_SUB_LANG = "pref_sub_lang"
+
+    fun normalizeAspect(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "fill", "cover" -> "fill"
+        "stretch" -> "stretch"
+        else -> "fit"
+    }
+
+    fun load(context: Context): NativePlayerSavedPrefs {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallbackAspect = normalizeAspect(SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit"))
+        val rawBands = sp.getString(K_EQ_BANDS, null).orEmpty()
+        val parsedBands = rawBands.split(',')
+            .mapNotNull { it.trim().toIntOrNull()?.coerceIn(-1500, 1500) }
+            .take(5)
+            .let { if (it.size == 5) it else listOf(0, 0, 0, 0, 0) }
+        return NativePlayerSavedPrefs(
+            aspectMode = normalizeAspect(sp.getString(K_ASPECT, fallbackAspect)),
+            playbackSpeed = sp.getFloat(K_SPEED, 1.0f).coerceIn(0.25f, 4.0f),
+            repeatOne = sp.getBoolean(K_REPEAT, false),
+            isMuted = sp.getBoolean(K_MUTED, false),
+            audioBoostPercent = sp.getInt(K_BOOST, 100).coerceIn(100, 200),
+            audioDelayMs = sp.getLong(K_AUDIO_DELAY, 0L).coerceIn(-3000L, 3000L),
+            eqEnabled = sp.getBoolean(K_EQ_ENABLED, false),
+            eqPreset = sp.getString(K_EQ_PRESET, "Flat").orEmpty().ifBlank { "Flat" },
+            eqBands = parsedBands,
+            subtitleOffsetMs = sp.getLong(K_SUB_OFFSET, 0L).coerceIn(-5000L, 5000L),
+            preferredAudioLang = sp.getString(K_AUDIO_LANG, "").orEmpty(),
+            preferredSubtitleLang = sp.getString(K_SUB_LANG, "").orEmpty(),
+        )
+    }
+
+    fun save(context: Context, prefs: NativePlayerSavedPrefs) {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val bandsCsv = prefs.eqBands.take(5).joinToString(",") { it.coerceIn(-1500, 1500).toString() }
+        sp.edit()
+            .putString(K_ASPECT, normalizeAspect(prefs.aspectMode))
+            .putFloat(K_SPEED, prefs.playbackSpeed.coerceIn(0.25f, 4.0f))
+            .putBoolean(K_REPEAT, prefs.repeatOne)
+            .putBoolean(K_MUTED, prefs.isMuted)
+            .putInt(K_BOOST, prefs.audioBoostPercent.coerceIn(100, 200))
+            .putLong(K_AUDIO_DELAY, prefs.audioDelayMs.coerceIn(-3000L, 3000L))
+            .putBoolean(K_EQ_ENABLED, prefs.eqEnabled)
+            .putString(K_EQ_PRESET, prefs.eqPreset.ifBlank { "Flat" })
+            .putString(K_EQ_BANDS, bandsCsv)
+            .putLong(K_SUB_OFFSET, prefs.subtitleOffsetMs.coerceIn(-5000L, 5000L))
+            .putString(K_AUDIO_LANG, prefs.preferredAudioLang)
+            .putString(K_SUB_LANG, prefs.preferredSubtitleLang)
+            .apply()
+    }
+}
+
+/**
+ * Global default + per-site override preferences for webpage video playback speed & aspect mode.
+ * Private browsing overrides stay strictly in memory and are never persisted to disk.
+ */
+object UhWebVideoPrefs {
+    private const val PREFS_NAME = "uh_web_video_prefs"
+    private const val K_GLOBAL_ASPECT = "global_aspect"
+    private const val K_GLOBAL_SPEED = "global_speed"
+    private const val K_SITE_ASPECT_JSON = "site_aspect_json"
+    private const val K_SITE_SPEED_JSON = "site_speed_json"
+    private const val MAX_HOSTS = 80
+
+    private val lock = Any()
+    private val privateAspects = HashMap<String, String>()
+    private val privateSpeeds = HashMap<String, Float>()
+
+    fun normalizeAspect(raw: String?): String = UhNativePlayerPrefs.normalizeAspect(raw)
+
+    fun normalizeHost(rawUrlOrHost: String): String {
+        val trimmed = rawUrlOrHost.trim()
+        if (trimmed.isBlank()) return ""
+        val host = if (trimmed.contains("://")) {
+            runCatching { java.net.URI(trimmed).host.orEmpty() }.getOrDefault("")
+        } else {
+            trimmed.substringBefore('/')
+        }
+        return host.lowercase().removePrefix("www.").removePrefix("m.")
+    }
+
+    fun getGlobalAspect(context: Context): String {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit")
+        return UhNativePlayerPrefs.normalizeAspect(sp.getString(K_GLOBAL_ASPECT, fallback))
+    }
+
+    fun setGlobalAspect(context: Context, mode: String) {
+        val safe = UhNativePlayerPrefs.normalizeAspect(mode)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(K_GLOBAL_ASPECT, safe).apply()
+    }
+
+    fun getGlobalSpeed(context: Context): Float {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return sp.getFloat(K_GLOBAL_SPEED, 1.0f).coerceIn(0.25f, 3.0f)
+    }
+
+    fun setGlobalSpeed(context: Context, rate: Float) {
+        val safe = rate.coerceIn(0.25f, 3.0f)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putFloat(K_GLOBAL_SPEED, safe).apply()
+    }
+
+    fun resolveAspect(context: Context, rawUrlOrHost: String, isPrivate: Boolean): String {
+        val host = normalizeHost(rawUrlOrHost)
+        if (host.isNotBlank()) {
+            if (isPrivate) {
+                synchronized(lock) { privateAspects[host] }?.let { return it }
+            } else {
+                readStringMap(context, K_SITE_ASPECT_JSON)[host]?.let { return UhNativePlayerPrefs.normalizeAspect(it) }
+            }
+        }
+        return getGlobalAspect(context)
+    }
+
+    fun resolveSpeed(context: Context, rawUrlOrHost: String, isPrivate: Boolean): Float {
+        val host = normalizeHost(rawUrlOrHost)
+        if (host.isNotBlank()) {
+            if (isPrivate) {
+                synchronized(lock) { privateSpeeds[host] }?.let { return it }
+            } else {
+                readStringMap(context, K_SITE_SPEED_JSON)[host]?.toFloatOrNull()?.let { return it.coerceIn(0.25f, 3.0f) }
+            }
+        }
+        return getGlobalSpeed(context)
+    }
+
+    fun setSiteAspect(context: Context, rawUrlOrHost: String, mode: String, isPrivate: Boolean) {
+        val host = normalizeHost(rawUrlOrHost)
+        val safe = UhNativePlayerPrefs.normalizeAspect(mode)
+        if (host.isBlank()) {
+            if (!isPrivate) setGlobalAspect(context, safe)
+            return
+        }
+        if (isPrivate) {
+            synchronized(lock) { privateAspects[host] = safe }
+            return
+        }
+        writeStringMapEntry(context, K_SITE_ASPECT_JSON, host, safe)
+    }
+
+    fun setSiteSpeed(context: Context, rawUrlOrHost: String, rate: Float, isPrivate: Boolean) {
+        val host = normalizeHost(rawUrlOrHost)
+        val safe = rate.coerceIn(0.25f, 3.0f)
+        if (host.isBlank()) {
+            if (!isPrivate) setGlobalSpeed(context, safe)
+            return
+        }
+        if (isPrivate) {
+            synchronized(lock) { privateSpeeds[host] = safe }
+            return
+        }
+        writeStringMapEntry(context, K_SITE_SPEED_JSON, host, safe.toString())
+    }
+
+    fun clearPrivateMemory() {
+        synchronized(lock) {
+            privateAspects.clear()
+            privateSpeeds.clear()
+        }
+    }
+
+    private fun readStringMap(context: Context, key: String): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        val raw = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(key, null).orEmpty()
+        if (raw.isBlank()) return out
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k, "").trim()
+                if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+            }
+        }
+        return out
+    }
+
+    private fun writeStringMapEntry(context: Context, key: String, host: String, value: String) {
+        synchronized(lock) {
+            val map = readStringMap(context, key)
+            map.remove(host)
+            map[host] = value
+            while (map.size > MAX_HOSTS) {
+                val oldest = map.keys.firstOrNull() ?: break
+                map.remove(oldest)
+            }
+            val obj = org.json.JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(key, obj.toString()).apply()
+        }
+    }
+}

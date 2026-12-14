@@ -14,6 +14,7 @@ import app.harvester.companion.browser.reader.ReaderModeManager
 import app.harvester.companion.browser.tabs.TabPreviewCache
 import app.harvester.companion.components.Components
 import app.harvester.companion.core.lifecycle.AppSleepManager
+import app.harvester.companion.media.UhWebVideoPrefs
 import app.harvester.companion.privacy.UhNavigationCompatState
 import app.harvester.companion.privacy.UhPrivacyController
 import app.harvester.companion.privacy.UhShieldEngine
@@ -57,6 +58,7 @@ internal object BrowserTabObserver {
         var hadSelectedTab = components.store.state.selectedTab != null
         var navigatedHomeOnEmpty = false
         var prevTabUrls = mapOf<String, String>()
+        var hadPrivateTabs = components.store.state.tabs.any { it.content.private }
         var tlsRecoveryJob: Job? = null
         var tlsRecoveryKey: String? = null
         var observedSession: mozilla.components.concept.engine.EngineSession? = null
@@ -96,6 +98,12 @@ internal object BrowserTabObserver {
                             }
                             prevTabUrls = currentTabUrls
 
+                            val hasPrivateTabsNow = state.tabs.any { it.content.private }
+                            if (hadPrivateTabs && !hasPrivateTabsNow) {
+                                UhWebVideoPrefs.clearPrivateMemory()
+                            }
+                            hadPrivateTabs = hasPrivateTabsNow
+
                             val tab = state.selectedTab
                             if (tab == null) {
                                 detachSessionObserver()
@@ -103,7 +111,7 @@ internal object BrowserTabObserver {
                                 tlsRecoveryJob = null
                                 tlsRecoveryKey = null
                                 UhNavigationCompatState.clearLiveNavigationTarget()
-                                if (AppSleepManager.isRestoringSnapshot()) {
+                                if (AppSleepManager.isRestoringSnapshot() || viewModel.isHoldingHomeForFirstPaint.value) {
                                     return@collect
                                 }
                                 if (hadSelectedTab || initialUrl.isNullOrBlank()) {

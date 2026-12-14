@@ -49,10 +49,23 @@ internal class TabSleepController(
     @Volatile
     private var trimOccurredInBackground: Boolean = false
 
+    @Volatile
+    private var activePipTabId: String? = null
+
     private var sleepJob: Job? = null
     private var processKillMonitorJob: Job? = null
     private val pendingRecoveryTabIds = ConcurrentHashMap.newKeySet<String>()
     private val watchedSessions = IdentityHashMap<EngineSession, Pair<String, EngineSession.Observer>>()
+
+    fun setActivePipTabId(tabId: String?) {
+        activePipTabId = tabId?.takeIf { it.isNotBlank() }
+        if (activePipTabId != null) {
+            sleepJob?.cancel()
+            sleepJob = null
+            val pipTab = components.store.state.tabs.firstOrNull { it.id == activePipTabId }
+            setGeckoSessionActive(pipTab?.engineState?.engineSession, true)
+        }
+    }
 
     fun startProcessKillObserver() {
         if (processKillMonitorJob?.isActive == true) return
@@ -127,6 +140,7 @@ internal class TabSleepController(
     }
 
     fun scheduleSleepIfEnabled(startedActivitiesProvider: () -> Int) {
+        if (activePipTabId != null) return
         if (backgroundedAtMs == 0L) {
             backgroundedAtMs = SystemClock.elapsedRealtime()
         }
@@ -142,6 +156,22 @@ internal class TabSleepController(
 
     fun enterSleepMode(startedActivities: Int) {
         if (startedActivities > 0 || isSleeping) return
+        val pipId = activePipTabId
+        if (pipId != null) {
+            // Keep the active PiP tab awake even when paused for several minutes.
+            scope.launch(Dispatchers.Main) {
+                val state = components.store.state
+                state.tabs.forEach { tab ->
+                    if (tab.id == pipId) {
+                        setGeckoSessionActive(tab.engineState.engineSession, true)
+                    } else if (tab.engineState.engineSession != null) {
+                        setGeckoSessionActive(tab.engineState.engineSession, false)
+                        components.store.dispatch(EngineAction.SuspendEngineSessionAction(tab.id))
+                    }
+                }
+            }
+            return
+        }
         isSleeping = true
         if (backgroundedAtMs == 0L) {
             backgroundedAtMs = SystemClock.elapsedRealtime()
@@ -226,8 +256,9 @@ internal class TabSleepController(
                     scope.launch(Dispatchers.Main) {
                         val state = components.store.state
                         val selectedId = state.selectedTabId
+                        val pipId = activePipTabId
                         state.tabs
-                            .filter { it.id != selectedId && it.engineState.engineSession != null }
+                            .filter { it.id != selectedId && it.id != pipId && it.engineState.engineSession != null }
                             .forEach {
                                 components.store.dispatch(EngineAction.SuspendEngineSessionAction(it.id))
                             }

@@ -440,6 +440,7 @@ internal class HomeActivityNavHelper(
 
         firstPaintWaitJob = activity.lifecycleScope.launch(Dispatchers.Main) {
             var revealed = false
+            var sawLoadingStarted = false
             store.stateFlow.collect { state ->
                 if (revealed) return@collect
                 if (router.currentRoute !is UhRoute.Browser) {
@@ -453,13 +454,25 @@ internal class HomeActivityNavHelper(
                 }) ?: state.tabs.firstOrNull { it.id == state.selectedTabId }
                     ?: return@collect
 
+                val url = tab.content.url
+                val hasRealUrl = url.isNotBlank() && !url.equals("about:blank", ignoreCase = true)
+                if (hasRealUrl && (tab.content.loading || tab.content.progress in 1..94)) {
+                    sawLoadingStarted = true
+                }
+
                 val session = tab.engineState.engineSession
                 if (session != null && session !== observedFcpSession) {
                     detachFcpObserver()
                     val observer = object : EngineSession.Observer {
                         override fun onFirstContentfulPaint() {
                             activity.runOnUiThread {
-                                if (!revealed) {
+                                if (revealed) return@runOnUiThread
+                                val latestTab = store.state.tabs.firstOrNull { it.id == tab.id }
+                                val latestUrl = latestTab?.content?.url.orEmpty()
+                                val latestHasRealUrl = latestUrl.isNotBlank() &&
+                                    !latestUrl.equals("about:blank", ignoreCase = true)
+                                // Ignore about:blank's own first paint; wait until the real target load starts painting.
+                                if (latestHasRealUrl && (sawLoadingStarted || latestTab?.content?.loading == true)) {
                                     revealed = true
                                     // Wait 2 VSync frames so WebRender swaps the painted buffer cleanly before Home hides.
                                     revealAfterTwoFrames()
@@ -472,9 +485,13 @@ internal class HomeActivityNavHelper(
                     observedFcpObserver = observer
                 }
 
-                val url = tab.content.url
-                val hasRealUrl = url.isNotBlank() && !url.equals("about:blank", ignoreCase = true)
-                val loadCompletedFallback = hasRealUrl && !tab.content.loading && tab.content.progress >= 95
+                // When reusing an idle about:blank tab (loading=false, progress=100), UpdateUrlAction fires
+                // BEFORE UpdateLoadingStateAction(true). Require sawLoadingStarted so leftover progress=100
+                // never hides Home at ms 1 before the real page has started loading.
+                val loadCompletedFallback = hasRealUrl &&
+                    sawLoadingStarted &&
+                    !tab.content.loading &&
+                    tab.content.progress >= 95
                 if (loadCompletedFallback && !revealed) {
                     revealed = true
                     revealAfterTwoFrames()

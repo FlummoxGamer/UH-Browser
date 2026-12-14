@@ -72,9 +72,33 @@
             } catch (_e) {}
         };
 
+        var PLAYER_SELECTOR = "video, .html5-video-player, .jwplayer, .video-js, .plyr, .artplayer-app, .dplayer, .vjs-tech, .jw-wrapper, .shaka-video-container, [class*='player'], [id*='player'], iframe[src*='embed'], iframe[src*='player']";
+        var PLAYER_OVERLAY_HINT_RE = /(ytp-|vjs-|jw-|plyr|art-|dplayer|shaka-|clappr|bitmovin|theo|hls|player|video|media|control|scrim|poster|caption|subtitle|gesture|touch|click-layer|buffering|spinner|bezel)/i;
+
+        var isLegitimatePlayerOverlay = function (el) {
+            if (!el || el.nodeType !== 1) return false;
+            try {
+                if (el.tagName === "VIDEO" || el.tagName === "A") return false;
+                if (document.fullscreenElement && document.fullscreenElement.contains(el)) return true;
+                if (el.closest && el.closest(PLAYER_SELECTOR)) return true;
+                var idCls = ((el.id || "") + " " + (typeof el.className === "string" ? el.className : "")).trim();
+                if (idCls && PLAYER_OVERLAY_HINT_RE.test(idCls)) return true;
+                var parent = el.parentElement;
+                if (parent && parent.querySelector && parent.querySelector("video")) {
+                    // Sibling overlay inside a video's immediate wrapper is part of the player UI unless it's a popunder anchor.
+                    if (!el.querySelector("a[href]")) return true;
+                }
+                if (window !== window.top && document.querySelector("video") && !el.querySelector("a[href]")) {
+                    return true;
+                }
+            } catch (_e) {}
+            return false;
+        };
+
         var isOverlayTrap = function (el) {
             if (!el || el.nodeType !== 1) return false;
             try {
+                if (isLegitimatePlayerOverlay(el)) return false;
                 var cs = getComputedStyle(el);
                 if (cs.position !== "fixed" && cs.position !== "absolute") return false;
                 var z = parseInt(cs.zIndex, 10) || 0;
@@ -83,14 +107,14 @@
                 var empty = (el.textContent || "").trim().length === 0 && !el.querySelector("video, input, form, img, iframe");
                 if (!isTransparent || !empty) return false;
                 var coversScreen = rect.width > window.innerWidth * 0.45 && rect.height > window.innerHeight * 0.35;
-                if (z >= 50 && coversScreen) return true;
-                // Catch transparent click-jacking shields layered directly over embedded video players
-                if (z >= 2 && rect.width >= 160 && rect.height >= 100) {
-                    var parent = el.parentElement;
-                    if (parent && parent.querySelector && parent.querySelector("video, .jwplayer, .video-js, .plyr, .artplayer-app, .dplayer")) {
-                        return true;
+                if (z >= 99 && coversScreen) {
+                    if (el.tagName === "A") {
+                        var href = el.getAttribute("href") || el.href || "";
+                        return !href || isPopunderOrBettingUrl(href) || isCrossOrigin(href);
                     }
-                    if (window !== window.top && document.querySelector("video")) {
+                    // Only treat non-player body-level fixed click-jackers with pointer cursor or inline click handler as traps.
+                    var isBodyFixed = cs.position === "fixed" && (el.parentElement === document.body || el.parentElement === document.documentElement);
+                    if (isBodyFixed && (cs.cursor === "pointer" || el.hasAttribute("onclick"))) {
                         return true;
                     }
                 }
@@ -99,8 +123,6 @@
                 return false;
             }
         };
-
-        var PLAYER_SELECTOR = "video, .jwplayer, .video-js, .plyr, .artplayer-app, .dplayer, .vjs-tech, .jw-wrapper, [class*='player'], [id*='player'], iframe[src*='embed'], iframe[src*='player']";
 
         var isPlayerElement = function (el) {
             if (!el || el.nodeType !== 1) return false;

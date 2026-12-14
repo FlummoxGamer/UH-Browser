@@ -126,28 +126,41 @@ internal object UhMediaMetadataHelper {
 
 internal object UhMediaPipHelper {
 
-    fun hasActivePlayingVideo(selectedTab: TabSessionState?, snap: UhMediaSnapshot): Boolean {
+    fun hasActivePlayingVideo(
+        selectedTab: TabSessionState?,
+        snap: UhMediaSnapshot,
+        allowPaused: Boolean = false,
+    ): Boolean {
         if (selectedTab == null) return false
-        if (selectedTab.content.fullScreen) return true
-        val ms = selectedTab.mediaSessionState
-        if (ms != null && ms.playbackState == MediaSession.PlaybackState.PLAYING) {
-            if (snap.tabId == selectedTab.id && snap.updatedAtMs > 0L) {
-                return snap.hasVideo || ms.fullscreen
-            }
-            return true
-        }
-        val fresh = (System.currentTimeMillis() - snap.updatedAtMs) < 15_000L
-        return fresh && snap.isPlaying && snap.hasVideo && (snap.tabId.isBlank() || snap.tabId == selectedTab.id)
+        val sameTab = snap.tabId.isBlank() || snap.tabId == selectedTab.id
+        val fresh = snap.updatedAtMs > 0L && (System.currentTimeMillis() - snap.updatedAtMs) < 20_000L
+        val hasIsolatableVideo = sameTab && fresh && snap.hasVideo && snap.videoReady &&
+            (snap.videoWidth > 0 || snap.videoRect != null || selectedTab.content.fullScreen)
+        if (!hasIsolatableVideo) return false
+        if (allowPaused) return true
+        val msPlaying = selectedTab.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
+        return snap.isPlaying || msPlaying
     }
 
     fun resolveActiveVideoAspectRatio(snap: UhMediaSnapshot): Rational {
         val w = snap.videoWidth
         val h = snap.videoHeight
         if (w <= 0 || h <= 0) return Rational(16, 9)
-        val rawRatio = w.toFloat() / h.toFloat()
-        val clamped = rawRatio.coerceIn(0.42f, 2.39f)
-        val scaledW = (clamped * 1000f).roundToInt().coerceAtLeast(420)
-        return Rational(scaledW, 1000)
+        val rawRatio = (w.toFloat() / h.toFloat()).coerceIn(0.42f, 2.39f)
+        // Snap near-standard aspect ratios to prevent sub-pixel resize jitter during PiP transitions.
+        val presets = listOf(
+            Rational(16, 9),
+            Rational(4, 3),
+            Rational(9, 16),
+            Rational(1, 1),
+            Rational(21, 9),
+        )
+        for (p in presets) {
+            val pr = p.numerator.toFloat() / p.denominator.toFloat()
+            if (abs(rawRatio - pr) <= 0.03f) return p
+        }
+        val scaledW = (rawRatio * 100f).roundToInt().coerceIn(42, 239)
+        return Rational(scaledW, 100)
     }
 }
 
@@ -255,7 +268,10 @@ internal data class WebMediaCache(
     val interactedAtMs: Long = 0L,
     val playbackRate: Float = 1f,
     val aspectMode: String = "fit",
+    val audioBoostPercent: Int = 100,
+    val audioBoostSupported: Boolean = true,
     val hasVideo: Boolean = false,
+    val videoReady: Boolean = false,
     val isDocumentFullscreen: Boolean = false,
     val videoRect: NormalizedVideoRect? = null,
     val durationMs: Long = 0L,
@@ -277,6 +293,8 @@ internal object UhMediaStateReconciler {
         geckoArtworkBitmap: Bitmap?,
         geckoArtworkKey: String,
         ioScope: CoroutineScope,
+        optimisticPlayState: Boolean? = null,
+        optimisticAtMs: Long = 0L,
         onNewArtworkKey: (String) -> Unit,
         onGeckoArtworkLoaded: (artKey: String, bitmap: Bitmap) -> Unit,
         onFetchWebArtwork: (String) -> Unit,
@@ -284,9 +302,16 @@ internal object UhMediaStateReconciler {
         val ms = tab.mediaSessionState ?: return null
         val isPrivate = tab.content.private
         val pageUrl = tab.content.url.ifBlank { web.pageUrl }
-        val isPlaying = ms.playbackState == MediaSession.PlaybackState.PLAYING
-        val isPaused = ms.playbackState == MediaSession.PlaybackState.PAUSED
-        if (!isPlaying && !isPaused) return null
+        val geckoPlaying = ms.playbackState == MediaSession.PlaybackState.PLAYING
+        val geckoPaused = ms.playbackState == MediaSession.PlaybackState.PAUSED
+        if (!geckoPlaying && !geckoPaused) return null
+        val nowMs = System.currentTimeMillis()
+        val webFresh = web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
+        val isPlaying = when {
+            optimisticPlayState != null && (nowMs - optimisticAtMs) <= 1_800L -> optimisticPlayState
+            webFresh -> web.playing
+            else -> geckoPlaying
+        }
 
         val rawTitle = UhMediaMetadataHelper.pickCleanTitle(
             ms.metadata?.title,
@@ -301,8 +326,6 @@ internal object UhMediaStateReconciler {
             pageUrl,
         )
 
-        val nowMs = System.currentTimeMillis()
-        val webFresh = web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
         val timing = UhMediaTimingPolicy.reconcileTiming(
             geckoPosSec = ms.positionState.position,
             geckoDurSec = ms.positionState.duration,
@@ -358,12 +381,15 @@ internal object UhMediaStateReconciler {
             isActive = true,
             isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen || ms.fullscreen,
+            videoReady = web.videoReady,
             isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
             videoRect = web.videoRect,
             durationMs = timing.durationMs,
             positionMs = timing.positionMs,
             playbackRate = timing.playbackRate,
             aspectMode = web.aspectMode,
+            audioBoostPercent = web.audioBoostPercent,
+            audioBoostSupported = web.audioBoostSupported,
             videoWidth = web.videoWidth,
             videoHeight = web.videoHeight,
             subtitles = web.subtitles,
@@ -407,12 +433,15 @@ internal object UhMediaStateReconciler {
             isActive = true,
             isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen,
+            videoReady = web.videoReady,
             isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
             videoRect = web.videoRect,
             durationMs = web.durationMs,
             positionMs = web.positionMs,
             playbackRate = web.playbackRate,
             aspectMode = web.aspectMode,
+            audioBoostPercent = web.audioBoostPercent,
+            audioBoostSupported = web.audioBoostSupported,
             videoWidth = web.videoWidth,
             videoHeight = web.videoHeight,
             subtitles = web.subtitles,

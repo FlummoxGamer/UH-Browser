@@ -2,6 +2,10 @@ package app.harvester.companion.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import app.harvester.companion.BuildConfig
 import app.harvester.companion.UHLog
@@ -64,6 +68,9 @@ internal object UpdateRepository {
     @Volatile
     private var lastLaunchSheetShownMs: Long = 0L
 
+    private val reconnectCallbackLock = Any()
+    private var reconnectCallback: ConnectivityManager.NetworkCallback? = null
+
     fun init(context: Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
@@ -104,8 +111,10 @@ internal object UpdateRepository {
             val cached = UpdatePrefs.loadCachedManifest(appCtx)
             if (cached != null && cached.versionCode > BuildConfig.VERSION_CODE) {
                 if (cached.channel == UpdatePrefs.getChannel(appCtx)) {
-                    _manifest.value = evaluateDeltaEligibility(appCtx, cached)
-                    recomputeBadge(appCtx, _manifest.value)
+                    // Publish cached manifest immediately without blocking on 210MB base-APK SHA-256.
+                    _manifest.value = cached
+                    recomputeBadge(appCtx, cached)
+                    launchAsyncDeltaEvaluation(appCtx, cached)
                 }
             } else if (cached != null) {
                 UpdatePrefs.clearCachedManifest(appCtx)
@@ -124,27 +133,28 @@ internal object UpdateRepository {
         lastLaunchSheetShownMs = 0L
     }
 
-    fun onWarmForegroundResume(backgroundDurationMs: Long) {
-        if (backgroundDurationMs < 30_000L) return
-        val elapsedSincePrompt = System.currentTimeMillis() - lastLaunchSheetShownMs
-        if (elapsedSincePrompt >= 120_000L) {
+    fun onWarmForegroundResume() {
+        // Allow warm-resume checks to show the update sheet whenever a newer unskipped build exists.
+        if (!_showLaunchSheet.value) {
             launchSheetPromptedCode = 0
         }
     }
 
     fun checkForUpdatesOnLaunch(context: Context) {
         val appCtx = context.applicationContext
-        init(appCtx)
-        if (!UpdatePrefs.isAutoCheckEnabled(appCtx)) {
-            _showLaunchSheet.value = false
-            return
+        scope.launch {
+            init(appCtx)
+            if (!UpdatePrefs.isAutoCheckEnabled(appCtx)) {
+                _showLaunchSheet.value = false
+                return@launch
+            }
+            val channel = UpdatePrefs.getChannel(appCtx)
+            val cached = _manifest.value
+            if (cached != null && cached.channel == channel && cached.versionCode > BuildConfig.VERSION_CODE) {
+                maybeShowLaunchSheetOnce(appCtx, cached, channel, userInitiated = false)
+            }
+            checkForUpdates(appCtx, userInitiated = false)
         }
-        val channel = UpdatePrefs.getChannel(appCtx)
-        val cached = _manifest.value
-        if (cached != null && cached.channel == channel && cached.versionCode > BuildConfig.VERSION_CODE) {
-            maybeShowLaunchSheetOnce(appCtx, cached, channel, userInitiated = false)
-        }
-        checkForUpdates(appCtx, userInitiated = false)
     }
 
     fun checkForUpdates(
@@ -192,20 +202,38 @@ internal object UpdateRepository {
                         runCatching { UpdateManifestClient.fetchManifest(channel) }.getOrNull()
                     }
 
-                    // Fast path: emit and trigger launch sheet as soon as the lightweight manifest arrives
-                    // without stalling on GitHub Releases API pagination or HEAD probes.
+                    // Fast path: publish raw manifest and reveal launch sheet IMMEDIATELY without
+                    // stalling on 210MB installed-APK SHA-256 hashing or GitHub Releases API pagination.
                     val rawManifest = manifestDeferred.await()
                     if (rawManifest != null) {
-                        val quickEvaluated = evaluateDeltaEligibility(appCtx, rawManifest)
-                        _manifest.value = quickEvaluated
-                        if (quickEvaluated.versionCode > BuildConfig.VERSION_CODE) {
-                            UpdatePrefs.saveCachedManifest(appCtx, quickEvaluated)
+                        unregisterReconnectRetry(appCtx)
+                        val existing = _manifest.value
+                        val immediateManifest = if (
+                            existing != null &&
+                            existing.versionCode == rawManifest.versionCode &&
+                            existing.channel == rawManifest.channel &&
+                            existing.deltaEligible
+                        ) {
+                            rawManifest.copy(
+                                deltaPatch = existing.deltaPatch ?: rawManifest.deltaPatch,
+                                deltaEligible = existing.deltaEligible,
+                                deltaStatusReason = existing.deltaStatusReason,
+                            )
+                        } else {
+                            rawManifest
+                        }
+                        _manifest.value = immediateManifest
+                        if (immediateManifest.versionCode > BuildConfig.VERSION_CODE) {
+                            UpdatePrefs.saveCachedManifest(appCtx, immediateManifest)
                         } else {
                             UpdatePrefs.clearCachedManifest(appCtx)
                         }
-                        recomputeBadge(appCtx, quickEvaluated)
-                        if (!userInitiated && quickEvaluated.versionCode > BuildConfig.VERSION_CODE) {
-                            maybeShowLaunchSheetOnce(appCtx, quickEvaluated, channel, userInitiated = false)
+                        recomputeBadge(appCtx, immediateManifest)
+                        if (!userInitiated && immediateManifest.versionCode > BuildConfig.VERSION_CODE) {
+                            maybeShowLaunchSheetOnce(appCtx, immediateManifest, channel, userInitiated = false)
+                        }
+                        if (immediateManifest.versionCode > BuildConfig.VERSION_CODE && !immediateManifest.deltaEligible) {
+                            launchAsyncDeltaEvaluation(appCtx, immediateManifest)
                         }
                     }
 
@@ -221,6 +249,7 @@ internal object UpdateRepository {
                         else -> rawManifest
                     }
                     if (fetchedManifest != null) {
+                        unregisterReconnectRetry(appCtx)
                         fetchedManifest = UpdateManifestClient.enrichManifestFromReleases(fetchedManifest, fetchedReleases)
                         if (fetchedManifest.apkSizeBytes <= 0L && fetchedManifest.selectedApkUrl.isNotBlank()) {
                             val probedSize = UpdateManifestClient.probeApkSize(fetchedManifest.selectedApkUrl)
@@ -228,20 +257,43 @@ internal object UpdateRepository {
                                 fetchedManifest = fetchedManifest.copy(apkSizeBytes = probedSize)
                             }
                         }
-                        fetchedManifest = evaluateDeltaEligibility(appCtx, fetchedManifest)
-                        _manifest.value = fetchedManifest
-                        if (fetchedManifest.versionCode > BuildConfig.VERSION_CODE) {
-                            UpdatePrefs.saveCachedManifest(appCtx, fetchedManifest)
+                        // Publish enriched manifest first so launch sheet shows right away even when falling back to Releases API.
+                        val currentShown = _manifest.value
+                        val mergedPreDelta = if (
+                            currentShown != null &&
+                            currentShown.versionCode == fetchedManifest.versionCode &&
+                            currentShown.channel == fetchedManifest.channel &&
+                            currentShown.deltaEligible
+                        ) {
+                            fetchedManifest.copy(
+                                deltaPatch = currentShown.deltaPatch ?: fetchedManifest.deltaPatch,
+                                deltaEligible = currentShown.deltaEligible,
+                                deltaStatusReason = currentShown.deltaStatusReason,
+                            )
+                        } else {
+                            fetchedManifest
+                        }
+                        _manifest.value = mergedPreDelta
+                        if (mergedPreDelta.versionCode > BuildConfig.VERSION_CODE) {
+                            UpdatePrefs.saveCachedManifest(appCtx, mergedPreDelta)
                         } else {
                             UpdatePrefs.clearCachedManifest(appCtx)
                         }
                         val now = System.currentTimeMillis()
                         UpdatePrefs.setLastCheckedMs(appCtx, now)
                         _lastCheckedMs.value = now
+                        recomputeBadge(appCtx, mergedPreDelta)
+                        handlePostCheckState(appCtx, mergedPreDelta, channel, userInitiated, isDownloadBusy)
+                        if (mergedPreDelta.versionCode > BuildConfig.VERSION_CODE) {
+                            launchAsyncDeltaEvaluation(appCtx, mergedPreDelta)
+                        }
+                    } else {
+                        recomputeBadge(appCtx, null)
+                        handlePostCheckState(appCtx, null, channel, userInitiated, isDownloadBusy)
+                        if (!userInitiated && UpdatePrefs.isAutoCheckEnabled(appCtx)) {
+                            registerOneShotReconnectRetry(appCtx)
+                        }
                     }
-
-                    recomputeBadge(appCtx, fetchedManifest)
-                    handlePostCheckState(appCtx, fetchedManifest, channel, userInitiated, isDownloadBusy)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -257,6 +309,56 @@ internal object UpdateRepository {
                 checkInFlight.set(false)
                 refreshCacheSize(appCtx)
             }
+        }
+    }
+
+    private fun launchAsyncDeltaEvaluation(context: Context, manifest: UpdateManifestInfo) {
+        if (manifest.allDeltaCandidates().isEmpty()) return
+        scope.launch {
+            val evaluated = runCatching { evaluateDeltaEligibility(context, manifest) }.getOrNull() ?: return@launch
+            val cur = _manifest.value
+            if (cur != null && cur.versionCode == evaluated.versionCode && cur.channel == evaluated.channel) {
+                val updated = cur.copy(
+                    deltaPatch = evaluated.deltaPatch ?: cur.deltaPatch,
+                    deltaEligible = evaluated.deltaEligible,
+                    deltaStatusReason = evaluated.deltaStatusReason,
+                )
+                _manifest.value = updated
+                if (updated.versionCode > BuildConfig.VERSION_CODE) {
+                    UpdatePrefs.saveCachedManifest(context, updated)
+                }
+            }
+        }
+    }
+
+    private fun registerOneShotReconnectRetry(context: Context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        synchronized(reconnectCallbackLock) {
+            if (reconnectCallback != null) return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    unregisterReconnectRetry(context)
+                    if (UpdatePrefs.isAutoCheckEnabled(context)) {
+                        checkForUpdates(context, userInitiated = false)
+                    }
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            runCatching {
+                cm.registerNetworkCallback(request, callback)
+                reconnectCallback = callback
+            }
+        }
+    }
+
+    private fun unregisterReconnectRetry(context: Context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        synchronized(reconnectCallbackLock) {
+            val cb = reconnectCallback ?: return
+            reconnectCallback = null
+            runCatching { cm.unregisterNetworkCallback(cb) }
         }
     }
 

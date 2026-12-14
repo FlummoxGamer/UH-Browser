@@ -197,6 +197,11 @@ object AppSleepManager : Application.ActivityLifecycleCallbacks, ComponentCallba
         sleepController.ensureSelectedTabAwake()
     }
 
+    fun setActivePipTabId(tabId: String?) {
+        if (!initialized.get()) return
+        sleepController.setActivePipTabId(tabId)
+    }
+
     fun persistNow() {
         if (!initialized.get()) return
         snapshotManager.persistNow()

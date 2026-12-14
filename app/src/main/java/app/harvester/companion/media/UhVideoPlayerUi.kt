@@ -337,8 +337,6 @@ internal fun NativePlayerScreen(
             val naturalRatio = (videoWidth.toFloat() / videoHeight.coerceAtLeast(1).toFloat()).coerceIn(0.35f, 3.2f)
             val surfaceModifier = when (aspectMode) {
                 "stretch", "fill" -> Modifier.fillMaxSize()
-                "16:9" -> computeFittedModifier(maxWidth.value, maxHeight.value, 16f / 9f)
-                "4:3" -> computeFittedModifier(maxWidth.value, maxHeight.value, 4f / 3f)
                 else -> computeFittedModifier(maxWidth.value, maxHeight.value, naturalRatio)
             }
 
@@ -451,9 +449,7 @@ internal fun NativePlayerScreen(
                             onCycleAspect()
                             val nextLabel = when (aspectMode) {
                                 "fit" -> "Fill"
-                                "fill" -> "16:9"
-                                "16:9" -> "4:3"
-                                "4:3" -> "Stretch"
+                                "fill" -> "Stretch"
                                 else -> "Fit"
                             }
                             hudBadge = "Aspect: $nextLabel"

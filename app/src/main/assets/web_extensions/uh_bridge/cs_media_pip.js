@@ -1,15 +1,18 @@
 // -----------------------------------------------------------------------------
 // UH Bridge Content Module 3: Rich Media Metadata, Smooth Scroll/Interaction
-// Tracking, Site-Aware Fullscreen, Stream-Only Resource Sniffing & Safe PiP
+// Tracking, Site-Aware Fullscreen, Web Audio Boost & Non-Destructive Safe PiP
 // -----------------------------------------------------------------------------
 (function (C) {
     const api = C.api;
 
     let activeMediaEl = null;
+    let pipActive = false;
     let pipIsolatedVideo = null;
     let pipSavedAncestors = [];
-    let pipSavedStyle = null;
+    let pipRebindObserver = null;
+    let pipRebindTimer = 0;
     let currentAspectMode = "fit"; // canonical: "fit" | "fill" | "stretch"
+    let currentBoostPercent = 100; // 100..200
     let audioOnlyMode = false;
     let isScrollingNow = false;
     let lastInteractedAtMs = 0;
@@ -17,47 +20,58 @@
     let scrollSettleTimer = null;
     let rafRectPending = false;
     let mediaProgressInterval = 0;
+    let lastPerfScanAt = 0;
     const reportedPerfStreams = new Set();
+    const audioBoostNodes = new WeakMap();
 
-    function collectMediaElementsDeep(root, tagName, out) {
-        if (!root || out.length >= 24) return;
+    function collectMediaElementsFast(tagName) {
+        const out = [];
         try {
-            const list = root.querySelectorAll(tagName);
-            for (let i = 0; i < list.length && out.length < 24; i++) {
-                out.push(list[i]);
+            const direct = document.querySelectorAll(tagName);
+            for (let i = 0; i < direct.length && out.length < 24; i++) {
+                out.push(direct[i]);
             }
-            const all = root.querySelectorAll("*");
-            const maxScan = Math.min(all.length, 600);
-            for (let i = 0; i < maxScan && out.length < 24; i++) {
+            if (out.length > 0) return out;
+            // Fallback shadow-root scan only when no light-DOM media element exists.
+            const all = document.querySelectorAll("*");
+            const maxScan = Math.min(all.length, 400);
+            for (let i = 0; i < maxScan && out.length < 16; i++) {
                 const sr = all[i].shadowRoot;
-                if (sr) collectMediaElementsDeep(sr, tagName, out);
+                if (!sr) continue;
+                const inner = sr.querySelectorAll(tagName);
+                for (let j = 0; j < inner.length && out.length < 16; j++) {
+                    out.push(inner[j]);
+                }
             }
         } catch (_e) {}
+        return out;
     }
 
     function findPrimaryMediaElement() {
-        const videos = [];
-        collectMediaElementsDeep(document, "video", videos);
+        const videos = collectMediaElementsFast("video");
         let best = null;
         let bestScore = -1;
         for (let i = 0; i < videos.length; i++) {
             const v = videos[i];
-            const rect = v.getBoundingClientRect();
+            if (!v || !v.isConnected) continue;
+            let rect;
+            try { rect = v.getBoundingClientRect(); } catch (_e) { rect = { width: 0, height: 0 }; }
             const area = Math.max(0, rect.width) * Math.max(0, rect.height);
-            const isFsEl = document.fullscreenElement === v || (document.fullscreenElement && document.fullscreenElement.contains(v));
+            const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+            const isFsEl = fsEl === v || (fsEl && fsEl.contains && fsEl.contains(v));
             const playingBonus = (!v.paused && !v.ended && v.readyState >= 2) ? 10000000 : 0;
             const fsBonus = isFsEl ? 20000000 : 0;
-            const score = fsBonus + playingBonus + area + ((v.videoWidth || 0) * (v.videoHeight || 0));
+            const errorPenalty = v.error ? -5000000 : 0;
+            const score = fsBonus + playingBonus + errorPenalty + area + ((v.videoWidth || 0) * (v.videoHeight || 0));
             if (score > bestScore && (v.readyState >= 1 || !v.paused || area > 10000 || isFsEl)) {
                 bestScore = score;
                 best = v;
             }
         }
         if (best) return best;
-        const audios = [];
-        collectMediaElementsDeep(document, "audio", audios);
+        const audios = collectMediaElementsFast("audio");
         for (let i = 0; i < audios.length; i++) {
-            if (!audios[i].paused && !audios[i].ended) return audios[i];
+            if (audios[i] && audios[i].isConnected && !audios[i].paused && !audios[i].ended) return audios[i];
         }
         return audios[0] || null;
     }
@@ -79,21 +93,22 @@
         return "";
     }
 
-    // Bounded resource scan for stream-only / MSE / blob sites whose manifest URLs
-    // were fetched via JS before or outside standard <video src> tags.
-    function scanPerformanceMediaStreams() {
+    function scanPerformanceMediaStreams(force) {
         try {
+            const now = Date.now();
+            if (!force && (now - lastPerfScanAt) < 4000) return;
+            lastPerfScanAt = now;
             if (!window.performance || typeof window.performance.getEntriesByType !== "function") return;
             const entries = window.performance.getEntriesByType("resource");
             if (!entries || !entries.length) return;
-            const start = Math.max(0, entries.length - 120);
+            const start = Math.max(0, entries.length - 100);
             for (let i = entries.length - 1; i >= start; i--) {
                 const name = String((entries[i] && entries[i].name) || "").trim();
                 if (!name || !/^https?:\/\//i.test(name)) continue;
                 if (reportedPerfStreams.has(name)) continue;
                 const low = name.toLowerCase();
                 let kind = "";
-                if (/\.m3u8(\?|#|$)/i.test(low) || low.includes("/hls/") && low.includes("m3u8")) kind = "hls";
+                if (/\.m3u8(\?|#|$)/i.test(low) || (low.includes("/hls/") && low.includes("m3u8"))) kind = "hls";
                 else if (/\.mpd(\?|#|$)/i.test(low) || low.includes("manifest.mpd")) kind = "dash";
                 else if (/\.(mp4|webm|m4v)(\?|#|$)/i.test(low) && !/\.(m4s|ts)(\?|#|$)/i.test(low)) kind = "video";
                 else if (/\.(m4a|mp3|ogg|opus)(\?|#|$)/i.test(low)) kind = "audio";
@@ -220,6 +235,61 @@
         }
     }
 
+    // Safe Web Audio GainNode boost check: MSE (blob:), same-origin, or CORS-enabled videos work cleanly;
+    // unauthenticated cross-origin direct streams would be silenced by browser CORS rules if routed through Web Audio.
+    function isWebAudioBoostSafe(el) {
+        if (!el) return false;
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (typeof AudioCtx !== "function") return false;
+        if (audioBoostNodes.has(el)) return true;
+        try {
+            const src = String(el.currentSrc || el.src || "").trim();
+            if (!src) return true; // MSE srcObject / MediaSource
+            if (src.startsWith("blob:") || src.startsWith("data:")) return true;
+            if (el.crossOrigin) return true;
+            const u = new URL(src, window.location.href);
+            return u.origin === window.location.origin;
+        } catch (_e) {
+            return false;
+        }
+    }
+
+    function applyWebAudioBoost(el, boostPercent) {
+        const clamped = Math.max(100, Math.min(200, Math.round(Number(boostPercent) || 100)));
+        if (!el) return false;
+        const existing = audioBoostNodes.get(el);
+        if (clamped <= 100 && !existing) {
+            currentBoostPercent = 100;
+            return true;
+        }
+        if (!existing && !isWebAudioBoostSafe(el)) {
+            currentBoostPercent = 100;
+            return false;
+        }
+        try {
+            let entry = existing;
+            if (!entry) {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                const ctx = new AudioCtx();
+                const source = ctx.createMediaElementSource(el);
+                const gain = ctx.createGain();
+                source.connect(gain);
+                gain.connect(ctx.destination);
+                entry = { ctx, source, gain };
+                audioBoostNodes.set(el, entry);
+            }
+            if (entry.ctx && entry.ctx.state === "suspended" && typeof entry.ctx.resume === "function") {
+                entry.ctx.resume().catch(() => {});
+            }
+            entry.gain.gain.value = clamped / 100;
+            currentBoostPercent = clamped;
+            return true;
+        } catch (_e) {
+            currentBoostPercent = 100;
+            return false;
+        }
+    }
+
     function reportMediaStateNow() {
         const el = (activeMediaEl && activeMediaEl.isConnected) ? activeMediaEl : findPrimaryMediaElement();
         activeMediaEl = el;
@@ -230,6 +300,14 @@
         const pos = isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
         const rate = isFinite(el.playbackRate) && el.playbackRate > 0 ? el.playbackRate : 1;
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        const vRect = isVideo ? readNormalizedVideoRect(el) : null;
+        const videoReady = Boolean(
+            isVideo &&
+            el.isConnected &&
+            !el.error &&
+            ((el.videoWidth || 0) > 0 || el.readyState >= 1 || !el.paused) &&
+            (vRect !== null || isFs || pipActive)
+        );
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             title: meta.title,
@@ -244,13 +322,16 @@
             interactedAtMs: lastInteractedAtMs,
             playbackRate: rate,
             aspectMode: currentAspectMode,
+            audioBoostPercent: currentBoostPercent,
+            audioBoostSupported: isWebAudioBoostSafe(el),
             hasVideo: isVideo,
+            videoReady: videoReady,
             isDocumentFullscreen: isFs,
-            videoRect: isVideo ? readNormalizedVideoRect(el) : null,
+            videoRect: vRect,
             durationSec: dur,
             positionSec: pos,
-            videoWidth: isVideo ? (el.videoWidth || el.clientWidth || 16) : 0,
-            videoHeight: isVideo ? (el.videoHeight || el.clientHeight || 9) : 0,
+            videoWidth: isVideo ? (el.videoWidth || el.clientWidth || 0) : 0,
+            videoHeight: isVideo ? (el.videoHeight || el.clientHeight || 0) : 0,
             subtitles: isVideo ? collectTextTracks(el) : [],
             audioTracks: isVideo ? collectAudioTracks(el) : []
         }).catch(() => {});
@@ -261,7 +342,7 @@
         mediaReportTimer = setTimeout(() => {
             mediaReportTimer = null;
             reportMediaStateNow();
-        }, typeof delayMs === "number" ? delayMs : 90);
+        }, typeof delayMs === "number" ? delayMs : 60);
     }
 
     function scheduleRafRectReport() {
@@ -297,15 +378,24 @@
                 activeMediaEl = t;
                 if (evt === "play" || evt === "playing" || evt === "loadedmetadata") {
                     lastInteractedAtMs = Date.now();
-                    scanPerformanceMediaStreams();
+                    if (evt === "loadedmetadata" || evt === "playing") {
+                        scanPerformanceMediaStreams(false);
+                    }
+                    if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
+                        rebindPipVideo(t);
+                    }
                 }
                 syncMediaProgressTimer();
-                scheduleMediaReport(80);
+                // Push play/pause state immediately for zero-lag notification sync.
+                if (evt === "play" || evt === "playing" || evt === "pause" || evt === "ended") {
+                    reportMediaStateNow();
+                } else {
+                    scheduleMediaReport(60);
+                }
             }
         }, true);
     });
 
-    // Detect taps/clicks on video players so toolbar appears on interaction and reappears after scroll.
     function findVideoNearEventTarget(target) {
         if (!target || target.nodeType !== 1) return null;
         if (target.tagName === "VIDEO") return target;
@@ -330,12 +420,10 @@
             activeMediaEl = v;
             isScrollingNow = false;
             lastInteractedAtMs = Date.now();
-            scanPerformanceMediaStreams();
             scheduleRafRectReport();
         }
     }, { passive: true, capture: true });
 
-    // O(1) passive scroll observer: hides toolbar immediately on scroll and re-reports settled rect.
     function onViewportScroll() {
         if (!activeMediaEl || !activeMediaEl.isConnected || activeMediaEl.tagName !== "VIDEO") return;
         if (!isScrollingNow) {
@@ -358,9 +446,10 @@
     }, { passive: true });
 
     document.addEventListener("fullscreenchange", () => {
-        if (!document.fullscreenElement && activeMediaEl && currentAspectMode !== "fit") {
-            currentAspectMode = "fit";
-            try { activeMediaEl.style.objectFit = ""; } catch (_e) {}
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (!fsEl && activeMediaEl && activeMediaEl.tagName === "VIDEO") {
+            // Re-apply aspect cleanly for inline layout (avoid stale fullscreen sizing).
+            applyAspectMode(activeMediaEl, currentAspectMode);
         }
         scheduleRafRectReport();
     }, true);
@@ -372,16 +461,30 @@
         return "fit";
     }
 
+    function ensureAspectStyleSheet() {
+        const id = "__uh_video_aspect_style";
+        let st = document.getElementById(id);
+        if (!st) {
+            st = document.createElement("style");
+            st.id = id;
+            st.textContent = [
+                "video[data-uh-aspect='fill'] { object-fit: cover !important; width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; }",
+                "video[data-uh-aspect='stretch'] { object-fit: fill !important; width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; }"
+            ].join("\n");
+            (document.head || document.documentElement).appendChild(st);
+        }
+    }
+
     function applyAspectMode(el, mode) {
-        if (!el || el.tagName !== "VIDEO") return;
         const canonical = normalizeCanonicalAspect(mode);
         currentAspectMode = canonical;
-        const cssObjectFit = canonical === "fill" ? "cover" : (canonical === "stretch" ? "fill" : "contain");
+        if (!el || el.tagName !== "VIDEO") return;
         try {
-            el.style.setProperty("object-fit", cssObjectFit, "important");
-            if (canonical === "fill" || canonical === "stretch") {
-                el.style.setProperty("width", "100%", "important");
-                el.style.setProperty("height", "100%", "important");
+            if (canonical === "fit") {
+                el.removeAttribute("data-uh-aspect");
+            } else {
+                ensureAspectStyleSheet();
+                el.setAttribute("data-uh-aspect", canonical);
             }
         } catch (_e) {}
     }
@@ -399,9 +502,6 @@
         } catch (_e) {}
     }
 
-    // Site-aware fullscreen: finds the website's own fullscreen control inside the active
-    // video's player container first, or fullscreens the enclosing player wrapper (preserving
-    // site seekbar, captions, and quality controls) rather than isolating bare <video>.
     function findEnclosingPlayerContainer(videoEl) {
         if (!videoEl || !videoEl.parentElement) return videoEl;
         let vr;
@@ -525,6 +625,9 @@
                 case "SET_ASPECT":
                     applyAspectMode(el, String(msg.aspectMode || "fit"));
                     break;
+                case "SET_AUDIO_BOOST":
+                    applyWebAudioBoost(el, Number(msg.boostPercent));
+                    break;
                 case "SELECT_SUBTITLE": {
                     const idx = Number(msg.trackIndex);
                     if (el.textTracks) {
@@ -590,55 +693,118 @@
                     } catch (_e) {}
                     break;
                 case "REQUEST_MEDIA_SNAPSHOT":
-                    scanPerformanceMediaStreams();
+                    scanPerformanceMediaStreams(true);
                     reportMediaStateNow();
                     return;
             }
-            setTimeout(reportMediaStateNow, 90);
+            reportMediaStateNow();
         } catch (_e) {}
     }
 
-    // Single-shot, idempotent PiP framing: prevents redundant CSS reflows and frame stalls.
+    function clearPipAncestorClasses() {
+        for (let i = 0; i < pipSavedAncestors.length; i++) {
+            try { pipSavedAncestors[i].classList.remove("__uh_pip_ancestor"); } catch (_e) {}
+        }
+        pipSavedAncestors = [];
+    }
+
+    function attachPipClassesToVideo(video) {
+        if (!video || video.tagName !== "VIDEO" || !video.isConnected) return;
+        if (pipIsolatedVideo && pipIsolatedVideo !== video) {
+            try { pipIsolatedVideo.classList.remove("__uh_pip_video_only"); } catch (_e) {}
+        }
+        clearPipAncestorClasses();
+        pipIsolatedVideo = video;
+        activeMediaEl = video;
+
+        let cur = video.parentElement || (video.getRootNode && video.getRootNode().host) || null;
+        let guard = 0;
+        while (cur && cur !== document.documentElement && guard < 40) {
+            guard++;
+            if (cur.classList) {
+                cur.classList.add("__uh_pip_ancestor");
+                pipSavedAncestors.push(cur);
+            }
+            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+        }
+        video.classList.add("__uh_pip_video_only");
+    }
+
+    function rebindPipVideo(candidate) {
+        if (!pipActive) return;
+        const nextVideo = (candidate && candidate.isConnected && candidate.tagName === "VIDEO")
+            ? candidate
+            : findPrimaryMediaElement();
+        if (nextVideo && nextVideo.tagName === "VIDEO" && nextVideo.isConnected) {
+            attachPipClassesToVideo(nextVideo);
+            reportMediaStateNow();
+        }
+    }
+
+    function startPipRebindWatcher() {
+        stopPipRebindWatcher();
+        try {
+            if (typeof MutationObserver === "function" && document.body) {
+                pipRebindObserver = new MutationObserver(() => {
+                    if (!pipActive) return;
+                    if (!pipIsolatedVideo || !pipIsolatedVideo.isConnected || pipIsolatedVideo.error) {
+                        if (!pipRebindTimer) {
+                            pipRebindTimer = setTimeout(() => {
+                                pipRebindTimer = 0;
+                                rebindPipVideo(null);
+                            }, 180);
+                        }
+                    }
+                });
+                pipRebindObserver.observe(document.body, { childList: true, subtree: true });
+            }
+        } catch (_e) {}
+    }
+
+    function stopPipRebindWatcher() {
+        if (pipRebindTimer) {
+            clearTimeout(pipRebindTimer);
+            pipRebindTimer = 0;
+        }
+        if (pipRebindObserver) {
+            try { pipRebindObserver.disconnect(); } catch (_e) {}
+            pipRebindObserver = null;
+        }
+    }
+
+    // Non-destructive, video-only PiP isolation: never overwrites inline player styles on exit
+    // (preventing YouTube responsive layout shifts / white vertical bars) and auto-rebinds if
+    // the page reloads or replaces <video> during a long pause.
     function setPipVideoIsolation(enable) {
         const styleId = "__uh_pip_isolation_style";
         if (enable) {
             const video = (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO")
                 ? activeMediaEl
                 : findPrimaryMediaElement();
-            if (!video || video.tagName !== "VIDEO") return;
-            if (pipIsolatedVideo === video && document.documentElement.classList.contains("__uh_pip_active")) {
+            if (!video || video.tagName !== "VIDEO" || !video.isConnected) return;
+            if (pipActive && pipIsolatedVideo === video && document.documentElement.classList.contains("__uh_pip_active")) {
                 return;
             }
-
-            pipIsolatedVideo = video;
-            pipSavedStyle = video.getAttribute("style");
-            pipSavedAncestors = [];
+            pipActive = true;
 
             let styleEl = document.getElementById(styleId);
             if (!styleEl) {
                 styleEl = document.createElement("style");
                 styleEl.id = styleId;
                 styleEl.textContent = [
-                    "html.__uh_pip_active, html.__uh_pip_active body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; background: #000000 !important; }",
-                    "html.__uh_pip_active .__uh_pip_ancestor { transform: none !important; filter: none !important; clip-path: none !important; contain: none !important; overflow: visible !important; z-index: 2147483646 !important; }",
-                    ".__uh_pip_video_only { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; background: #000000 !important; margin: 0 !important; padding: 0 !important; transform: none !important; visibility: visible !important; opacity: 1 !important; z-index: 2147483647 !important; }"
+                    "html.__uh_pip_active, html.__uh_pip_active body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; background: #000000 !important; }",
+                    "html.__uh_pip_active .__uh_pip_ancestor { transform: none !important; filter: none !important; backdrop-filter: none !important; perspective: none !important; clip-path: none !important; contain: none !important; will-change: auto !important; z-index: 2147483646 !important; }",
+                    ".__uh_pip_video_only { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; background: #000000 !important; margin: 0 !important; padding: 0 !important; transform: none !important; visibility: visible !important; opacity: 1 !important; z-index: 2147483647 !important; }"
                 ].join("\n");
                 (document.head || document.documentElement).appendChild(styleEl);
             }
 
-            let cur = video.parentElement || (video.getRootNode && video.getRootNode().host) || null;
-            let guard = 0;
-            while (cur && cur !== document.documentElement && guard < 40) {
-                guard++;
-                if (cur.classList) {
-                    cur.classList.add("__uh_pip_ancestor");
-                    pipSavedAncestors.push(cur);
-                }
-                cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
-            }
             document.documentElement.classList.add("__uh_pip_active");
-            video.classList.add("__uh_pip_video_only");
+            attachPipClassesToVideo(video);
+            startPipRebindWatcher();
         } else {
+            pipActive = false;
+            stopPipRebindWatcher();
             if (!pipIsolatedVideo && !document.documentElement.classList.contains("__uh_pip_active")) {
                 return;
             }
@@ -646,21 +812,23 @@
             const styleEl = document.getElementById(styleId);
             if (styleEl) styleEl.remove();
 
-            for (let i = 0; i < pipSavedAncestors.length; i++) {
-                try { pipSavedAncestors[i].classList.remove("__uh_pip_ancestor"); } catch (_e) {}
-            }
-            pipSavedAncestors = [];
+            clearPipAncestorClasses();
 
             const video = pipIsolatedVideo;
             if (video) {
-                video.classList.remove("__uh_pip_video_only");
-                if (pipSavedStyle !== null) video.setAttribute("style", pipSavedStyle);
-                else video.removeAttribute("style");
+                try { video.classList.remove("__uh_pip_video_only"); } catch (_e) {}
                 if (audioOnlyMode) applyAudioOnlyMode(video, true);
-                if (currentAspectMode !== "fit") applyAspectMode(video, currentAspectMode);
+                applyAspectMode(video, currentAspectMode);
             }
             pipIsolatedVideo = null;
-            pipSavedStyle = null;
+            // Prompt responsive video players (e.g. YouTube) to recalculate exact inline geometry cleanly.
+            requestAnimationFrame(() => {
+                try { window.dispatchEvent(new Event("resize")); } catch (_e) {}
+                setTimeout(() => {
+                    try { window.dispatchEvent(new Event("resize")); } catch (_e) {}
+                    scheduleRafRectReport();
+                }, 140);
+            });
         }
     }
 

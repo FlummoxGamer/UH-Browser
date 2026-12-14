@@ -23,9 +23,9 @@
         "x-requested-with"
     ]);
 
-    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg|opus|aac)(\?|#|$)/i;
-    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|dash|stream|videoplayback|manifest|playlist|master|chunklist)\b/i;
-    const ETAG_TRACKING_TYPES = new Set(["main_frame", "sub_frame", "xmlhttprequest", "script", "ping", "beacon"]);
+    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|cmf[av]|fmp4|key|vtt|srt|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg|opus|aac|flac)(\?|#|$)/i;
+    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|dash|stream|videoplayback|manifest|playlist|master|chunklist|segment|seg|chunk|frag|vod|live|license|widevine|drm)\b/i;
+    const MEDIA_CHUNK_FAST_RE = /\.(ts|m4s|cmf[av]|fmp4)(\?|#|$)/i;
 
     const recentMediaHeaders = new Map();
     const recentHostMediaHeaders = new Map();
@@ -34,6 +34,11 @@
 
     function recordMediaRequestHeaders(url, rawHeaders) {
         if (!url || !Array.isArray(rawHeaders)) return;
+        const host = B.normalizeHost(url);
+        // Fast-path repeating segment chunks when host headers are already cached
+        if (host && MEDIA_CHUNK_FAST_RE.test(url) && recentHostMediaHeaders.has(host)) {
+            return;
+        }
         const captured = {};
         let found = false;
         for (let i = 0; i < rawHeaders.length; i++) {
@@ -51,7 +56,6 @@
             if (oldest !== undefined) recentMediaHeaders.delete(oldest);
         }
         recentMediaHeaders.set(url, captured);
-        const host = B.normalizeHost(url);
         if (host) {
             if (recentHostMediaHeaders.size >= 64) {
                 const oldestHost = recentHostMediaHeaders.keys().next().value;
@@ -62,19 +66,43 @@
         }
     }
 
-    function isVideoOrEmbedRequest(details) {
+    function hasMediaLikeRequestHeader(rawHeaders) {
+        for (let i = 0; i < rawHeaders.length; i++) {
+            const h = rawHeaders[i];
+            if (!h || !h.name) continue;
+            const ln = h.name.toLowerCase();
+            if (ln === "range") return true;
+            if (ln === "accept" && h.value) {
+                const v = String(h.value).toLowerCase();
+                if (v.includes("video/") || v.includes("audio/") || v.includes("mpegurl") || v.includes("dash+xml")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function isVideoOrEmbedRequest(details, reqHost, rawHeaders) {
         const t = details && details.type;
         if (t === "media" || t === "sub_frame" || t === "object" || t === "object_subrequest") {
             return true;
         }
         const u = String((details && details.url) || "");
-        return VIDEO_MEDIA_EXT_RE.test(u) || VIDEO_EMBED_PATH_RE.test(u);
+        if (VIDEO_MEDIA_EXT_RE.test(u) || VIDEO_EMBED_PATH_RE.test(u)) {
+            return true;
+        }
+        if (t === "xmlhttprequest" || t === "fetch") {
+            if (reqHost && recentHostMediaHeaders.has(reqHost)) return true;
+            if (typeof details.frameId === "number" && details.frameId > 0) return true;
+            if (Array.isArray(rawHeaders) && hasMediaLikeRequestHeader(rawHeaders)) return true;
+        }
+        return false;
     }
 
     function isSearchRedirectFlow(urlStr, reqHost) {
         if (!urlStr) return false;
         const h = (reqHost || "").toLowerCase();
-        if (h === "search.brave.com" || h === "r.search.yahoo.com") {
+        if (h === "r.search.yahoo.com" || h === "search.brave.com") {
             return true;
         }
         try {
@@ -96,16 +124,18 @@
                     if (!Array.isArray(rawHeaders)) return {};
 
                     const reqUrlStr = String(details.url || "");
+                    const reqHost = B.normalizeHost(reqUrlStr);
+                    const isMediaReq = isVideoOrEmbedRequest(details, reqHost, rawHeaders);
                     if (
-                        details.type === "media" ||
-                        VIDEO_MEDIA_EXT_RE.test(reqUrlStr) ||
-                        VIDEO_EMBED_PATH_RE.test(reqUrlStr) ||
-                        ((details.type === "xmlhttprequest" || details.type === "fetch") && /(m3u8|mpd|video|audio|stream|hls|dash|media)/i.test(reqUrlStr))
+                        isMediaReq &&
+                        (details.type === "media" ||
+                            VIDEO_MEDIA_EXT_RE.test(reqUrlStr) ||
+                            VIDEO_EMBED_PATH_RE.test(reqUrlStr) ||
+                            ((details.type === "xmlhttprequest" || details.type === "fetch") && /(m3u8|mpd|video|audio|stream|hls|dash|media)/i.test(reqUrlStr)))
                     ) {
                         recordMediaRequestHeaders(reqUrlStr, rawHeaders);
                     }
 
-                    const reqHost = B.normalizeHost(details.url || "");
                     if (details.type === "main_frame" && typeof details.tabId === "number" && details.tabId >= 0 && details.url) {
                         B.tabUrlMap.set(details.tabId, details.url);
                         if (reqHost) B.activeMainHost = reqHost;
@@ -121,7 +151,7 @@
 
                     const isCaptcha = B.isCaptchaOrChallengeUrl(details.url, reqHost);
                     const isSearchFlow = isSearchRedirectFlow(details.url, reqHost);
-                    const preserveReferer = isCaptcha || isSearchFlow || isVideoOrEmbedRequest(details);
+                    const preserveReferer = isCaptcha || isSearchFlow || isMediaReq;
                     const fpActive = shieldState.antiFingerprint && !isPaused;
                     // Force DNT off when Anti-Fingerprinting is active so we never leak the DNT entropy bit
                     const effectiveDnt = !fpActive && shieldState.dnt === true;

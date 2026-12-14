@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
@@ -69,6 +71,21 @@ class UhMediaSessionService : Service() {
     private var lastStatePosMs: Long = 0L
     private var lastStateRate: Float = 1f
     private var lastStateElapsedMs: Long = 0L
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasWebAudioFocus: Boolean = false
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            -> {
+                hasWebAudioFocus = false
+                if (!UhMediaController.state.value.isNativePlayer && UhMediaController.state.value.isPlaying) {
+                    UhMediaController.pause()
+                }
+            }
+        }
+    }
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -161,6 +178,7 @@ class UhMediaSessionService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        abandonWebAudioFocus()
         if (noisyReceiverRegistered) {
             try { unregisterReceiver(becomingNoisyReceiver) } catch (_: Exception) {}
             noisyReceiverRegistered = false
@@ -172,7 +190,43 @@ class UhMediaSessionService : Service() {
         super.onDestroy()
     }
 
+    private fun syncWebAudioFocus(snapshot: UhMediaSnapshot) {
+        if (snapshot.isActive && snapshot.isPlaying && !snapshot.isNativePlayer) {
+            requestWebAudioFocus()
+        } else {
+            abandonWebAudioFocus()
+        }
+    }
+
+    private fun requestWebAudioFocus() {
+        if (hasWebAudioFocus) return
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+            .also { audioFocusRequest = it }
+        runCatching {
+            val res = am.requestAudioFocus(req)
+            hasWebAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonWebAudioFocus() {
+        val req = audioFocusRequest ?: return
+        if (!hasWebAudioFocus) return
+        hasWebAudioFocus = false
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { am.abandonAudioFocusRequest(req) }
+    }
+
     private fun renderSnapshot(snapshot: UhMediaSnapshot) {
+        syncWebAudioFocus(snapshot)
         updateMediaSession(snapshot)
         val artHash = if (!snapshot.isPrivate && snapshot.artworkBitmap != null) System.identityHashCode(snapshot.artworkBitmap) else 0
         val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
@@ -222,6 +276,7 @@ class UhMediaSessionService : Service() {
     }
 
     private fun teardownNotificationAndStop() {
+        abandonWebAudioFocus()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         lastMetadataKey = ""
         lastNotificationKey = ""

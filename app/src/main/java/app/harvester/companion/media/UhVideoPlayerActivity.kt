@@ -120,6 +120,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     private val sleepRemainingSecState = mutableLongStateOf(0L)
     private val abLoopState = mutableStateOf(AbLoopState())
     private val customConfigState = mutableStateOf(PlayerUiCustomConfig())
+    private var preferredAudioLang: String = ""
+    private var preferredSubtitleLang: String = ""
 
     private val localSubtitlePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadLocalSubtitleUri(uri)
@@ -149,12 +151,31 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         }
         SettingsPrefs.runDefaultsMigrationIfNeeded(this)
         customConfigState.value = UhPlayerCustomStore.load(this)
-        aspectModeState.value = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit")
+        val savedPlayerPrefs = UhNativePlayerPrefs.load(this)
+        aspectModeState.value = savedPlayerPrefs.aspectMode
+        playbackSpeedState.floatValue = savedPlayerPrefs.playbackSpeed
+        repeatOneState.value = savedPlayerPrefs.repeatOne
+        isMutedState.value = savedPlayerPrefs.isMuted
+        audioBoostPercentState.intValue = savedPlayerPrefs.audioBoostPercent
+        audioDelayMsState.longValue = savedPlayerPrefs.audioDelayMs
+        eqEnabledState.value = savedPlayerPrefs.eqEnabled
+        eqPresetState.value = EqPreset.entries.firstOrNull {
+            it.label.equals(savedPlayerPrefs.eqPreset, ignoreCase = true)
+        } ?: EqPreset.FLAT
+        preferredAudioLang = savedPlayerPrefs.preferredAudioLang
+        preferredSubtitleLang = savedPlayerPrefs.preferredSubtitleLang
         subtitleConfigState.value = PlayerSubtitleConfig(
             fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(70, 180),
             bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "none"),
+            offsetMs = savedPlayerPrefs.subtitleOffsetMs,
         )
-        eqBandsState.value = equalizerController.snapshotBands()
+        audioBoost.applyPercent(savedPlayerPrefs.audioBoostPercent)
+        audioDelayProcessor.setDelayMs(savedPlayerPrefs.audioDelayMs)
+        eqBandsState.value = equalizerController.restoreState(
+            isEnabled = savedPlayerPrefs.eqEnabled,
+            preset = eqPresetState.value,
+            bandsMb = savedPlayerPrefs.eqBands,
+        )
 
         val resolved = UhVideoPlayerIntentHelper.resolveFromIntent(intent)
         if (resolved == null) {
@@ -222,9 +243,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     onCycleAspect = {
                         val next = when (aspectModeState.value) {
                             "fit" -> "fill"
-                            "fill" -> "16:9"
-                            "16:9" -> "4:3"
-                            "4:3" -> "stretch"
+                            "fill" -> "stretch"
                             else -> "fit"
                         }
                         applyAspectMode(activePlayer, next)
@@ -246,30 +265,36 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                         subtitleConfigState.value = cfg
                         SettingsPrefs.setInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, cfg.fontScalePercent)
                         SettingsPrefs.setString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, cfg.bgStyle)
+                        persistNativePlayerPrefs()
                         refreshDisplayedSubtitle(activePlayer.currentPosition.coerceAtLeast(0L))
                     },
                     onSetAudioBoostPercent = { pct ->
                         audioBoostPercentState.intValue = pct.coerceIn(100, 200)
                         audioBoost.applyPercent(pct)
+                        persistNativePlayerPrefs()
                     },
                     onSetAudioDelayMs = { delayMs ->
                         val safe = delayMs.coerceIn(-2000L, 2000L)
                         audioDelayMsState.longValue = safe
                         audioDelayProcessor.setDelayMs(safe)
+                        persistNativePlayerPrefs()
                     },
                     onToggleEqEnabled = { enabled ->
                         eqEnabledState.value = enabled
                         eqBandsState.value = equalizerController.setEnabled(enabled)
+                        persistNativePlayerPrefs()
                     },
                     onSelectEqPreset = { preset ->
                         eqPresetState.value = preset
                         eqEnabledState.value = preset != EqPreset.FLAT
                         eqBandsState.value = equalizerController.applyPreset(preset)
+                        persistNativePlayerPrefs()
                     },
                     onSetEqBandLevel = { bandIdx, mb ->
                         eqPresetState.value = EqPreset.CUSTOM
                         eqEnabledState.value = true
                         eqBandsState.value = equalizerController.setBandLevel(bandIdx, mb)
+                        persistNativePlayerPrefs()
                     },
                     onSelectSleepTimer = { opt ->
                         sleepTimerState.value = opt
@@ -327,13 +352,11 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         isPlayingState.value = true
         durationMsState.longValue = 0L
         positionMsState.longValue = 0L
-        playbackSpeedState.floatValue = 1f
-        isMutedState.value = false
-        repeatOneState.value = false
         playAsAudioState.value = false
         zoomScaleState.floatValue = 1f
-        audioDelayMsState.longValue = 0L
-        audioDelayProcessor.setDelayMs(0L)
+        // Preserve all remembered player preferences (speed, mute, repeat, boost, delay, EQ, subtitle offset, aspect)
+        audioBoost.applyPercent(audioBoostPercentState.intValue)
+        audioDelayProcessor.setDelayMs(audioDelayMsState.longValue)
         qualitiesState.value = emptyList()
         audioChoicesState.value = emptyList()
         subtitleChoicesState.value = emptyList()
@@ -522,6 +545,22 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         })
 
         player.setMediaItem(itemBuilder.build())
+        // Re-apply remembered playback parameters & preferred audio/subtitle languages.
+        player.playbackParameters = PlaybackParameters(playbackSpeedState.floatValue.coerceIn(0.25f, 4.0f))
+        player.repeatMode = if (repeatOneState.value) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.volume = if (isMutedState.value) 0f else 1f
+        val trackParams = player.trackSelectionParameters.buildUpon()
+        if (preferredAudioLang.isNotBlank()) {
+            trackParams.setPreferredAudioLanguage(preferredAudioLang)
+        }
+        if (preferredSubtitleLang == "__OFF__") {
+            trackParams.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        } else if (preferredSubtitleLang.isNotBlank()) {
+            trackParams.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            trackParams.setPreferredTextLanguage(preferredSubtitleLang)
+        }
+        player.trackSelectionParameters = trackParams.build()
+
         if (initialPosMs > 0L) {
             player.seekTo(initialPosMs)
             positionMsState.longValue = initialPosMs
@@ -626,19 +665,27 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         val builder = player.trackSelectionParameters.buildUpon()
         if (choice == null) {
             builder.setTrackTypeDisabled(trackType, true)
+            if (isSubtitle) preferredSubtitleLang = "__OFF__"
         } else {
             val group = player.currentTracks.groups.getOrNull(choice.groupIndex) ?: return
             builder.setTrackTypeDisabled(trackType, false)
             builder.clearOverridesOfType(trackType)
             builder.addOverride(TrackSelectionOverride(group.mediaTrackGroup, choice.trackIndex))
+            if (isSubtitle) {
+                preferredSubtitleLang = choice.language.ifBlank { "" }
+            } else if (choice.language.isNotBlank()) {
+                preferredAudioLang = choice.language
+            }
         }
         player.trackSelectionParameters = builder.build()
+        persistNativePlayerPrefs()
     }
 
     private fun applySpeed(player: ExoPlayer, speed: Float) {
         val safe = speed.coerceIn(0.25f, 4.0f)
         player.playbackParameters = PlaybackParameters(safe)
         playbackSpeedState.floatValue = safe
+        persistNativePlayerPrefs()
         pushNotificationSnapshot(player)
     }
 
@@ -646,6 +693,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         val next = !repeatOneState.value
         repeatOneState.value = next
         player.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        persistNativePlayerPrefs()
     }
 
     private fun enterPlayAsAudioMode(player: ExoPlayer) {
@@ -660,19 +708,38 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         val mute = !isMutedState.value
         player.volume = if (mute) 0f else 1f
         isMutedState.value = mute
+        persistNativePlayerPrefs()
         pushNotificationSnapshot(player)
         updatePipParamsIfSupported()
     }
 
     private fun applyAspectMode(player: ExoPlayer, mode: String) {
-        aspectModeState.value = when (mode.trim().lowercase()) {
-            "fill", "cover" -> "fill"
-            "16:9" -> "16:9"
-            "4:3" -> "4:3"
-            "stretch" -> "stretch"
-            else -> "fit"
-        }
+        val safe = UhNativePlayerPrefs.normalizeAspect(mode)
+        aspectModeState.value = safe
+        SettingsPrefs.setString(this, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, safe)
+        persistNativePlayerPrefs()
         pushNotificationSnapshot(player)
+    }
+
+    private fun persistNativePlayerPrefs() {
+        val bands = eqBandsState.value.take(5).map { it.levelMb }
+        UhNativePlayerPrefs.save(
+            context = this,
+            prefs = NativePlayerSavedPrefs(
+                aspectMode = aspectModeState.value,
+                playbackSpeed = playbackSpeedState.floatValue,
+                repeatOne = repeatOneState.value,
+                isMuted = isMutedState.value,
+                audioBoostPercent = audioBoostPercentState.intValue,
+                audioDelayMs = audioDelayMsState.longValue,
+                eqEnabled = eqEnabledState.value,
+                eqPreset = eqPresetState.value.label,
+                eqBands = if (bands.size == 5) bands else listOf(0, 0, 0, 0, 0),
+                subtitleOffsetMs = subtitleConfigState.value.offsetMs,
+                preferredAudioLang = preferredAudioLang,
+                preferredSubtitleLang = preferredSubtitleLang,
+            ),
+        )
     }
 
     private fun seekAbsoluteMs(ms: Long) {
@@ -897,6 +964,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     override fun onPause() {
         persistResumeProgress()
+        persistNativePlayerPrefs()
         super.onPause()
     }
 
@@ -914,6 +982,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         titleJob?.cancel()
         val finalPos = playerState.value?.currentPosition?.coerceAtLeast(0L) ?: positionMsState.longValue
         persistResumeProgress()
+        persistNativePlayerPrefs()
         UhMediaController.detachNativePlayer(
             bridge = this,
             returnPositionMs = finalPos,

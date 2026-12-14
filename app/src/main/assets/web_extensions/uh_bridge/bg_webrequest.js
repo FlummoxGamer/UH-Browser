@@ -17,8 +17,18 @@
     }
     B.clearWebRequestCache = clearWebRequestCache;
 
+    const MEDIA_CHUNK_URL_RE = /(\.(ts|m4s|cmf[av]|fmp4|key)(\?|#|$)|\/videoplayback\b|(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b)/i;
+    const SIGNED_MEDIA_URL_RE = /(\.(m3u8|mpd|mp4|webm|m4v|mkv|ts|m4s|cmf[av]|key)(\?|#|$)|\/videoplayback\b|[?&](?:token|sig|signature|expires|hdnts|wmsauthsign|policy|key-pair-id)=)/i;
+
     function isStaticCacheableType(type) {
         return type === "stylesheet" || type === "font" || type === "image" || type === "media";
+    }
+
+    function isFastPathMediaSegment(details) {
+        if (!details || !details.url) return false;
+        const t = details.type;
+        if (t !== "media" && t !== "xmlhttprequest" && t !== "fetch") return false;
+        return MEDIA_CHUNK_URL_RE.test(details.url);
     }
 
     function putAllowCache(key) {
@@ -123,14 +133,21 @@
                     }
 
                     const typeBit = B.mapDetailsTypeToBit(details.type);
-                    const cacheableStatic = isStaticCacheableType(details.type);
+                    const isMediaSegment = isFastPathMediaSegment(details);
+                    const cacheableStatic = isStaticCacheableType(details.type) || isMediaSegment;
                     let staticCacheKey = "";
                     if (cacheableStatic) {
-                        const qIdx = details.url.indexOf("?");
-                        const baseKeyUrl = qIdx > 0 ? details.url.slice(0, qIdx) : details.url;
-                        staticCacheKey = shieldState.shieldLevel + "|" + pageHost + "|" + details.type + "|" + baseKeyUrl;
+                        if (isMediaSegment) {
+                            staticCacheKey = shieldState.shieldLevel + "|" + pageHost + "|" + reqHost + "|media_seg";
+                        } else {
+                            const qIdx = details.url.indexOf("?");
+                            const baseKeyUrl = qIdx > 0 ? details.url.slice(0, qIdx) : details.url;
+                            staticCacheKey = shieldState.shieldLevel + "|" + pageHost + "|" + details.type + "|" + baseKeyUrl;
+                        }
                         if (allowDecisionCache.has(staticCacheKey)) {
-                            detectStandaloneMediaUrl(details, pageUrl, "", 0);
+                            if (!isMediaSegment) {
+                                detectStandaloneMediaUrl(details, pageUrl, "", 0);
+                            }
                             return {};
                         }
                     }
@@ -330,11 +347,13 @@
                         }
                     }
 
-                    // 3) ClearURLs + $removeparam on sub_frame & xmlhttprequest GET
+                    // 3) ClearURLs + $removeparam on sub_frame & xmlhttprequest GET (never mutate signed media stream URLs)
                     if (
                         details.method === "GET" &&
                         (details.type === "sub_frame" || details.type === "xmlhttprequest" || details.type === "fetch") &&
-                        details.url.includes("?")
+                        details.url.includes("?") &&
+                        !isMediaSegment &&
+                        !SIGNED_MEDIA_URL_RE.test(details.url)
                     ) {
                         let nextSub = details.url;
                         if (shieldState.clearUrls) {
@@ -356,9 +375,11 @@
                     if (cacheableStatic && staticCacheKey && !unresolvedFirstPartySub) {
                         putAllowCache(staticCacheKey);
                     }
-                    detectStandaloneMediaUrl(details, pageUrl, "", 0);
-                    if (isThirdParty || details.type === "script" || details.type === "xmlhttprequest" || details.type === "fetch" || details.type === "sub_frame") {
-                        B.queueRequestLog(pageHost, reqHost, details.url, details.type, "ALLOWED", isThirdParty ? "3P" : "1P");
+                    if (!isMediaSegment) {
+                        detectStandaloneMediaUrl(details, pageUrl, "", 0);
+                        if (isThirdParty || details.type === "script" || details.type === "xmlhttprequest" || details.type === "fetch" || details.type === "sub_frame") {
+                            B.queueRequestLog(pageHost, reqHost, details.url, details.type, "ALLOWED", isThirdParty ? "3P" : "1P");
+                        }
                     }
                 } catch (_e) {}
                 return {};
@@ -452,29 +473,12 @@
         } catch (_e) {}
     }
 
-    // 4) $csp=... response header injection + media Content-Type & header detection
+    // 4A) Blocking $csp=... response header injection strictly on document frames only
     if (api.webRequest && api.webRequest.onHeadersReceived) {
         api.webRequest.onHeadersReceived.addListener(
             (details) => {
                 try {
-                    if (!details) return {};
-                    const respHeaders = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
-                    if (details.type !== "main_frame" && details.type !== "sub_frame") {
-                        let ct = "";
-                        for (let i = 0; i < respHeaders.length; i++) {
-                            const h = respHeaders[i];
-                            if (h && h.name && h.name.toLowerCase() === "content-type") {
-                                ct = String(h.value || "");
-                                break;
-                            }
-                        }
-                        const clen = parseResponseContentLength(respHeaders);
-                        const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
-                        const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
-                        detectStandaloneMediaUrl(details, tabUrl, ct, clen);
-                        return {};
-                    }
-                    if (shieldState.shieldLevel === 0) return {};
+                    if (!details || shieldState.shieldLevel === 0) return {};
                     const rules = B.activeRules;
                     if (!rules || !rules.cspRules || rules.cspRules.length === 0) return {};
 
@@ -487,6 +491,7 @@
                     const directives = B.matchCspRules(rules.cspRules, reqHost, String(details.url || "").toLowerCase(), pageHost);
                     if (!directives || directives.length === 0) return {};
 
+                    const respHeaders = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
                     const headers = respHeaders.slice();
                     for (let i = 0; i < directives.length; i++) {
                         headers.push({ name: "Content-Security-Policy", value: directives[i] });
@@ -496,8 +501,33 @@
                     return {};
                 }
             },
-            { urls: ["http://*/*", "https://*/*"] },
+            { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
             ["blocking", "responseHeaders"]
+        );
+
+        // 4B) Non-blocking media Content-Type & Content-Length observer so video segments never stall on JS hooks
+        api.webRequest.onHeadersReceived.addListener(
+            (details) => {
+                try {
+                    if (!details || !details.url) return;
+                    if (MEDIA_CHUNK_URL_RE.test(details.url)) return;
+                    const respHeaders = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
+                    let ct = "";
+                    for (let i = 0; i < respHeaders.length; i++) {
+                        const h = respHeaders[i];
+                        if (h && h.name && h.name.toLowerCase() === "content-type") {
+                            ct = String(h.value || "");
+                            break;
+                        }
+                    }
+                    const clen = parseResponseContentLength(respHeaders);
+                    const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
+                    const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
+                    detectStandaloneMediaUrl(details, tabUrl, ct, clen);
+                } catch (_e) {}
+            },
+            { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "object", "other"] },
+            ["responseHeaders"]
         );
     }
 })(globalThis.__uhBg);

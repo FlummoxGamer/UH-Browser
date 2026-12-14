@@ -132,7 +132,9 @@ class HomeActivity : AppCompatActivity() {
             resources = resources,
             browserViewModel = browserViewModel,
         )
-        pipController = HomePipController(this, browserViewModel).also { it.register(lifecycleScope) }
+        pipController = HomePipController(this, browserViewModel) { hidden ->
+            isInPipMode = hidden
+        }.also { it.register(lifecycleScope) }
         warmupCoordinator = StartupWarmupCoordinator(
             activity = this,
             onFirstFramePainted = { mountHostLayers = true },
@@ -194,8 +196,8 @@ class HomeActivity : AppCompatActivity() {
 
             LaunchedEffect(mountHostLayers, showComposeSplash) {
                 if (mountHostLayers && !showComposeSplash && !launchUpdateChecked) {
+                    kotlinx.coroutines.delay(150L)
                     launchUpdateChecked = true
-                    kotlinx.coroutines.delay(350L)
                     UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
                 }
             }
@@ -329,7 +331,7 @@ class HomeActivity : AppCompatActivity() {
                     }
 
                     val activeManifest = updateManifest
-                    if (showLaunchUpdateSheet && activeManifest != null && !showComposeSplash && !isInPipMode) {
+                    if (showLaunchUpdateSheet && activeManifest != null && !showComposeSplash && !isInPipMode && !isHtml5VideoFullscreen) {
                         UpdateAvailableBottomSheet(
                             manifest = activeManifest,
                             downloadState = updateDownloadState,
@@ -389,7 +391,7 @@ class HomeActivity : AppCompatActivity() {
 
     fun requestWebPipOnly() {
         if (::pipController.isInitialized) {
-            pipController.tryEnterPipIfVideoPlaying(isOnBrowserDestination = true)
+            pipController.tryEnterPipIfVideoPlaying(isOnBrowserDestination = true, isManualRequest = true)
         }
     }
 
@@ -409,9 +411,9 @@ class HomeActivity : AppCompatActivity() {
         val bgAt = backgroundedAtMs
         if (bgAt > 0L) {
             backgroundedAtMs = 0L
-            val bgDuration = (System.currentTimeMillis() - bgAt).coerceAtLeast(0L)
-            if (bgDuration >= 30_000L && !isInPipMode && !showComposeSplash) {
-                UpdateRepository.onWarmForegroundResume(bgDuration)
+            val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
+            if (!isInPipMode && !showComposeSplash && !isHtml5Fs) {
+                UpdateRepository.onWarmForegroundResume()
                 UpdateRepository.checkForUpdatesOnLaunch(this)
             }
         }

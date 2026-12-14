@@ -66,12 +66,15 @@ data class UhMediaSnapshot(
     val isActive: Boolean = false,
     val isNativePlayer: Boolean = false,
     val hasVideo: Boolean = false,
+    val videoReady: Boolean = false,
     val isDocumentFullscreen: Boolean = false,
     val videoRect: NormalizedVideoRect? = null,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val playbackRate: Float = 1f,
     val aspectMode: String = "fit",
+    val audioBoostPercent: Int = 100,
+    val audioBoostSupported: Boolean = true,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val subtitles: List<UhMediaTrack> = emptyList(),
@@ -129,6 +132,15 @@ object UhMediaController {
     private val recentSubtitles = ArrayList<String>(12)
     @Volatile
     private var lastStreamPageHost: String = ""
+
+    @Volatile
+    private var optimisticPlayState: Boolean? = null
+
+    @Volatile
+    private var optimisticPlayAtMs: Long = 0L
+
+    @Volatile
+    private var lastAppliedPrefSessionKey: String = ""
 
     private val _state = MutableStateFlow(UhMediaSnapshot())
     val state: StateFlow<UhMediaSnapshot> = _state.asStateFlow()
@@ -296,7 +308,9 @@ object UhMediaController {
             }
         }
         detectedItem?.let { item ->
-            app.harvester.companion.core.downloads.UhMediaStreamDownloader.prefetchStreamAsync(item)
+            if (item.headers.isNotEmpty()) {
+                app.harvester.companion.core.downloads.UhMediaStreamDownloader.recordCapturedHeaders(item.url, item.headers)
+            }
         }
         if (nativeBridge == null && _state.value.isActive) {
             val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl)
@@ -344,20 +358,28 @@ object UhMediaController {
                     .put("referer", pageUrl),
             )
         }
+        val incomingPlaying = json.optBoolean("playing", false)
+        val opt = optimisticPlayState
+        if (opt != null && opt == incomingPlaying) {
+            optimisticPlayState = null
+        }
         webCache = WebMediaCache(
             title = json.optString("title", "").trim(),
             artist = json.optString("artist", "").trim(),
             artworkUrl = json.optString("artworkUrl", "").trim(),
             pageUrl = pageUrl,
             streamUrl = streamUrl,
-            playing = json.optBoolean("playing", false),
+            playing = incomingPlaying,
             muted = json.optBoolean("muted", false),
             audioOnly = json.optBoolean("audioOnly", false),
             isScrolling = json.optBoolean("isScrolling", false),
             interactedAtMs = json.optLong("interactedAtMs", 0L).coerceAtLeast(0L),
             playbackRate = rate,
             aspectMode = normalizeAspectMode(json.optString("aspectMode", "fit")),
+            audioBoostPercent = json.optInt("audioBoostPercent", 100).coerceIn(100, 200),
+            audioBoostSupported = json.optBoolean("audioBoostSupported", true),
             hasVideo = json.optBoolean("hasVideo", false),
+            videoReady = json.optBoolean("videoReady", json.optBoolean("hasVideo", false)),
             isDocumentFullscreen = json.optBoolean("isDocumentFullscreen", false),
             videoRect = rect,
             durationMs = if (durSec.isFinite() && durSec > 0.0) (durSec * 1000.0).toLong() else 0L,
@@ -372,11 +394,33 @@ object UhMediaController {
         val tab = findActiveTab() ?: storeRef?.state?.selectedTab
         if (tab != null) {
             activeTabId = tab.id
+            maybeApplySavedWebVideoPrefs(tab, pageUrl.ifBlank { tab.content.url })
             if (tab.mediaSessionState != null) {
                 reconcileFromTab(tab)
             } else {
                 reconcileFromWebOnly(tab)
             }
+        }
+    }
+
+    private fun maybeApplySavedWebVideoPrefs(tab: TabSessionState, pageUrl: String) {
+        val ctx = appContext ?: return
+        if (!webCache.hasVideo) return
+        val host = UhWebVideoPrefs.normalizeHost(pageUrl)
+        if (host.isBlank()) return
+        val sessionKey = "${tab.id}|$host|${webCache.streamUrl.ifBlank { pageUrl }}"
+        if (lastAppliedPrefSessionKey == sessionKey) return
+        lastAppliedPrefSessionKey = sessionKey
+
+        val savedRate = UhWebVideoPrefs.resolveSpeed(ctx, host, tab.content.private)
+        val savedAspect = UhWebVideoPrefs.resolveAspect(ctx, host, tab.content.private)
+        if (kotlin.math.abs(savedRate - webCache.playbackRate) >= 0.05f) {
+            webCache = webCache.copy(playbackRate = savedRate)
+            GeckoWebExtensionBridge.sendMediaControlAction("SET_RATE", rate = savedRate)
+        }
+        if (savedAspect != webCache.aspectMode) {
+            webCache = webCache.copy(aspectMode = savedAspect)
+            GeckoWebExtensionBridge.sendMediaControlAction("SET_ASPECT", aspectMode = savedAspect)
         }
     }
 
@@ -410,6 +454,8 @@ object UhMediaController {
             geckoArtworkBitmap = geckoArtworkBitmap,
             geckoArtworkKey = geckoArtworkKey,
             ioScope = ioScope,
+            optimisticPlayState = optimisticPlayState,
+            optimisticAtMs = optimisticPlayAtMs,
             onNewArtworkKey = { artKey ->
                 geckoArtworkKey = artKey
                 geckoArtworkBitmap = null
@@ -520,9 +566,16 @@ object UhMediaController {
             mainHandler.post { b.onNotificationPlay() }
             return
         }
+        val now = System.currentTimeMillis()
+        optimisticPlayState = true
+        optimisticPlayAtMs = now
+        webCache = webCache.copy(playing = true, lastUpdateMs = now)
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.play() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PLAY")
-        _state.update { if (it.isActive) it.copy(isPlaying = true) else it }
+        val cur = _state.value
+        if (cur.isActive) {
+            publishSnapshot(cur.copy(isPlaying = true, updatedAtMs = now))
+        }
     }
 
     fun pause() {
@@ -530,9 +583,16 @@ object UhMediaController {
             mainHandler.post { b.onNotificationPause() }
             return
         }
+        val now = System.currentTimeMillis()
+        optimisticPlayState = false
+        optimisticPlayAtMs = now
+        webCache = webCache.copy(playing = false, lastUpdateMs = now)
         mainHandler.post { try { findActiveTab()?.mediaSessionState?.controller?.pause() } catch (_: Exception) {} }
         GeckoWebExtensionBridge.sendMediaControlAction("PAUSE")
-        _state.update { if (it.isActive) it.copy(isPlaying = false) else it }
+        val cur = _state.value
+        if (cur.isActive) {
+            publishSnapshot(cur.copy(isPlaying = false, updatedAtMs = now))
+        }
     }
 
     fun togglePlayPause() {
@@ -630,24 +690,67 @@ object UhMediaController {
         _state.update { it.copy(audioOnly = !it.audioOnly, updatedAtMs = System.currentTimeMillis()) }
     }
 
-    fun setPlaybackRate(rate: Float) {
+    fun setPlaybackRate(rate: Float, persistPreference: Boolean = true, applyGlobally: Boolean = false) {
         val safe = rate.coerceIn(0.25f, 3.0f)
         nativeBridge?.let { b ->
             mainHandler.post { b.onNotificationSetRate(safe) }
             return
         }
+        if (persistPreference) {
+            val ctx = appContext
+            val snap = _state.value
+            if (ctx != null) {
+                if (applyGlobally && !snap.isPrivate) {
+                    UhWebVideoPrefs.setGlobalSpeed(ctx, safe)
+                }
+                UhWebVideoPrefs.setSiteSpeed(ctx, snap.pageUrl, safe, snap.isPrivate)
+            }
+        }
+        webCache = webCache.copy(playbackRate = safe)
         GeckoWebExtensionBridge.sendMediaControlAction("SET_RATE", rate = safe)
         _state.update { it.copy(playbackRate = safe, updatedAtMs = System.currentTimeMillis()) }
     }
 
-    fun setAspectMode(mode: String) {
+    fun setAspectMode(mode: String, persistPreference: Boolean = true, applyGlobally: Boolean = false) {
         val safe = normalizeAspectMode(mode)
         nativeBridge?.let { b ->
             mainHandler.post { b.onNotificationSetAspect(safe) }
             return
         }
+        if (persistPreference) {
+            val ctx = appContext
+            val snap = _state.value
+            if (ctx != null) {
+                if (applyGlobally && !snap.isPrivate) {
+                    UhWebVideoPrefs.setGlobalAspect(ctx, safe)
+                }
+                UhWebVideoPrefs.setSiteAspect(ctx, snap.pageUrl, safe, snap.isPrivate)
+            }
+        }
+        webCache = webCache.copy(aspectMode = safe)
         GeckoWebExtensionBridge.sendMediaControlAction("SET_ASPECT", aspectMode = safe)
         _state.update { it.copy(aspectMode = safe, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    fun setWebAudioBoost(percent: Int) {
+        val safe = percent.coerceIn(100, 200)
+        val snap = _state.value
+        if (safe > 100 && !snap.audioBoostSupported) {
+            val ctx = appContext
+            if (ctx != null) {
+                mainHandler.post {
+                    android.widget.Toast.makeText(
+                        ctx,
+                        "Volume boost isn't supported on this cross-origin video",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+            return
+        }
+        webCache = webCache.copy(audioBoostPercent = safe)
+        GeckoWebExtensionBridge.sendMediaControlAction("SET_AUDIO_BOOST", boostPercent = safe)
+        _state.update { it.copy(audioBoostPercent = safe, updatedAtMs = System.currentTimeMillis()) }
     }
 
     private fun normalizeAspectMode(raw: String): String = when (raw.trim().lowercase()) {
@@ -680,8 +783,8 @@ object UhMediaController {
         GeckoWebExtensionBridge.sendMediaControlAction("REQUEST_MEDIA_SNAPSHOT")
     }
 
-    fun hasActivePlayingVideo(selectedTab: TabSessionState?): Boolean =
-        UhMediaPipHelper.hasActivePlayingVideo(selectedTab, _state.value)
+    fun hasActivePlayingVideo(selectedTab: TabSessionState?, allowPaused: Boolean = false): Boolean =
+        UhMediaPipHelper.hasActivePlayingVideo(selectedTab, _state.value, allowPaused = allowPaused)
 
     fun resolveActiveVideoAspectRatio(): Rational =
         UhMediaPipHelper.resolveActiveVideoAspectRatio(_state.value)

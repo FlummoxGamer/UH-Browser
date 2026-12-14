@@ -14,6 +14,7 @@ internal object UpdatePrefs {
     private const val K_AUTO_INSTALL = "update_auto_install"
     private const val K_NETWORK_POLICY = "update_network_policy"
     private const val K_CHANNEL = "update_channel"
+    private const val K_CHANNEL_USER_EXPLICIT = "update_channel_user_explicit"
     private const val K_SKIPPED_CODE = "update_skipped_version_code"
     private const val K_SKIPPED_CHANNEL = "update_skipped_channel"
     private const val K_LAST_CHECKED_MS = "update_last_checked_ms"
@@ -81,12 +82,25 @@ internal object UpdatePrefs {
     }
 
     fun getChannel(ctx: Context): UpdateChannel {
+        val defaultChannel = UpdateMirrorResolver.defaultChannel()
         val raw = SettingsPrefs.getString(ctx, K_CHANNEL, "")
-        return if (raw.isBlank()) UpdateMirrorResolver.defaultChannel() else UpdateChannel.fromId(raw)
+        val userExplicit = SettingsPrefs.getBool(ctx, K_CHANNEL_USER_EXPLICIT, false)
+        // Dev flavor builds auto-align to Dev unless the user explicitly switched channel in Settings.
+        if (defaultChannel == UpdateChannel.DEV && !userExplicit) {
+            if (raw != UpdateChannel.DEV.id) {
+                SettingsPrefs.setString(ctx, K_CHANNEL, UpdateChannel.DEV.id)
+                _channelFlow.value = UpdateChannel.DEV
+            }
+            return UpdateChannel.DEV
+        }
+        return if (raw.isBlank()) defaultChannel else UpdateChannel.fromId(raw)
     }
 
-    fun setChannel(ctx: Context, channel: UpdateChannel) {
+    fun setChannel(ctx: Context, channel: UpdateChannel, userExplicit: Boolean = true) {
         SettingsPrefs.setString(ctx, K_CHANNEL, channel.id)
+        if (userExplicit) {
+            SettingsPrefs.setBool(ctx, K_CHANNEL_USER_EXPLICIT, true)
+        }
         _channelFlow.value = channel
     }
 
