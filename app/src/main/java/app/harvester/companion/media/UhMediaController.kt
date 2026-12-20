@@ -59,6 +59,7 @@ data class UhMediaSnapshot(
     val artworkBitmap: Bitmap? = null,
     val isPrivate: Boolean = false,
     val isPlaying: Boolean = false,
+    val hasUserStartedPlayback: Boolean = false,
     val isMuted: Boolean = false,
     val audioOnly: Boolean = false,
     val isScrolling: Boolean = false,
@@ -246,6 +247,7 @@ object UhMediaController {
                 artworkBitmap = preservedArtwork,
                 isPrivate = isPrivate,
                 isPlaying = isPlaying,
+                hasUserStartedPlayback = true,
                 isMuted = isMuted,
                 isActive = true,
                 isNativePlayer = true,
@@ -381,6 +383,7 @@ object UhMediaController {
             )
         }
         val incomingPlaying = json.optBoolean("playing", false)
+        val incomingStarted = json.optBoolean("hasUserStartedPlayback", false) || incomingPlaying
         val opt = optimisticPlayState
         if (opt != null && opt == incomingPlaying) {
             optimisticPlayState = null
@@ -392,6 +395,7 @@ object UhMediaController {
             pageUrl = pageUrl,
             streamUrl = streamUrl,
             playing = incomingPlaying,
+            hasUserStartedPlayback = incomingStarted || (webCache.pageUrl == pageUrl && webCache.hasUserStartedPlayback),
             muted = json.optBoolean("muted", false),
             audioOnly = json.optBoolean("audioOnly", false),
             isScrolling = json.optBoolean("isScrolling", false),
@@ -468,6 +472,13 @@ object UhMediaController {
     }
 
     private fun reconcileFromTab(tab: TabSessionState) {
+        if (tab.mediaSessionState?.playbackState == MediaSession.PlaybackState.PAUSED &&
+            (optimisticPlayState != true || (System.currentTimeMillis() - optimisticPlayAtMs) > 1_800L)
+        ) {
+            if (webCache.playing) {
+                webCache = webCache.copy(playing = false)
+            }
+        }
         val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
         val snapshot = UhMediaStateReconciler.buildSnapshotFromTab(
             tab = tab,
@@ -532,6 +543,20 @@ object UhMediaController {
             snapshot.copy(isInPipMode = pipActiveFlag)
         }
         _state.value = normalized
+        // Never post a media notification for decorative/paused elements (e.g. Wikipedia)
+        // until the user has actually started playback or entered native player / PiP.
+        val notificationEligible = normalized.isPlaying ||
+            normalized.hasUserStartedPlayback ||
+            normalized.isNativePlayer ||
+            normalized.isInPipMode
+        if (!notificationEligible) {
+            if (UhMediaSessionService.isRunning) {
+                appContext?.let { ctx ->
+                    try { ctx.stopService(Intent(ctx, UhMediaSessionService::class.java)) } catch (_: Exception) {}
+                }
+            }
+            return
+        }
         // When the service is already running, its live StateFlow collector renders the
         // updated notification immediately without risking Android 12+ background startService errors.
         if (UhMediaSessionService.isRunning) return
@@ -572,6 +597,7 @@ object UhMediaController {
         _state.value = UhMediaSnapshot()
         if (nativeBridge == null) {
             activeTabId = ""
+            webCache = WebMediaCache()
             geckoArtworkBitmap = null
             geckoArtworkKey = ""
         }

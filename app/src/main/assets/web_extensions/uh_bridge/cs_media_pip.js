@@ -21,8 +21,11 @@
     let rafRectPending = false;
     let mediaProgressInterval = 0;
     let lastPerfScanAt = 0;
+    let aspectClippedContainer = null;
+    let lastOverlayTouchSent = false;
     const reportedPerfStreams = new Set();
     const audioBoostNodes = new WeakMap();
+    const startedMediaSet = new WeakSet();
 
     function collectMediaElementsFast(tagName) {
         const out = [];
@@ -71,9 +74,10 @@
         if (best) return best;
         const audios = collectMediaElementsFast("audio");
         for (let i = 0; i < audios.length; i++) {
-            if (audios[i] && audios[i].isConnected && !audios[i].paused && !audios[i].ended) return audios[i];
+            const a = audios[i];
+            if (a && a.isConnected && (!a.paused && !a.ended || startedMediaSet.has(a))) return a;
         }
-        return audios[0] || null;
+        return null;
     }
 
     function resolvePlayableUrl(el) {
@@ -477,6 +481,11 @@
             ((el.videoWidth || 0) > 0 || el.readyState >= 1 || !el.paused) &&
             (vRect !== null || isFs || pipActive)
         );
+        const isPlaying = !el.paused && !el.ended;
+        if (isPlaying && !el.error && el.readyState >= 2) {
+            startedMediaSet.add(el);
+        }
+        const hasStarted = startedMediaSet.has(el) || isPlaying;
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             title: meta.title,
@@ -484,7 +493,8 @@
             artworkUrl: meta.artworkUrl,
             pageUrl: window.location.href,
             streamUrl: resolvePlayableUrl(el),
-            playing: !el.paused && !el.ended,
+            playing: isPlaying,
+            hasUserStartedPlayback: hasStarted,
             muted: Boolean(el.muted),
             audioOnly: audioOnlyMode,
             isScrolling: isScrollingNow,
@@ -546,12 +556,21 @@
             const t = e && e.target;
             if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) {
                 activeMediaEl = t;
-                if (evt === "play" || evt === "playing" || evt === "loadedmetadata") {
+                if (evt === "play" || evt === "playing") {
+                    if (!t.error) startedMediaSet.add(t);
                     lastInteractedAtMs = Date.now();
                     resumeAudioBoostContextIfSuspended(t);
-                    if (evt === "loadedmetadata" || evt === "playing") {
+                    if (evt === "playing") {
                         scanPerformanceMediaStreams(false);
                     }
+                    if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
+                        rebindPipVideo(t);
+                    }
+                } else if (evt === "loadedmetadata") {
+                    if (t.tagName === "VIDEO" && currentAspectMode !== "fit") {
+                        applyAspectMode(t, currentAspectMode);
+                    }
+                    scanPerformanceMediaStreams(false);
                     if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
                         rebindPipVideo(t);
                     }
@@ -560,7 +579,7 @@
                 // Push play/pause state immediately for zero-lag notification sync.
                 if (evt === "play" || evt === "playing" || evt === "pause" || evt === "ended") {
                     reportMediaStateNow();
-                } else {
+                } else if (startedMediaSet.has(t) || t.tagName === "VIDEO") {
                     scheduleMediaReport(60);
                 }
             }
@@ -585,7 +604,58 @@
         return null;
     }
 
+    function isInteractiveWebOverlayAt(target) {
+        if (!target || target.nodeType !== 1) return false;
+        try {
+            if (target.closest(
+                "[role='dialog'], [role='menu'], [role='listbox'], [aria-modal='true'], dialog, " +
+                ".ytp-popup, .ytp-settings-menu, .ytm-bottom-sheet-container, .ytm-bottom-sheet-layout, " +
+                "ytd-engagement-panel-section-list-renderer, .vjs-menu, .jw-settings-menu, " +
+                ".plyr__menu__container, .shaka-overflow-menu, .shaka-settings-menu, " +
+                "[class*='bottom-sheet'], [class*='settings-menu'], [class*='modal-content']"
+            )) {
+                return true;
+            }
+            let cur = target;
+            for (let step = 0; cur && cur !== document.body && cur !== document.documentElement && step < 7; step++) {
+                const st = window.getComputedStyle(cur);
+                if (st) {
+                    const oy = st.overflowY;
+                    if ((oy === "auto" || oy === "scroll") && (cur.scrollHeight - cur.clientHeight) > 8) {
+                        return true;
+                    }
+                    if (st.position === "fixed" && cur.tagName !== "VIDEO") {
+                        const rect = cur.getBoundingClientRect();
+                        const vh = window.innerHeight || 0;
+                        if (vh > 0 && rect.height > 40 && rect.height < vh * 0.94) {
+                            return true;
+                        }
+                    }
+                }
+                cur = cur.parentElement;
+            }
+        } catch (_e) {}
+        return false;
+    }
+
+    function reportWebOverlayTouch(active) {
+        if (lastOverlayTouchSent === active) return;
+        lastOverlayTouchSent = active;
+        try {
+            api.runtime.sendMessage({
+                type: "UH_WEB_OVERLAY_TOUCH",
+                active: Boolean(active)
+            }).catch(() => {});
+        } catch (_e) {}
+    }
+
     document.addEventListener("pointerdown", (e) => {
+        const fsActive = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+        if (fsActive) {
+            reportWebOverlayTouch(isInteractiveWebOverlayAt(e && e.target));
+        } else if (lastOverlayTouchSent) {
+            reportWebOverlayTouch(false);
+        }
         const v = findVideoNearEventTarget(e && e.target);
         if (v) {
             activeMediaEl = v;
@@ -595,6 +665,12 @@
             scheduleRafRectReport();
         }
     }, { passive: true, capture: true });
+
+    ["pointerup", "pointercancel"].forEach((evt) => {
+        document.addEventListener(evt, () => {
+            if (lastOverlayTouchSent) reportWebOverlayTouch(false);
+        }, { passive: true, capture: true });
+    });
 
     function onViewportScroll() {
         if (!activeMediaEl || !activeMediaEl.isConnected || activeMediaEl.tagName !== "VIDEO") return;
@@ -613,6 +689,9 @@
     window.addEventListener("scroll", onViewportScroll, { passive: true, capture: true });
     window.addEventListener("resize", () => {
         if (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO") {
+            if (currentAspectMode !== "fit" && !pipActive) {
+                applyAspectMode(activeMediaEl, currentAspectMode);
+            }
             scheduleRafRectReport();
         }
     }, { passive: true });
@@ -642,11 +721,24 @@
             st = document.createElement("style");
             st.id = id;
             st.textContent = [
-                "video[data-uh-aspect='fill'] { object-fit: cover !important; width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; }",
-                "video[data-uh-aspect='fill']::-webkit-media-text-track-container { max-height: 86% !important; }",
-                "video[data-uh-aspect='stretch'] { object-fit: fill !important; width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; }"
+                "[data-uh-aspect-clip='1'] { overflow: hidden !important; }",
+                "video[data-uh-aspect='fill']::-webkit-media-text-track-container { max-height: 86% !important; }"
             ].join("\n");
             (document.head || document.documentElement).appendChild(st);
+        }
+    }
+
+    function clearAspectTransform(el) {
+        if (aspectClippedContainer) {
+            try { aspectClippedContainer.removeAttribute("data-uh-aspect-clip"); } catch (_e) {}
+            aspectClippedContainer = null;
+        }
+        if (el) {
+            try {
+                el.removeAttribute("data-uh-aspect");
+                el.style.removeProperty("transform");
+                el.style.removeProperty("transform-origin");
+            } catch (_e) {}
         }
     }
 
@@ -655,11 +747,41 @@
         currentAspectMode = canonical;
         if (!el || el.tagName !== "VIDEO") return;
         try {
-            if (canonical === "fit") {
-                el.removeAttribute("data-uh-aspect");
+            if (canonical === "fit" || pipActive) {
+                clearAspectTransform(el);
+                return;
+            }
+            ensureAspectStyleSheet();
+            const container = el.parentElement;
+            if (aspectClippedContainer && aspectClippedContainer !== container) {
+                aspectClippedContainer.removeAttribute("data-uh-aspect-clip");
+                aspectClippedContainer = null;
+            }
+            if (container && container !== document.body && container !== document.documentElement) {
+                container.setAttribute("data-uh-aspect-clip", "1");
+                aspectClippedContainer = container;
+            }
+            const cRect = container ? container.getBoundingClientRect() : el.getBoundingClientRect();
+            const vRect = el.getBoundingClientRect();
+            const refW = cRect.width > 0 ? cRect.width : (window.innerWidth || 1);
+            const refH = cRect.height > 0 ? cRect.height : (window.innerHeight || 1);
+            const natW = el.videoWidth || vRect.width || refW;
+            const natH = el.videoHeight || vRect.height || refH;
+            const containerAR = refW / Math.max(1, refH);
+            const videoAR = natW / Math.max(1, natH);
+
+            el.setAttribute("data-uh-aspect", canonical);
+            el.style.setProperty("transform-origin", "center center", "important");
+            if (canonical === "fill") {
+                const scale = Math.max(containerAR / videoAR, videoAR / containerAR);
+                const clamped = Math.max(1, Math.min(2.8, isFinite(scale) ? scale : 1));
+                el.style.setProperty("transform", "scale(" + clamped.toFixed(4) + ")", "important");
             } else {
-                ensureAspectStyleSheet();
-                el.setAttribute("data-uh-aspect", canonical);
+                const sx = containerAR > videoAR ? (containerAR / videoAR) : 1;
+                const sy = videoAR > containerAR ? (videoAR / containerAR) : 1;
+                const csx = Math.max(1, Math.min(2.8, isFinite(sx) ? sx : 1));
+                const csy = Math.max(1, Math.min(2.8, isFinite(sy) ? sy : 1));
+                el.style.setProperty("transform", "scale(" + csx.toFixed(4) + ", " + csy.toFixed(4) + ")", "important");
             }
         } catch (_e) {}
     }
@@ -702,6 +824,22 @@
         return best;
     }
 
+    function isElementVisibleClickable(el) {
+        if (!el || typeof el.click !== "function") return false;
+        try {
+            const rect = el.getBoundingClientRect();
+            if (!rect || rect.width < 4 || rect.height < 4) return false;
+            const st = window.getComputedStyle(el);
+            if (!st) return false;
+            if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.05) {
+                return false;
+            }
+            return true;
+        } catch (_e) {
+            return false;
+        }
+    }
+
     function findSiteFullscreenButton(container) {
         const selectors = [
             "button.fullscreen-icon",
@@ -723,10 +861,7 @@
             for (let i = 0; i < selectors.length; i++) {
                 try {
                     const btn = root.querySelector(selectors[i]);
-                    if (btn && typeof btn.click === "function") {
-                        const rect = btn.getBoundingClientRect();
-                        if (rect.width > 0 || rect.height > 0 || s === 0) return btn;
-                    }
+                    if (isElementVisibleClickable(btn)) return btn;
                 } catch (_e) {}
             }
         }
@@ -741,32 +876,30 @@
         }
         if (!el || el.tagName !== "VIDEO") return;
         const playerContainer = findEnclosingPlayerContainer(el);
-        try {
-            playerContainer.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true }));
-        } catch (_e) {}
 
+        // First try an already-visible site native fullscreen button synchronously so site controls stay intact.
         const fsBtn = findSiteFullscreenButton(playerContainer);
         if (fsBtn) {
             try {
                 fsBtn.click();
-                setTimeout(() => {
-                    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
-                        const target = playerContainer || el;
-                        if (target.requestFullscreen) target.requestFullscreen().catch(() => {});
-                        else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
-                    }
-                }, 160);
-                return;
+                if (document.fullscreenElement || document.webkitFullscreenElement) return;
             } catch (_e) {}
         }
 
+        // Otherwise invoke native fullscreen synchronously inside the same dispatch (no timeout dropping activation).
         const target = playerContainer && playerContainer !== document.body ? playerContainer : el;
+        const fallbackVideo = () => {
+            if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+            else if (el.webkitEnterFullscreen) {
+                try { el.webkitEnterFullscreen(); } catch (_e) {}
+            }
+        };
         if (target.requestFullscreen) {
             target.requestFullscreen().catch(() => {
-                if (target !== el && el.requestFullscreen) el.requestFullscreen().catch(() => {});
+                if (target !== el) fallbackVideo();
             });
-        } else if (el.webkitEnterFullscreen) {
-            el.webkitEnterFullscreen();
+        } else {
+            fallbackVideo();
         }
     }
 
@@ -975,9 +1108,11 @@
             }
 
             document.documentElement.classList.add("__uh_pip_active");
+            clearAspectTransform(video);
             attachPipClassesToVideo(video);
             startPipRebindWatcher();
             requestAnimationFrame(() => {
+                try { window.dispatchEvent(new Event("resize")); } catch (_e) {}
                 api.runtime.sendMessage({ type: "UH_PIP_ISOLATED", enabled: true }).catch(() => {});
             });
         } else {

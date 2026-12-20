@@ -200,7 +200,6 @@ class HomeActivity : AppCompatActivity() {
 
             LaunchedEffect(mountHostLayers, showComposeSplash) {
                 if (mountHostLayers && !showComposeSplash && !launchUpdateChecked) {
-                    kotlinx.coroutines.delay(150L)
                     launchUpdateChecked = true
                     UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
                 }
@@ -412,14 +411,16 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
         val bgAt = backgroundedAtMs
         if (bgAt > 0L) {
             backgroundedAtMs = 0L
-            val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
             if (!isInPipMode && !showComposeSplash && !isHtml5Fs) {
                 UpdateRepository.onWarmForegroundResume()
                 UpdateRepository.checkForUpdatesOnLaunch(this)
             }
+        } else if (!isInPipMode && !showComposeSplash && !isHtml5Fs && UpdateRepository.manifest.value == null) {
+            UpdateRepository.checkForUpdatesOnLaunch(this)
         }
     }
 

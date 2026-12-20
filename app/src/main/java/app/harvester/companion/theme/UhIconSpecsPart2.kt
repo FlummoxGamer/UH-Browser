@@ -148,9 +148,9 @@ internal fun findUhIconSpecPart2(id: Int): UhIconSpec? = when (id) {
         UhIconPathSpec("M5.5,3.5H18.5A2,2 0,0 1,20.5 5.5V18.5A2,2 0,0 1,18.5 20.5H5.5A2,2 0,0 1,3.5 18.5V5.5A2,2 0,0 1,5.5 3.5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f, roundCap = true, roundJoin = true),
         UhIconPathSpec("M7.5,8H16.5M7.5,12H16.5M7.5,16H12.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.75f, roundCap = true),
     ))
-    UhIconId.UH_IC_UPDATE_24 -> UhIconSpec(paths = listOf(UhIconPathSpec("M12,3A9,9 0,0 0,3 12H0L4,16L8,12H5A7,7 0,0 1,12 5A7,7 0,0 1,19 12A7,7 0,0 1,12 19C10.5,19 9.09,18.5 7.94,17.7L6.5,19.14C8.04,20.3 9.94,21 12,21A9,9 0,0 0,21 12A9,9 0,0 0,12 3ZM11,8V13L15.25,15.52L16.02,14.24L12.5,12.15V8H11Z")))
+    UhIconId.UH_IC_UPDATE_24 -> UhIconSpec(paths = listOf(UhIconPathSpec("M12,3A9,9 0,1 0,20.5 14.9A1,1 0,0 0,18.6 14.3A7,7 0,1 1,12 5A6.9,6.9 0,0 1,16.9 7L15.6,8.2H21V2.8L18.6,5.2A8.95,8.95 0,0 0,12 3ZM11,8V12.59L8.71,10.29A1,1 0,0 0,7.29 11.71L11.29,15.71A1,1 0,0 0,12.71 15.71L16.71,11.71A1,1 0,0 0,15.29 10.29L13,12.59V8A1,1 0,0 0,11 8Z")))
     UhIconId.UH_IC_DOWNLOAD_COMPLETE_24 -> UhIconSpec(paths = listOf(UhIconPathSpec("m6,20h12c0.5523,0 1,0.4477 1,1 0,0.5128 -0.386,0.9355 -0.8834,0.9933l-0.1166,0.0067h-12c-0.5523,0 -1,-0.4477 -1,-1 0,-0.5128 0.386,-0.9355 0.8834,-0.9933l0.1166,-0.0067h12zM18.7041,7.2899c0.3922,0.3889 0.3948,1.022 0.0059,1.4142l-8,8.0675c-0.3923,0.3956 -1.0324,0.3943 -1.4231,-0.003l-4,-4.0675c-0.3872,-0.3938 -0.382,-1.0269 0.0118,-1.4142 0.3938,-0.3872 1.0269,-0.382 1.4142,0.0118l3.29,3.3455 7.287,-7.3484c0.3889,-0.3922 1.022,-0.3948 1.4142,-0.0059z", evenOdd = true)))
-    UhIconId.UH_IC_DOWNLOAD_FAILED_24 -> UhIconSpec(viewportSize = 16f, paths = listOf(UhIconPathSpec("M14.742,12.106L9.789,2.2a2,2 0,0 0,-3.578 0l-4.953,9.91A2,2 0,0 0,3.047 15h9.905a2,2 0,0 0,1.79 -2.894zM7,5a1,1 0,0 1,2 0v4a1,1 0,0 1,-2 0zM8,13.25A1.25,1.25 0,1 1,9.25 12,1.25 1.25,0 0,1 8,13.25z")))
+    UhIconId.UH_IC_DOWNLOAD_FAILED_24 -> UhIconSpec(paths = listOf(UhIconPathSpec("M12,3.2A2,2 0,0 1,13.78 4.3L21.05,18.2A2,2 0,0 1,19.28 21.1H4.72A2,2 0,0 1,2.95 18.2L10.22,4.3A2,2 0,0 1,12 3.2ZM11,9.5V14A1,1 0,0 0,13 14V9.5A1,1 0,0 0,11 9.5ZM12,16.5A1.2,1.2 0,1 0,12 18.9A1.2,1.2 0,1 0,12 16.5Z")))
     UhIconId.UH_IC_DOWNLOAD_ONGOING_24 -> UhIconSpec(paths = listOf(UhIconPathSpec("M11,3a1,1 0,1 1,2 0v11.6l4.3,-4.3a1,1 0,1 1,1.4 1.4l-6,6a1,1 0,0 1,-1.4 0l-6,-6a1,1 0,0 1,1.4 -1.4l4.3,4.3V3zM5,21a1,1 0,0 1,1 -1h12a1,1 0,1 1,0 2H6a1,1 0,0 1,-1 -1z")))
     UhIconId.UH_IC_FILE_DOWNLOAD_24 -> UhIconSpec(paths = listOf(UhIconPathSpec("M13,3a1,1 0,1 0,-2 0v11.6l-4.3,-4.3a1,1 0,0 0,-1.4 1.4l6,6a1,1 0,0 0,1.4 0l6,-6a1,1 0,0 0,-1.4 -1.4L13,14.6V3zM5,21a1,1 0,0 1,1 -1h12a1,1 0,1 1,0 2H6a1,1 0,0 1,-1 -1z")))
     UhIconId.UH_IC_CAPTURE_STUDIO_24 -> UhIconSpec(paths = listOf(
@@ -335,6 +335,9 @@ internal fun findUhIconSpecPart2(id: Int): UhIconSpec? = when (id) {
     UhIconId.UH_IC_VIDEO_SUBTITLE_24 -> UhIconSpec(paths = listOf(
         UhIconPathSpec("M4,5.5H20A2,2 0,0 1,22 7.5V16.5A2,2 0,0 1,20 18.5H4A2,2 0,0 1,2 16.5V7.5A2,2 0,0 1,4 5.5Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundJoin = true),
         UhIconPathSpec("M6.5,11.5H10.5M13.5,11.5H17.5M6.5,14.8H13.5M16,14.8H17.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+    ))
+    UhIconId.UH_IC_CHEVRON_DOWN_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M6,9L12,15L18,9", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.1f, roundCap = true, roundJoin = true),
     ))
     else -> null
 }

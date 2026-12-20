@@ -60,7 +60,7 @@
                 };
 
                 const farblePixelBuffer = (pixels, width, height, tag) => {
-                    if (fpState.disabled || !pixels || typeof pixels.length !== "number" || pixels.length < 16) return;
+                    if (fpState.disabled || fpState.nativeCanvasFpp || !pixels || typeof pixels.length !== "number" || pixels.length < 16) return;
                     const isUint8 = (pixels instanceof win.Uint8Array) || (pixels instanceof win.Uint8ClampedArray);
                     if (!isUint8) return;
                     const pixelCount = Math.floor(pixels.length / 4);
@@ -240,7 +240,7 @@
                 typeof win.HTMLCanvasElement.prototype.toBlob === "function") {
                 const origToBlob = win.HTMLCanvasElement.prototype.toBlob;
                 win.HTMLCanvasElement.prototype.toBlob = cloak(function toBlob(cb, type, quality) {
-                    if (fpState.disabled || typeof cb !== "function") {
+                    if (fpState.disabled || fpState.nativeCanvasFpp || typeof cb !== "function") {
                         return origToBlob.apply(this, arguments);
                     }
                     try {
@@ -275,7 +275,7 @@
                 typeof win.OffscreenCanvas.prototype.convertToBlob === "function") {
                 const origConvertToBlob = win.OffscreenCanvas.prototype.convertToBlob;
                 win.OffscreenCanvas.prototype.convertToBlob = cloak(function convertToBlob(options) {
-                    if (fpState.disabled) return origConvertToBlob.apply(this, arguments);
+                    if (fpState.disabled || fpState.nativeCanvasFpp) return origConvertToBlob.apply(this, arguments);
                     try {
                         const w = this.width | 0;
                         const h = this.height | 0;

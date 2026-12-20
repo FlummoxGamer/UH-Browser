@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.BuildConfig
 import app.harvester.companion.R
+import app.harvester.companion.theme.UhIconId
+import app.harvester.companion.theme.uhIconPainter
 import app.harvester.companion.update.UpdateChannel
 import app.harvester.companion.update.UpdateDownloadState
 import app.harvester.companion.update.UpdateManifestInfo
@@ -157,6 +160,7 @@ internal fun HeroUpdateStatusCard(
                     label = deltaLabel,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    iconId = UhIconId.UH_IC_LIGHTNING_24,
                 )
             } else if (hasUpdate && manifest.deltaStatusReason.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -270,6 +274,12 @@ internal fun HeroUpdateStatusCard(
                                         .heightIn(min = 48.dp)
                                         .testTag("update_hero_pause_btn"),
                                 ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_PAUSE_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text("Pause")
                                 }
                                 OutlinedButton(
@@ -280,6 +290,12 @@ internal fun HeroUpdateStatusCard(
                                         .heightIn(min = 48.dp)
                                         .testTag("update_hero_cancel_btn"),
                                 ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_CLOSE_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text("Cancel")
                                 }
                             }
@@ -302,6 +318,12 @@ internal fun HeroUpdateStatusCard(
                                         .heightIn(min = 48.dp)
                                         .testTag("update_hero_resume_btn"),
                                 ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_PLAY_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text("Resume Download")
                                 }
                                 OutlinedButton(
@@ -311,6 +333,12 @@ internal fun HeroUpdateStatusCard(
                                         .heightIn(min = 48.dp)
                                         .testTag("update_hero_cancel_btn"),
                                 ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_CLOSE_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text("Cancel")
                                 }
                             }
@@ -368,6 +396,7 @@ internal fun HeroUpdateStatusCard(
                                     label = "Verified Package",
                                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    iconId = UhIconId.UH_IC_SHIELD_CHECKMARK_24,
                                 )
                             }
                             Spacer(modifier = Modifier.height(14.dp))
@@ -379,6 +408,12 @@ internal fun HeroUpdateStatusCard(
                                     .heightIn(min = 50.dp)
                                     .testTag("update_hero_install_btn"),
                             ) {
+                                Icon(
+                                    painter = uhIconPainter(UhIconId.UH_IC_UPDATE_24),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text("Install Update Now", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -398,6 +433,12 @@ internal fun HeroUpdateStatusCard(
                                             .heightIn(min = 48.dp)
                                             .testTag("update_hero_download_btn"),
                                     ) {
+                                        Icon(
+                                            painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text("Download & Install", fontWeight = FontWeight.SemiBold)
                                     }
                                     OutlinedButton(
@@ -407,6 +448,12 @@ internal fun HeroUpdateStatusCard(
                                             .heightIn(min = 48.dp)
                                             .testTag("update_hero_recheck_btn"),
                                     ) {
+                                        Icon(
+                                            painter = uhIconPainter(UhIconId.UH_IC_RELOAD_24),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text("Refresh")
                                     }
                                 } else {
@@ -418,7 +465,19 @@ internal fun HeroUpdateStatusCard(
                                             .heightIn(min = 48.dp)
                                             .testTag("update_hero_check_btn"),
                                     ) {
-                                        Text("Check for Updates", fontWeight = FontWeight.SemiBold)
+                                        Icon(
+                                            painter = uhIconPainter(
+                                                if (state is UpdateDownloadState.Error) UhIconId.UH_IC_DOWNLOAD_FAILED_24
+                                                else UhIconId.UH_IC_RELOAD_24,
+                                            ),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            if (state is UpdateDownloadState.Error) "Retry Check" else "Check for Updates",
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
                                     }
                                 }
                             }

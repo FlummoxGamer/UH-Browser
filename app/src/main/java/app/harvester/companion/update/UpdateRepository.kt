@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +23,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Slim coordinator for update availability, Smart Delta eligibility, release history,
@@ -70,6 +72,8 @@ internal object UpdateRepository {
 
     private val reconnectCallbackLock = Any()
     private var reconnectCallback: ConnectivityManager.NetworkCallback? = null
+    private val transientRetryCount = AtomicInteger(0)
+    private val maxTransientRetries = 2
 
     fun init(context: Context) {
         val appCtx = context.applicationContext
@@ -163,6 +167,9 @@ internal object UpdateRepository {
         channelOverride: UpdateChannel? = null,
     ) {
         val appCtx = context.applicationContext
+        if (userInitiated) {
+            transientRetryCount.set(0)
+        }
         if (!checkInFlight.compareAndSet(false, true)) {
             if (!userInitiated && UpdatePrefs.isAutoCheckEnabled(appCtx)) {
                 val channel = channelOverride ?: UpdatePrefs.getChannel(appCtx)
@@ -249,6 +256,7 @@ internal object UpdateRepository {
                         else -> rawManifest
                     }
                     if (fetchedManifest != null) {
+                        transientRetryCount.set(0)
                         unregisterReconnectRetry(appCtx)
                         fetchedManifest = UpdateManifestClient.enrichManifestFromReleases(fetchedManifest, fetchedReleases)
                         if (fetchedManifest.apkSizeBytes <= 0L && fetchedManifest.selectedApkUrl.isNotBlank()) {
@@ -288,10 +296,11 @@ internal object UpdateRepository {
                             launchAsyncDeltaEvaluation(appCtx, mergedPreDelta)
                         }
                     } else {
-                        recomputeBadge(appCtx, null)
+                        recomputeBadge(appCtx, _manifest.value)
                         handlePostCheckState(appCtx, null, channel, userInitiated, isDownloadBusy)
                         if (!userInitiated && UpdatePrefs.isAutoCheckEnabled(appCtx)) {
                             registerOneShotReconnectRetry(appCtx)
+                            scheduleTransientRetryIfOnline(appCtx)
                         }
                     }
                 }
@@ -359,6 +368,21 @@ internal object UpdateRepository {
             val cb = reconnectCallback ?: return
             reconnectCallback = null
             runCatching { cm.unregisterNetworkCallback(cb) }
+        }
+    }
+
+    private fun scheduleTransientRetryIfOnline(context: Context) {
+        val attempt = transientRetryCount.incrementAndGet()
+        if (attempt > maxTransientRetries) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork ?: return) ?: return
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return
+        val delayMs = if (attempt == 1) 4_000L else 12_000L
+        scope.launch {
+            delay(delayMs)
+            if (UpdatePrefs.isAutoCheckEnabled(context) && _manifest.value == null) {
+                checkForUpdates(context, userInitiated = false)
+            }
         }
     }
 

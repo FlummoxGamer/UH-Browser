@@ -135,7 +135,13 @@ class UhMediaSessionService : Service() {
 
         serviceScope.launch {
             UhMediaController.state.collect { snapshot ->
-                if (!snapshot.isActive) {
+                val eligible = snapshot.isActive && (
+                    snapshot.isPlaying ||
+                        snapshot.hasUserStartedPlayback ||
+                        snapshot.isNativePlayer ||
+                        snapshot.isInPipMode
+                    )
+                if (!eligible) {
                     teardownNotificationAndStop()
                 } else {
                     renderSnapshot(snapshot)

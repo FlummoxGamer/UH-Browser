@@ -82,18 +82,33 @@ All skills below are sourced directly from maintained open-source GitHub reposit
 | **GeckoView Bridge Safety** | `.agents/skills/geckoview-bridge-safety/SKILL.md` | Project Process Skill | Modifying GeckoView sessions, WebExtension ports, content scripts (`assets/`), dark mode/shield/userscript messaging, or tab lifecycle bindings. |
 | **Web Rendering & Smoothness** | `.agents/skills/web-rendering-perf/SKILL.md` | Project Process Skill | Optimizing 120fps APZ scrolling, WebRender GPU compositing, zero-reflow content scripts, Paint Holding, `SurfaceView` handoffs, and two-tier GPU dark mode. |
 | **Release Regression Guard** | `.agents/skills/release-regression-guard/SKILL.md` | Project Process Skill | Final release gate before version bump: verifying manifest/nav/resource parity, R8 keep rules, brand neutrality, file budget, and zero regressions. |
+| **Privacy-Safe Web Compatibility** | `.agents/skills/privacy-webcompat/SKILL.md` | Mozilla `nsRFPService` / `webcompat` | Fixing site breakage or buffering under strict tracking protection, FPP, or adblocking without weakening global privacy defenses. |
+| **Web Media, DRM, PiP & AudioFocus** | `.agents/skills/web-media-drm-pip/SKILL.md` | MDN/W3C, GeckoView & `maxrave-dev/kotlin-footguns` | HTML5 media, MSE/EME/DRM, MediaSession sync, fullscreen user activation, Web Audio CORS safety, PiP isolation, and AudioFocus ownership. |
+| **Adblock Filter Engine & Scriptlets** | `.agents/skills/adblock-scriptlets-engine/SKILL.md` | `brave/adblock-rust`, `AdguardTeam/Scriptlets` & `uAssets` | Filter parsing, cosmetic CSS, safe scriptlet injection (`set-constant`, `json-prune`), video-ad pruner safety, and `webRequest` caching. |
+| **Browser Networking & Downloads** | `.agents/skills/browser-networking-downloads/SKILL.md` | Mozilla Necko/TRR & `krutikJain/android-agent-skills` | HTTP/3, QUIC, 0-RTT privacy trade-offs, DoH/TRR, parallel streaming limits, resilient OkHttp clients, and resumable range downloads. |
+| **WebExtension Sandboxing & Isolation** | `.agents/skills/webextension-sandbox-isolation/SKILL.md` | `extensiondev/skill` & MDN | MV2/MV3 lifecycles, `all_frames` scoping, content-script vs page-world safety, COOP/COEP/CORS, and Gecko/Chromium API parity. |
+| **Multi-Tab Memory & Battery Lifecycle** | `.agents/skills/tab-memory-battery-lifecycle/SKILL.md` | Android `onTrimMemory` & `maxrave-dev/kotlin-footguns` | Tab sleep/LRU eviction, crash-only resume recovery, `StateFlow` conflation safety, named `Job` cleanup, and foreground service hygiene. |
+| **Strict CI Parity & Static Kotlin Guard** | `.agents/skills/ci-static-kotlin-guard/SKILL.md` | `maxrave-dev/kotlin-footguns` & `krutikJain/android-agent-skills` | Zero-local-APK static verification matching GitHub Actions: shadowing, LUB traps, Compose scopes, SQL safety, and API guards. |
+| **Custom Compose Vector Icons & Motion** | `.agents/skills/compose-vector-icons-ui/SKILL.md` | `maxrave-dev/kotlin-footguns` | Merged `UhIconId` vector design, 20x20 live-area glyph fitting, button clip discipline, monochrome chips, and slide/crossfade motion. |
+| **Touch Arbitration & Overlay Routing** | `.agents/skills/touch-arbitration-overlays/SKILL.md` | Android Input Docs & `maxrave-dev/kotlin-footguns` | Blocking fullscreen gestures behind Compose sheets/menus and webpage DOM overlays, clean `ACTION_CANCEL`, and auto-hide timers. |
+| **In-App Updater & Delta Safety** | `.agents/skills/in-app-updater-safety/SKILL.md` | Android `PackageInstaller` & `krutikJain/android-agent-skills` | Global launch detection, fast cached-manifest sheet, async Smart Delta, SHA-256 + signing checks, and atomic session staging. |
+| **Browser Benchmarks & Budgets** | `.agents/skills/browser-benchmarks-budgets/SKILL.md` | Android Performance & `krutikJain/android-agent-skills` | Cold/warm startup budgets, Macrobenchmark, Baseline Profiles, JankStats frame pacing, and zero-blocking pre-Frame-1 work. |
 
 ---
 
 ## Quick Task Routing Examples
 - **Any new feature (architecture & file budget)**: `compact-modular-architecture` + `compose-state-and-effects` + `android-testing-qa`
 - **Full-project audit / post-refactor bug hunt**: `bug-hunting-audit` + `android-testing-qa` + `release-regression-guard`
-- **Pre-finish batch review / Kotlin safety**: `kotlin-control-flow` + `android-review-checklist` + `verification-before-completion`
+- **Pre-finish batch review / Kotlin safety**: `kotlin-control-flow` + `ci-static-kotlin-guard` + `android-review-checklist` + `verification-before-completion`
 - **Bug fix / build error**: `systematic-debugging` + `kotlin-control-flow` + `android-gotchas`
-- **GeckoView / WebExtension / userscripts / shield bridge**: `geckoview-bridge-safety` + `web-rendering-perf` + `android-security-audit`
-- **New Compose screen, adaptive layout, or toolbar UI**: `compact-modular-architecture` + `compose-state-and-effects` + `adaptive` / `edge-to-edge` / `android-accessibility`
+- **Web media / YouTube / PiP / gestures / fullscreen**: `web-media-drm-pip` + `touch-arbitration-overlays` + `privacy-webcompat` + `adblock-scriptlets-engine`
+- **GeckoView / WebExtension / userscripts / shield bridge**: `geckoview-bridge-safety` + `webextension-sandbox-isolation` + `web-rendering-perf` + `android-security-audit`
+- **Network / HTTP3 / DoH / downloads / updater**: `browser-networking-downloads` + `in-app-updater-safety` + `compose-vector-icons-ui`
+- **New Compose screen, icons, adaptive layout, or toolbar UI**: `compact-modular-architecture` + `compose-vector-icons-ui` + `compose-state-and-effects` + `adaptive` / `edge-to-edge`
+- **Tab sleep / background resume / memory / battery**: `tab-memory-battery-lifecycle` + `browser-benchmarks-budgets` + `anr-audit-and-fix`
 - **QR scanner / camera / back navigation**: `camerax` + `navigation-event` + `edge-to-edge`
-- **Smoothness / lag / dark mode / flicker / low-RAM / R8 fix**: `web-rendering-perf` + `jetpack-compose-performance` + `anr-audit-and-fix` / `r8-analyzer`
+- **Smoothness / lag / dark mode / flicker / low-RAM / R8 fix**: `web-rendering-perf` + `browser-benchmarks-budgets` + `jetpack-compose-performance` + `anr-audit-and-fix` / `r8-analyzer`
 - **Security / privacy / permissions / intents / userscript guard**: `android-permissions-security` + `android-intent-security` + `android-security-audit`
 - **Async state / observers / downloads / storage**: `android-coroutines-flow` + `android-room-offline-cache` + `android-working-discipline`
 - **Modularization / Java-to-Kotlin migration**: `compact-modular-architecture` + `kotlin-api-design` + `kotlin-tooling-java-to-kotlin`
+

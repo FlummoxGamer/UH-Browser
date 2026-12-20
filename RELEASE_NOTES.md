@@ -1,16 +1,12 @@
-## v3.1.7 (Build 278)
+## v3.1.8 (Build 279)
 
-### Cleaner UH Native Player & Organized Tracks Menu
-- **All-in-One Tracks Menu**: Audio tracks, Audio settings, Subtitle tracks, and Subtitle settings now live cleanly under one **Tracks** button with four easy tabs (**Audio**, **Audio Set**, **Subtitle**, and **Sub Set**), showing language, channel layout, and format details right next to each track.
-- **Live Audio & Subtitle Sync**: Fine-tune audio delay, subtitle timing, text color, size, and bottom position live while watching, plus Mono Mix and Dialogue Clarity switches in Equalizer & Audio Boost.
-- **Steady Button Names & Cleaner Layout**: Player buttons keep clear permanent names with compact active state tags instead of changing labels, duplicate menus and the Share button are gone, **Bg Audio** is clearly named, and pop-up status pills sit cleanly near the bottom so center controls stay unobstructed.
+### Better Web Video Playback & Controls
+- **No More Random Media Notifications**: Media controls now appear in your notification shade only after you actually start playing audio or video, instead of showing up on pages with idle or paused clips.
+- **Instant Pause Sync**: Opening Settings or pausing playback updates the media notification right away instead of showing Playing for several seconds.
+- **Smoother Aspect Zoom & First-Tap Fullscreen**: Switching a web video to Fill or Stretch now zooms smoothly without turning the picture black, and tapping the fullscreen button on the floating video toolbar now works on the very first tap.
+- **More Reliable Video Streaming**: Fixed playback errors and heavy buffering on popular video sites while keeping full ad blocking, tracker blocking, and privacy protections turned on.
+- **Safer Overlay Scrolling**: Scrolling inside menus, popups, dialogs, and player sheets over fullscreen video no longer accidentally changes brightness or volume.
 
-### Smoother Swipes, 200% Boost & Webpage Fullscreen Strip
-- **Smooth Swipes & Real 200% Volume Boost**: Swiping vertically on the left or right edge—or pressing your phone's volume buttons past 100%—smoothly adjusts real brightness and speaker-safe 0–200% volume with a slim floating pill bar on both UH Native Player and webpage fullscreen videos.
-- **Collapsible Fullscreen Edge Strip**: Fullscreen webpage videos now show a sleek draggable handle on the right edge that syncs with site controls, auto-collapses when idle, and opens **Aspect**, **Lock**, **Speed & Boost**, **Web Subtitles**, **PiP**, and **Rotate** (toggleable with a live preview in **Settings > Video Options**).
-- **Optional Web Subtitle Style**: Customize webpage subtitle size, color, background, and height globally whenever you turn it on, with a one-tap switch to keep the original style on individual sites.
-
-### Notification Sync, PiP Polish & Live Tab Retention
-- **Instant Media Notification Icon Sync**: Fixed the status bar media icon so it accurately shows pause bars while playing and a play triangle while paused right away.
-- **Tighter Fullscreen, Smooth PiP & Unified Tasks**: System bars re-hide automatically in fullscreen, PiP stays awake while paused without flashing toolbars or breaking layouts, and PiP windows share one clean task in Recents.
-- **No More Unwanted Tab Reloads**: Returning from another app or locking your phone keeps live tabs open right where you left them instead of refreshing them, and **Auto-sleep background tabs** now defaults to **Never** (sleeping only old unused background tabs if your phone runs critically low on memory).
+### Background Update Checks & Refreshed Update Icons
+- **Automatic Startup Update Checks**: UH now checks for updates silently in the background as soon as you open the app—no matter which screen you are on—with automatic retries, a Home menu dot badge, and the update sheet popping up when a new version is ready.
+- **Crisper System Update Icons**: Replaced the old clock-style update icon with a clean circular update arrow across the app and notifications, balanced the warning icon, swapped in a smooth expand chevron, and added clear icons to update buttons, badges, and cards.

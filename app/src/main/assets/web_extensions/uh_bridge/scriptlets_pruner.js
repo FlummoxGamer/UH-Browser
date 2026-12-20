@@ -324,47 +324,106 @@
         if (host !== "youtube.com" && !host.endsWith(".youtube.com")) return;
         videoAdPrunerInstalled = true;
 
-        const AD_KEYS = ["adPlacements", "playerAds", "adSlots", "adBreakHeartbeatParams"];
+        // Keep adBreakHeartbeatParams intact so YouTube's session validator does not trigger playback errors.
+        const AD_KEYS = ["adPlacements", "playerAds", "adSlots"];
+        const PLAYER_JSON_RE = /\/youtubei\/v1\/(?:player|next|reel|browse)|\/get_video_info/i;
+
         const pruneAdJson = (obj) => {
             if (!obj || typeof obj !== "object") return obj;
             for (let i = 0; i < AD_KEYS.length; i++) {
-                if (AD_KEYS[i] in obj) {
-                    if (Array.isArray(obj[AD_KEYS[i]])) obj[AD_KEYS[i]] = [];
-                    else delete obj[AD_KEYS[i]];
+                const key = AD_KEYS[i];
+                if (key in obj) {
+                    if (Array.isArray(obj[key])) obj[key] = [];
+                    else delete obj[key];
                 }
             }
-            if (obj.playerResponse && typeof obj.playerResponse === "object") pruneAdJson(obj.playerResponse);
+            if (obj.playerResponse && typeof obj.playerResponse === "object") {
+                pruneAdJson(obj.playerResponse);
+            }
             return obj;
         };
 
-        try {
-            const origParse = JSON.parse;
-            JSON.parse = function () { return pruneAdJson(origParse.apply(this, arguments)); };
-        } catch (_e) {}
+        // Only prune player JSON responses — never hijack global JSON.parse across the entire origin.
         try {
             if (typeof Response !== "undefined" && Response.prototype && Response.prototype.json) {
                 const origJson = Response.prototype.json;
-                Response.prototype.json = function () { return origJson.apply(this, arguments).then(pruneAdJson); };
+                Response.prototype.json = function () {
+                    const url = String((this && this.url) || "");
+                    if (!PLAYER_JSON_RE.test(url)) {
+                        return origJson.apply(this, arguments);
+                    }
+                    return origJson.apply(this, arguments).then((data) => {
+                        try { return pruneAdJson(data); } catch (_e) { return data; }
+                    });
+                };
             }
         } catch (_e) {}
+
         try {
             let playerResp = window.ytInitialPlayerResponse;
             if (playerResp) pruneAdJson(playerResp);
             Object.defineProperty(window, "ytInitialPlayerResponse", {
                 configurable: true,
                 get() { return playerResp; },
-                set(v) { playerResp = pruneAdJson(v); }
+                set(v) {
+                    try { playerResp = pruneAdJson(v); } catch (_e) { playerResp = v; }
+                }
             });
         } catch (_e) {}
+
+        // Safe multi-signal ad handler: clicks skip buttons, temporarily mutes/speeds confirmed ads,
+        // and restores user mute & playbackRate immediately once the ad ends (zero duration-seek errors).
         try {
+            let savedMuteState = null;
+            let savedRateState = null;
+            let activeAdMuteApplied = false;
+
+            const isConfirmedAdPlaying = (player) => {
+                if (!player || !player.classList || !player.classList.contains("ad-showing")) return false;
+                return Boolean(
+                    player.classList.contains("ad-interrupting") ||
+                    player.querySelector(".ytp-ad-player-overlay, .ytp-ad-text, .ytp-ad-preview-container, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button")
+                );
+            };
+
+            const restoreAfterAd = (video) => {
+                if (!activeAdMuteApplied) return;
+                activeAdMuteApplied = false;
+                if (video) {
+                    try {
+                        if (savedMuteState !== null) video.muted = savedMuteState;
+                        if (savedRateState !== null && isFinite(savedRateState) && savedRateState > 0) {
+                            video.playbackRate = savedRateState;
+                        }
+                    } catch (_e) {}
+                }
+                savedMuteState = null;
+                savedRateState = null;
+            };
+
             setInterval(() => {
-                const player = document.querySelector(".html5-video-player.ad-showing");
-                if (!player) return;
+                const player = document.querySelector(".html5-video-player");
+                const video = player ? player.querySelector("video") : null;
+                if (!isConfirmedAdPlaying(player)) {
+                    restoreAfterAd(video);
+                    return;
+                }
                 const skipBtn = document.querySelector(".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button");
-                if (skipBtn) { try { skipBtn.click(); } catch (_e) {} }
-                const video = player.querySelector("video");
-                if (video && isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.2) {
-                    try { video.muted = true; video.currentTime = video.duration; } catch (_e) {}
+                if (skipBtn && skipBtn.offsetParent !== null) {
+                    try { skipBtn.click(); } catch (_e) {}
+                }
+                if (video && !video.error && video.readyState >= 2) {
+                    if (!activeAdMuteApplied) {
+                        savedMuteState = Boolean(video.muted);
+                        savedRateState = isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1;
+                        activeAdMuteApplied = true;
+                    }
+                    try {
+                        video.muted = true;
+                        if (isFinite(video.duration) && video.duration > 0 && video.duration <= 180 && video.playbackRate < 4) {
+                            video.playbackRate = 4;
+                        }
+                    } catch (_e) {}
                 }
             }, 600);
         } catch (_e) {}

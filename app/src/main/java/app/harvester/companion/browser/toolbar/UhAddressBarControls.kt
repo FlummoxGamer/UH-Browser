@@ -14,6 +14,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -229,13 +231,25 @@ internal fun UhAddressBarTrailingActions(
                 onQuickCloseAllTabs = onQuickCloseAllTabs,
             )
 
+            val showUpdateBadge by app.harvester.companion.update.UpdateRepository.updateBadgeVisible.collectAsState()
             IconButton(onClick = onMenuClick, modifier = Modifier.size(width = 40.dp, height = 48.dp)) {
-                Icon(
-                    painter = uhIconPainter(id = UhIconId.IC_MENU),
-                    contentDescription = "Menu",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painter = uhIconPainter(id = UhIconId.IC_MENU),
+                        contentDescription = "Menu",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    if (showUpdateBadge) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                }
             }
         }
     }

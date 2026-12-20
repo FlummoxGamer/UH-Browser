@@ -188,6 +188,7 @@ object UhIconId {
     const val UH_IC_VIDEO_AB_LOOP_24 = -1169
     const val UH_IC_VIDEO_ROTATE_24 = -1170
     const val UH_IC_VIDEO_SUBTITLE_24 = -1171
+    const val UH_IC_CHEVRON_DOWN_24 = -1172
 }
 
 // --- Section: UhIconPainter ---

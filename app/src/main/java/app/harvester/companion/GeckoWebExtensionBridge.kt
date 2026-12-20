@@ -571,6 +571,12 @@ object GeckoWebExtensionBridge {
                 UhMediaController.onWebMediaState(json)
                 return GeckoResult.fromValue(true)
             }
+            if (type == "WEB_OVERLAY_TOUCH") {
+                app.harvester.companion.media.UhWebFullscreenGestureController.setWebOverlayTouchActive(
+                    json.optBoolean("active", false),
+                )
+                return GeckoResult.fromValue(true)
+            }
             if (type == "PIP_ISOLATION_ACK") {
                 UhMediaController.onPipIsolationAck()
                 return GeckoResult.fromValue(true)

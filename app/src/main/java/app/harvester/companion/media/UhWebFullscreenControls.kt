@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.HomeActivity
 import app.harvester.companion.SettingsPrefs
+import app.harvester.companion.browser.BrowserOverlayTracker
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import kotlinx.coroutines.delay
@@ -128,7 +129,29 @@ object UhWebFullscreenGestureController {
     private var horizBaseMs = 0L
     private var horizTargetMs = 0L
 
+    @Volatile
+    private var webOverlayTouchActive = false
+
+    @Volatile
+    private var composeFsOverlayActive = false
+
+    fun setWebOverlayTouchActive(active: Boolean) {
+        webOverlayTouchActive = active
+        if (active && (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching)) {
+            resetGestureState(restoreBoost = true, clearLock = false)
+        }
+    }
+
+    fun setComposeFsOverlayActive(active: Boolean) {
+        composeFsOverlayActive = active
+        if (active && (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching)) {
+            resetGestureState(restoreBoost = true, clearLock = false)
+        }
+    }
+
     fun onFullscreenExited() {
+        webOverlayTouchActive = false
+        composeFsOverlayActive = false
         resetGestureState(restoreBoost = true, clearLock = true)
     }
 
@@ -223,6 +246,21 @@ object UhWebFullscreenGestureController {
 
         // While Touch Lock is active, Compose's full-screen shield handles all taps & unlock UI.
         if (_hudState.value.isTouchLocked) {
+            return false
+        }
+
+        // Strict overlay priority: never trigger brightness/volume/seek/pinch/hold gestures
+        // when any Compose sheet/dialog/menu, expanded fullscreen strip, or webpage DOM popup is active.
+        val overlayActive = BrowserOverlayTracker.hasBlockingOverlay.value ||
+            composeFsOverlayActive ||
+            webOverlayTouchActive
+        if (overlayActive) {
+            if (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching) {
+                resetGestureState(restoreBoost = true, clearLock = false)
+            }
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                webOverlayTouchActive = false
+            }
             return false
         }
 
@@ -621,8 +659,14 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
 
     val controlsVisible = hud.quickPillVisible || media.playerControlsVisible || !media.isPlaying || stripExpanded || speedMenuOpen
 
-    LaunchedEffect(hud.quickPillVisible, hud.quickPillPokeSeq, stripExpanded, speedMenuOpen, hud.isTouchLocked) {
-        if (!hud.isTouchLocked && !speedMenuOpen && (hud.quickPillVisible || stripExpanded)) {
+    LaunchedEffect(stripExpanded, speedMenuOpen, showSubtitleSheet) {
+        UhWebFullscreenGestureController.setComposeFsOverlayActive(
+            stripExpanded || speedMenuOpen || showSubtitleSheet,
+        )
+    }
+
+    LaunchedEffect(hud.quickPillVisible, hud.quickPillPokeSeq, stripExpanded, speedMenuOpen, showSubtitleSheet, hud.isTouchLocked) {
+        if (!hud.isTouchLocked && !speedMenuOpen && !showSubtitleSheet && (hud.quickPillVisible || stripExpanded)) {
             delay(4_000L)
             stripExpanded = false
             UhWebFullscreenGestureController.hideQuickPill()

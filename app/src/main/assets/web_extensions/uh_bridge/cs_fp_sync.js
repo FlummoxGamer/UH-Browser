@@ -67,7 +67,9 @@
             originBase,
             sessionKey,
             seed: computeSeed(sessionKey, originBase),
-            disabled: cfg.paused === true || cfg.antiFingerprint === false
+            disabled: cfg.paused === true || cfg.antiFingerprint === false,
+            // GeckoView enables native C++ +CanvasRandomization whenever anti-fingerprinting is on.
+            nativeCanvasFpp: cfg.paused !== true && cfg.antiFingerprint !== false
         };
         S.fpState = fpState;
 
@@ -129,8 +131,10 @@
                 if (!d || typeof d !== "object") return;
                 if (d.paused === true || d.antiFingerprint === false) {
                     fpState.disabled = true;
+                    fpState.nativeCanvasFpp = false;
                 } else {
                     fpState.disabled = false;
+                    fpState.nativeCanvasFpp = true;
                     let seedChanged = false;
                     if (d.fpSessionSalt && d.fpSessionSalt !== fpState.sessionKey) {
                         fpState.sessionKey = d.fpSessionSalt;
@@ -206,7 +210,8 @@
                 originBase,
                 sessionKey,
                 seed: utils.fnv1a(`${sessionKey}|${originBase}`),
-                disabled: cfg.paused === true || cfg.antiFingerprint === false
+                disabled: cfg.paused === true || cfg.antiFingerprint === false,
+                nativeCanvasFpp: cfg.paused !== true && cfg.antiFingerprint !== false
             };
 
             if (!xrayStateRef.disabled) {
@@ -260,8 +265,10 @@
         if (xrayStateRef && xrayUtilsRef) {
             if (dynCfg.paused === true || dynCfg.antiFingerprint === false) {
                 xrayStateRef.disabled = true;
+                xrayStateRef.nativeCanvasFpp = false;
             } else {
                 xrayStateRef.disabled = false;
+                xrayStateRef.nativeCanvasFpp = true;
                 let changed = false;
                 if (dynCfg.fpSessionSalt && dynCfg.fpSessionSalt !== xrayStateRef.sessionKey) {
                     xrayStateRef.sessionKey = dynCfg.fpSessionSalt;

@@ -178,6 +178,7 @@ internal fun UpdateAvailableBottomSheet(
                     label = deltaLabel,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    iconId = UhIconId.UH_IC_LIGHTNING_24,
                 )
             } else if (manifest.deltaStatusReason.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -340,6 +341,12 @@ internal fun UpdateAvailableBottomSheet(
                                         .heightIn(min = 48.dp)
                                         .testTag("update_sheet_resume_btn"),
                                 ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_PLAY_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text("Resume Now")
                                 }
                                 OutlinedButton(
@@ -347,6 +354,12 @@ internal fun UpdateAvailableBottomSheet(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_CLOSE_24),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text("Cancel")
                                 }
                             }
@@ -430,6 +443,12 @@ internal fun UpdateAvailableBottomSheet(
                                 .heightIn(min = 50.dp)
                                 .testTag("update_sheet_install_btn"),
                         ) {
+                            Icon(
+                                painter = uhIconPainter(UhIconId.UH_IC_UPDATE_24),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text("Install Update Now", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -437,11 +456,22 @@ internal fun UpdateAvailableBottomSheet(
                     else -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (state is UpdateDownloadState.Error) {
-                                Text(
-                                    text = state.message,
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontSize = 12.sp,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_DOWNLOAD_FAILED_24),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = state.message,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontSize = 12.sp,
+                                    )
+                                }
                             }
                             Button(
                                 onClick = {
@@ -460,6 +490,12 @@ internal fun UpdateAvailableBottomSheet(
                                     .heightIn(min = 50.dp)
                                     .testTag("update_sheet_download_btn"),
                             ) {
+                                Icon(
+                                    painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text("Download & Install", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }

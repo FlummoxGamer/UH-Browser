@@ -1,0 +1,33 @@
+---
+name: ci-static-kotlin-guard
+description: Zero-local-APK CI parity and strict static Kotlin/Compose/JS/XML verification matching GitHub Actions Gradle builds. Load before finishing any Kotlin, Compose, JavaScript, or manifest change when native APK packaging is skipped.
+---
+
+# Strict CI Parity & Static Kotlin Verification
+
+> **Sources**: `maxrave-dev/kotlin-footguns` (`footgun-scan`), `krutikJain/android-agent-skills` (`android-ci-cd-release-playstore`), and Kotlin 2.x K2 compiler safety rules.
+
+## 1. Never Package APKs Locally; Keep Repo Clean
+- Never run `:app:assemble*` or `:app:bundle*`, and never leave `.gradle/`, `.kotlin/`, `build/`, `app/build/`, or keystores in the repo.
+- Run out-of-tree compile verification (`:app:compileDevDebugKotlin`) only when the environment supports it cleanly; if compilation is blocked or times out once due to sandbox limits, switch immediately to exhaustive static verification below and report clearly.
+
+## 2. Kotlin K2 & Footgun Detector Sweep
+- **Shadowing & qualifier collisions**: Never write fully qualified references like `app.harvester.companion.Foo` inside a scope that declares a local `val app = ...` — import symbols at top level instead.
+- **Expression-form LUB traps**: Never put a `while`/`for` loop inside `return try { ... } catch { ... }` or `return if/when` — loops evaluate to `Unit`, producing `LUB(Unit, T) = Any`.
+- **Unbounded retry / hot loops**: Never write `while (true)`/`while (isActive)` reconnect/polling loops without `delay(...)` or backoff; avoid `.retry()` with no bound.
+- **SQL & Room safety**: Avoid `NOT IN (SELECT ...)` without `NOT NULL`, unescaped `LIKE '%$var%'`, and string-interpolated `execSQL(...)`.
+- **Coroutines & jobs**: Cancel any stored `var xJob: Job?` before relaunching; never use `runBlocking` on UI/main threads; always rethrow `CancellationException` inside `suspend` catches.
+- **Exact signatures & overrides**: Grep every modified caller/override across `app/src/main/java/` to confirm parameter names, defaults, visibility (`internal`/`private`), and nullability (`String` vs `String?`).
+
+## 3. Compose, Manifest & Non-Kotlin Checks
+- **Compose scope checks**: Verify `.clip(shape)` precedes `.clickable()`, `pointerInput(Unit)` does not capture stale changing lambdas/state, `WindowInsets(0)` is only used when a parent actually consumed insets, and `DropdownMenu` children use `fillMaxWidth()` (never `fillMaxSize()`).
+- **API-level guards**: Guard every Android API 27–36 call for `minSdk = 26`.
+- **Non-Kotlin verification**: Run `node --check` on every modified `.js` file and parse every modified `.xml` file with `xml.etree.ElementTree`.
+- **R8 & release hygiene**: Verify reflection-invoked methods/classes remain protected in `proguard-rules.pro`.
+
+## 4. Anti-Downgrade & Parity Checklist
+- [ ] Confirm zero build artifacts exist inside the repository root or `app/`.
+- [ ] Confirm zero local `val` names shadow package prefixes on qualified expressions.
+- [ ] Confirm every referenced import, `UhIconId`, `SettingsPrefs` key, and `R.*` resource exists.
+- [ ] Confirm every modified `.js` passes `node --check` and every `.xml` parses cleanly.
+- [ ] Confirm `versionCode`/`versionName` and release notes are updated consistently when shipping a batch.

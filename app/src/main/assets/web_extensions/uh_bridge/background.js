@@ -179,6 +179,7 @@
                 pageUrl: message.pageUrl || "",
                 streamUrl: message.streamUrl || "",
                 playing: message.playing === true,
+                hasUserStartedPlayback: message.hasUserStartedPlayback === true,
                 muted: message.muted === true,
                 audioOnly: message.audioOnly === true,
                 isScrolling: message.isScrolling === true,
@@ -198,6 +199,13 @@
                 videoHeight: Number(message.videoHeight) || 0,
                 subtitles: Array.isArray(message.subtitles) ? message.subtitles : [],
                 audioTracks: Array.isArray(message.audioTracks) ? message.audioTracks : []
+            }).catch(() => {});
+            return Promise.resolve(true);
+        }
+        if (message.type === "UH_WEB_OVERLAY_TOUCH") {
+            api.runtime.sendNativeMessage("uhApp", {
+                type: "WEB_OVERLAY_TOUCH",
+                active: message.active === true
             }).catch(() => {});
             return Promise.resolve(true);
         }

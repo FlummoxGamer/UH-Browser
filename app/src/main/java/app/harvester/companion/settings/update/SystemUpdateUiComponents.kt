@@ -71,6 +71,13 @@ internal fun ExpandableChangelogCard(manifest: UpdateManifestInfo?) {
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(
+                painter = uhIconPainter(UhIconId.UH_IC_INFO_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = titleVer,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -79,11 +86,11 @@ internal fun ExpandableChangelogCard(manifest: UpdateManifestInfo?) {
                 modifier = Modifier.weight(1f),
             )
             Icon(
-                painter = uhIconPainter(UhIconId.IC_TRIANGLE_DOWN),
+                painter = uhIconPainter(UhIconId.UH_IC_CHEVRON_DOWN_24),
                 contentDescription = if (expanded) "Collapse changelog" else "Expand changelog",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .size(18.dp)
+                    .size(20.dp)
                     .rotate(if (expanded) 180f else 0f),
             )
         }
@@ -234,6 +241,7 @@ internal fun UpdateBadgePill(
     label: String,
     containerColor: Color,
     contentColor: Color,
+    iconId: Int? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -241,9 +249,17 @@ internal fun UpdateBadgePill(
             .clip(RoundedCornerShape(999.dp))
             .background(containerColor)
             .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (iconId != null) {
+            Icon(
+                painter = uhIconPainter(iconId),
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(13.dp),
+            )
+        }
         Text(
             text = label,
             color = contentColor,

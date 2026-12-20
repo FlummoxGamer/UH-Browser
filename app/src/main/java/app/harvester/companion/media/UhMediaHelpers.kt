@@ -262,6 +262,7 @@ internal data class WebMediaCache(
     val pageUrl: String = "",
     val streamUrl: String = "",
     val playing: Boolean = false,
+    val hasUserStartedPlayback: Boolean = false,
     val muted: Boolean = false,
     val audioOnly: Boolean = false,
     val isScrolling: Boolean = false,
@@ -310,6 +311,9 @@ internal object UhMediaStateReconciler {
         val webFresh = web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
         val isPlaying = when {
             optimisticPlayState != null && (nowMs - optimisticAtMs) <= 1_800L -> optimisticPlayState
+            // Always trust engine pause immediately so opening in-app Settings or losing audio focus
+            // updates the media notification instantaneously without waiting for the 8s web cache TTL.
+            geckoPaused -> false
             webFresh -> web.playing
             else -> geckoPlaying
         }
@@ -375,6 +379,7 @@ internal object UhMediaStateReconciler {
             artworkBitmap = cachedArt,
             isPrivate = isPrivate,
             isPlaying = isPlaying,
+            hasUserStartedPlayback = isPlaying || web.hasUserStartedPlayback || geckoPlaying,
             isMuted = web.muted,
             audioOnly = web.audioOnly,
             isScrolling = web.isScrolling,
@@ -428,6 +433,7 @@ internal object UhMediaStateReconciler {
             artworkBitmap = cachedArt,
             isPrivate = isPrivate,
             isPlaying = web.playing,
+            hasUserStartedPlayback = web.playing || web.hasUserStartedPlayback,
             isMuted = web.muted,
             audioOnly = web.audioOnly,
             isScrolling = web.isScrolling,
