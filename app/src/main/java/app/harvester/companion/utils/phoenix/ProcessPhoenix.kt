@@ -2,7 +2,6 @@ package app.harvester.companion.utils.phoenix
 
 import android.app.Activity
 import android.app.ActivityManager
-import android.app.IntentService
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,6 +10,7 @@ import android.content.Intent.FLAG_ACTIVITY_NEW_TASK
 import android.content.pm.PackageManager.FEATURE_LEANBACK
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.os.Process
 import android.os.StrictMode
 import java.util.ArrayList
@@ -122,12 +122,22 @@ class PhoenixActivity : Activity() {
     }
 }
 
-@Suppress("DEPRECATION")
-class PhoenixService : IntentService("PhoenixService") {
+class PhoenixService : Service() {
 
-    override fun onHandleIntent(intent: Intent?) {
-        if (intent == null) return
+    override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        Thread({
+            handleRestartIntent(intent)
+        }, "PhoenixService").start()
+        return START_NOT_STICKY
+    }
+
+    private fun handleRestartIntent(intent: Intent) {
         val mainPid = intent.getIntExtra(ProcessPhoenix.KEY_MAIN_PROCESS_PID, -1)
         if (mainPid > 0) {
             Process.killProcess(mainPid)

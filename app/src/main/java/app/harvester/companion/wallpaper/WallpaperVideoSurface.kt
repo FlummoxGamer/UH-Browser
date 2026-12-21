@@ -248,10 +248,6 @@ fun WallpaperVideoSurface(
 private fun resolveDisplayAspect(videoSize: VideoSize): Float {
     if (videoSize.width <= 0 || videoSize.height <= 0) return 0f
     val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) videoSize.pixelWidthHeightRatio else 1f
-    val rotated = (videoSize.unappliedRotationDegrees % 180) != 0
-    return if (rotated) {
-        videoSize.height.toFloat() / (videoSize.width.toFloat() * pixelRatio)
-    } else {
-        (videoSize.width.toFloat() * pixelRatio) / videoSize.height.toFloat()
-    }
+    // Media3 already accounts for video rotation in VideoSize width/height.
+    return (videoSize.width.toFloat() * pixelRatio) / videoSize.height.toFloat()
 }

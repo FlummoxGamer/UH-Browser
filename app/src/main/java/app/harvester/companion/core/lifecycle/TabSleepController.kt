@@ -230,8 +230,15 @@ internal class TabSleepController(
 
     fun handleTrimMemory(level: Int, startedActivities: Int) {
         val isUiHidden = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        val isSevereBgTrim = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-        val isModerateBgTrim = level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        @Suppress("DEPRECATION")
+        val isSevereBgTrim = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        @Suppress("DEPRECATION")
+        val isModerateBgTrim = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+        } else {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        }
         @Suppress("DEPRECATION")
         val isCriticalRunningTrim = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL

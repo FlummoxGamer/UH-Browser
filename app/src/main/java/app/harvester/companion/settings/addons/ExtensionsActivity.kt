@@ -298,7 +298,7 @@ class ExtensionsActivity : AppCompatActivity() {
                                         action != null &&
                                         action.enabled != false
                                     if (canRunPopup) {
-                                        action?.onClick?.invoke()
+                                        action.onClick?.invoke()
                                     } else {
                                         selectedInstalledId = item.id
                                     }
