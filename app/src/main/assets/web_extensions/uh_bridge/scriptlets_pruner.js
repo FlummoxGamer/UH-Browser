@@ -71,13 +71,35 @@
         if (S.isVerificationChallengePage && S.isVerificationChallengePage()) return;
         bgPlayInstalled = true;
         try {
+            let lastActiveMediaTs = 0;
+            const markMediaActive = (ev) => {
+                try {
+                    const t = ev && ev.target;
+                    if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO") && !t.ended) {
+                        lastActiveMediaTs = Date.now();
+                    }
+                } catch (_e) {}
+            };
+            document.addEventListener("playing", markMediaActive, true);
+            document.addEventListener("play", markMediaActive, true);
+            document.addEventListener("waiting", markMediaActive, true);
+            document.addEventListener("seeking", markMediaActive, true);
+
             const hasActivePlayback = () => {
                 try {
                     if (document.documentElement && document.documentElement.classList.contains("__uh_pip_active")) return true;
                     const media = document.querySelectorAll("video, audio");
+                    const now = Date.now();
                     for (let i = 0; i < media.length; i++) {
                         const m = media[i];
-                        if (m && !m.paused && !m.ended) return true;
+                        if (!m || m.ended) continue;
+                        if (!m.paused) {
+                            lastActiveMediaTs = now;
+                            return true;
+                        }
+                        if (m.readyState >= 1 && (now - lastActiveMediaTs) <= 4500) {
+                            return true;
+                        }
                     }
                 } catch (_e) {}
                 return false;
@@ -325,7 +347,7 @@
         videoAdPrunerInstalled = true;
 
         // Keep adBreakHeartbeatParams intact so YouTube's session validator does not trigger playback errors.
-        const AD_KEYS = ["adPlacements", "playerAds", "adSlots"];
+        const AD_KEYS = ["adPlacements", "playerAds", "adSlots", "adBreaks"];
         const PLAYER_JSON_RE = /\/youtubei\/v1\/(?:player|next|reel|browse)|\/get_video_info/i;
 
         const pruneAdJson = (obj) => {
@@ -408,7 +430,9 @@
                     restoreAfterAd(video);
                     return;
                 }
-                const skipBtn = document.querySelector(".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button");
+                const skipBtn = document.querySelector(
+                    ".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytm-ad-skip-button, button[class*='skip-ad']"
+                );
                 if (skipBtn && skipBtn.offsetParent !== null) {
                     try { skipBtn.click(); } catch (_e) {}
                 }
@@ -425,7 +449,7 @@
                         }
                     } catch (_e) {}
                 }
-            }, 600);
+            }, 300);
         } catch (_e) {}
     }
 

@@ -86,12 +86,17 @@ internal data class ResolvedPlayerSource(
     val syncBackOnClose: Boolean,
     val isPrivate: Boolean,
     val autoEnterPip: Boolean,
+    val isAudioOnly: Boolean = false,
 )
 
 // --- Section: PlayerIntentAndPipHelpers ---
 
 internal object UhVideoPlayerIntentHelper {
     private val ALLOWED_SCHEMES = setOf("content", "file", "http", "https")
+    private val AUDIO_EXTENSIONS = setOf(
+        "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav",
+        "weba", "amr", "mka", "wma", "mid", "midi",
+    )
 
     fun resolveFromIntent(intent: Intent?): ResolvedPlayerSource? {
         if (intent == null) return null
@@ -110,6 +115,13 @@ internal object UhVideoPlayerIntentHelper {
         val quickTitle = explicitTitle.ifBlank {
             rawUri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
         }.ifBlank { "UH Player" }
+        val mimeLower = intent.type?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val titleExt = explicitTitle.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val pathExt = rawUri.lastPathSegment?.substringBefore('?')?.substringAfterLast('.', "")
+            ?.lowercase(Locale.ROOT).orEmpty()
+        val isAudioOnly = mimeLower.startsWith("audio/") ||
+            titleExt in AUDIO_EXTENSIONS ||
+            pathExt in AUDIO_EXTENSIONS
         return ResolvedPlayerSource(
             uri = rawUri,
             sourceKey = rawUri.toString(),
@@ -121,7 +133,8 @@ internal object UhVideoPlayerIntentHelper {
             startPositionMs = intent.getLongExtra(UhVideoPlayerActivity.EXTRA_START_POS_MS, 0L).coerceAtLeast(0L),
             syncBackOnClose = intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_SYNC_BACK_ON_CLOSE, false),
             isPrivate = intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_IS_PRIVATE, false),
-            autoEnterPip = intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_AUTO_ENTER_PIP, false),
+            autoEnterPip = if (isAudioOnly) false else intent.getBooleanExtra(UhVideoPlayerActivity.EXTRA_AUTO_ENTER_PIP, false),
+            isAudioOnly = isAudioOnly,
         )
     }
 

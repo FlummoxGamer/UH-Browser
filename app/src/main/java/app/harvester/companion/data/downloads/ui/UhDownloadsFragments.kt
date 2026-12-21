@@ -79,57 +79,29 @@ fun UhDownloadsRouteScreen(
     )
 }
 
-private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "avi", "3gp", "ts", "flv")
-
-private fun isVideoDownload(item: UhFileItem): Boolean {
-    val mime = item.contentType?.trim()?.lowercase().orEmpty()
-    if (mime.startsWith("video/")) return true
-    val ext = item.fileName?.substringAfterLast('.', "")?.lowercase().orEmpty()
-    return ext in VIDEO_EXTENSIONS
-}
-
 private fun openDownloadItem(ctx: Context, item: UhFileItem) {
-    val isVideo = isVideoDownload(item)
-
-    if (item.directoryPath.startsWith("content://")) {
-        val safUri = DownloadLocationResolver.findSafFileUri(ctx, item.directoryPath, item.fileName)
-        if (safUri != null) {
-            if (isVideo) {
-                app.harvester.companion.media.UhVideoPlayerActivity.launchLocalUri(
-                    context = ctx,
-                    uri = safUri,
-                    title = item.fileName ?: "Video",
-                )
-                return
+    val fileName = item.fileName.orEmpty()
+    val uri = app.harvester.companion.core.downloads.UhDownloadFileRouter.resolveUri(
+        context = ctx,
+        directoryPath = item.directoryPath,
+        fileName = fileName,
+    )
+    if (uri != null) {
+        val (routedIntent, target) = app.harvester.companion.core.downloads.UhDownloadFileRouter.buildRoutedIntent(
+            context = ctx,
+            uri = uri,
+            fileName = fileName,
+            rawContentType = item.contentType,
+        )
+        try {
+            if (target == app.harvester.companion.core.downloads.UhDownloadFileRouter.Target.EXTERNAL) {
+                ctx.startActivity(Intent.createChooser(routedIntent, fileName.ifBlank { "Open file" }))
+            } else {
+                ctx.startActivity(routedIntent)
             }
-            try {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(safUri, item.contentType ?: "*/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                ctx.startActivity(Intent.createChooser(intent, item.fileName ?: "Open file"))
-                return
-            } catch (e: Exception) {
-                UHLog.throwable("download_error", "Failed opening SAF download item ${item.fileName}", e)
-            }
-        } else {
-            UHLog.w("download_warn", "Could not locate SAF download item: ${item.fileName}")
-        }
-    }
-
-    if (isVideo && !item.fileName.isNullOrBlank()) {
-        val dir = item.directoryPath.ifBlank { DownloadLocationResolver.resolveTargetDirectory(ctx.applicationContext) }
-        val file = java.io.File(dir, item.fileName)
-        if (file.exists() && file.isFile) {
-            val uri = runCatching {
-                androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-            }.getOrElse { android.net.Uri.fromFile(file) }
-            app.harvester.companion.media.UhVideoPlayerActivity.launchLocalUri(
-                context = ctx,
-                uri = uri,
-                title = item.fileName,
-            )
             return
+        } catch (e: Exception) {
+            UHLog.throwable("download_error", "Failed opening download item $fileName", e)
         }
     }
 

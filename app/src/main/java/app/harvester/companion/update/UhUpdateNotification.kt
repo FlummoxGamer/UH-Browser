@@ -267,7 +267,11 @@ internal object UhUpdateNotification {
         val title = "Updated to v$versionName"
         val body = "UH Browser is up to date. Tap to open."
         val openHomeIntent = Intent(context.applicationContext, app.harvester.companion.HomeActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
         }
         val openPi = PendingIntent.getActivity(
             context.applicationContext,

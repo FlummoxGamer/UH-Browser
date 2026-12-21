@@ -41,9 +41,11 @@ data class NormalizedVideoRect(
 data class UhDetectedStream(
     val url: String,
     val kind: String, // "video" | "hls" | "dash" | "audio"
+    val tabId: String = "",
     val pageUrl: String = "",
     val referer: String = "",
     val mime: String = "",
+    val itag: String = "",
     val contentLength: Long = 0L,
     val headers: Map<String, String> = emptyMap(),
     val detectedAtMs: Long = System.currentTimeMillis(),
@@ -59,6 +61,8 @@ data class UhMediaSnapshot(
     val artworkBitmap: Bitmap? = null,
     val isPrivate: Boolean = false,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val errorMessage: String = "",
     val hasUserStartedPlayback: Boolean = false,
     val isMuted: Boolean = false,
     val audioOnly: Boolean = false,
@@ -107,6 +111,7 @@ object UhMediaController {
 
     private val initialized = AtomicBoolean(false)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -131,10 +136,12 @@ object UhMediaController {
     private var nativeBridge: UhNativePlayerBridge? = null
 
     private val streamLock = Any()
-    private val recentStreams = ArrayList<UhDetectedStream>(16)
+    private val recentStreams = ArrayList<UhDetectedStream>(24)
     private val recentSubtitles = ArrayList<String>(12)
     @Volatile
     private var lastStreamPageHost: String = ""
+    @Volatile
+    private var lastStreamTabId: String = ""
 
     @Volatile
     private var optimisticPlayState: Boolean? = null
@@ -173,7 +180,7 @@ object UhMediaController {
         appContext = ctx.applicationContext
         storeRef = store
 
-        ioScope.launch {
+        mainScope.launch {
             store.stateFlow.collect { browserState ->
                 if (nativeBridge != null) return@collect
                 val tabs = browserState.tabs
@@ -224,10 +231,13 @@ object UhMediaController {
         isPrivate: Boolean = false,
         isMuted: Boolean = false,
         aspectMode: String = "fit",
+        isBuffering: Boolean = false,
+        errorMessage: String = "",
+        hasVideo: Boolean = true,
     ) {
         if (nativeBridge == null) return
         val cleanTitle = if (isPrivate) "Private Media" else title.ifBlank { "UH Player" }
-        val cleanArtist = if (isPrivate) "Private Browsing" else "UH Native Player"
+        val cleanArtist = if (isPrivate) "Private Browsing" else if (hasVideo) "UH Native Player" else "UH Audio Player"
         val prev = _state.value
         val preservedArtwork = if (!isPrivate && prev.artworkBitmap != null && !prev.artworkBitmap.isRecycled &&
             (prev.isNativePlayer || prev.title == cleanTitle)
@@ -247,11 +257,13 @@ object UhMediaController {
                 artworkBitmap = preservedArtwork,
                 isPrivate = isPrivate,
                 isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                errorMessage = errorMessage,
                 hasUserStartedPlayback = true,
                 isMuted = isMuted,
                 isActive = true,
                 isNativePlayer = true,
-                hasVideo = true,
+                hasVideo = hasVideo,
                 durationMs = durationMs.coerceAtLeast(0L),
                 positionMs = positionMs.coerceAtLeast(0L),
                 playbackRate = playbackRate.coerceIn(0.25f, 4.0f),
@@ -286,6 +298,9 @@ object UhMediaController {
         val pageUrl = json.optString("pageUrl", "").trim()
         val referer = json.optString("referer", "").trim()
         val mime = json.optString("mime", "").trim()
+        val itag = json.optString("itag", "").trim()
+        val rawTabId = json.optInt("tabId", -1).takeIf { it >= 0 }?.toString().orEmpty()
+        val streamTabKey = rawTabId.ifBlank { activeTabId }
         val contentLength = json.optLong("contentLength", 0L).coerceAtLeast(0L)
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         val hdrsObj = json.optJSONObject("headers")
@@ -304,11 +319,17 @@ object UhMediaController {
         val pageHost = extractHostSafe(pageUrl)
         var detectedItem: UhDetectedStream? = null
         synchronized(streamLock) {
-            if (pageHost.isNotBlank() && lastStreamPageHost.isNotBlank() && lastStreamPageHost != pageHost) {
-                recentStreams.clear()
-                recentSubtitles.clear()
+            val hostSwitched = pageHost.isNotBlank() && lastStreamPageHost.isNotBlank() && lastStreamPageHost != pageHost
+            val tabSwitched = streamTabKey.isNotBlank() && lastStreamTabId.isNotBlank() && lastStreamTabId != streamTabKey
+            if (hostSwitched || tabSwitched) {
+                if (hostSwitched) recentSubtitles.clear()
+                recentStreams.removeAll { s ->
+                    (pageHost.isNotBlank() && extractHostSafe(s.pageUrl) != pageHost) ||
+                        (streamTabKey.isNotBlank() && s.tabId.isNotBlank() && s.tabId != streamTabKey)
+                }
             }
             if (pageHost.isNotBlank()) lastStreamPageHost = pageHost
+            if (streamTabKey.isNotBlank()) lastStreamTabId = streamTabKey
             if (kind == "subtitle") {
                 recentSubtitles.removeAll { it == url }
                 recentSubtitles.add(url)
@@ -316,18 +337,26 @@ object UhMediaController {
             } else {
                 val prev = recentStreams.firstOrNull { it.url == url }
                 val mergedHeaders = (prev?.headers.orEmpty()) + capturedHeaders
+                val resolvedMime = mime.ifBlank { prev?.mime.orEmpty() }
+                val resolvedKind = when {
+                    kind.isNotBlank() -> kind
+                    resolvedMime.startsWith("audio/", ignoreCase = true) -> "audio"
+                    else -> prev?.kind ?: "video"
+                }
                 val item = UhDetectedStream(
                     url = url,
-                    kind = kind.ifBlank { prev?.kind ?: "video" },
+                    kind = resolvedKind,
+                    tabId = streamTabKey.ifBlank { prev?.tabId.orEmpty() },
                     pageUrl = pageUrl.ifBlank { prev?.pageUrl.orEmpty() },
                     referer = referer.ifBlank { prev?.referer.orEmpty() }.ifBlank { pageUrl },
-                    mime = mime.ifBlank { prev?.mime.orEmpty() },
+                    mime = resolvedMime,
+                    itag = itag.ifBlank { prev?.itag.orEmpty() },
                     contentLength = maxOf(prev?.contentLength ?: 0L, contentLength),
                     headers = mergedHeaders,
                 )
                 recentStreams.removeAll { it.url == url }
                 recentStreams.add(item)
-                if (recentStreams.size > 20) recentStreams.removeAt(0)
+                if (recentStreams.size > 24) recentStreams.removeAt(0)
                 detectedItem = item
             }
         }
@@ -337,7 +366,7 @@ object UhMediaController {
             }
         }
         if (nativeBridge == null && _state.value.isActive) {
-            val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl)
+            val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl, _state.value.tabId)
             _state.update { it.copy(detectedStreams = streams, detectedSubtitles = subs) }
         }
     }
@@ -395,6 +424,8 @@ object UhMediaController {
             pageUrl = pageUrl,
             streamUrl = streamUrl,
             playing = incomingPlaying,
+            buffering = json.optBoolean("buffering", false),
+            errorMessage = json.optString("error", "").trim(),
             hasUserStartedPlayback = incomingStarted || (webCache.pageUrl == pageUrl && webCache.hasUserStartedPlayback),
             muted = json.optBoolean("muted", false),
             audioOnly = json.optBoolean("audioOnly", false),
@@ -473,13 +504,14 @@ object UhMediaController {
 
     private fun reconcileFromTab(tab: TabSessionState) {
         if (tab.mediaSessionState?.playbackState == MediaSession.PlaybackState.PAUSED &&
-            (optimisticPlayState != true || (System.currentTimeMillis() - optimisticPlayAtMs) > 1_800L)
+            (optimisticPlayState != true || (System.currentTimeMillis() - optimisticPlayAtMs) > 900L)
         ) {
+            optimisticPlayState = null
             if (webCache.playing) {
                 webCache = webCache.copy(playing = false)
             }
         }
-        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
+        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl }, tab.id)
         val snapshot = UhMediaStateReconciler.buildSnapshotFromTab(
             tab = tab,
             web = webCache,
@@ -510,7 +542,7 @@ object UhMediaController {
     }
 
     private fun reconcileFromWebOnly(tab: TabSessionState) {
-        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
+        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl }, tab.id)
         publishSnapshot(
             UhMediaStateReconciler.buildSnapshotFromWebOnly(
                 tab = tab,
@@ -522,11 +554,19 @@ object UhMediaController {
         )
     }
 
-    private fun snapshotDetectedLists(pageUrl: String): Pair<List<UhDetectedStream>, List<String>> {
+    private fun snapshotDetectedLists(pageUrl: String, tabId: String = ""): Pair<List<UhDetectedStream>, List<String>> {
         val targetHost = extractHostSafe(pageUrl)
         return synchronized(streamLock) {
-            val streams = if (targetHost.isBlank()) recentStreams.toList()
-            else recentStreams.filter { it.pageUrl.isBlank() || extractHostSafe(it.pageUrl) == targetHost }.ifEmpty { recentStreams.toList() }
+            // Strictly isolate streams by tab/host — NEVER leak stale streams from another site (e.g. Wikipedia audio on YouTube).
+            val streams = if (targetHost.isBlank()) {
+                emptyList()
+            } else {
+                recentStreams.filter { item ->
+                    val hostMatch = extractHostSafe(item.pageUrl) == targetHost
+                    val tabMatch = tabId.isBlank() || item.tabId.isBlank() || item.tabId == tabId
+                    hostMatch && tabMatch
+                }
+            }
             streams to recentSubtitles.toList()
         }
     }
@@ -562,7 +602,7 @@ object UhMediaController {
         if (UhMediaSessionService.isRunning) return
         val ctx = appContext ?: return
         try {
-            val useForegroundStart = normalized.isPlaying || normalized.isInPipMode
+        val useForegroundStart = normalized.isPlaying || normalized.isBuffering || normalized.isInPipMode
             val intent = Intent(ctx, UhMediaSessionService::class.java).apply {
                 action = UhMediaSessionService.ACTION_SYNC_STATE
                 putExtra(UhMediaSessionService.EXTRA_STARTED_IN_FOREGROUND, useForegroundStart)
@@ -817,6 +857,11 @@ object UhMediaController {
                 updatedAtMs = System.currentTimeMillis(),
             )
         }
+    }
+
+    fun setWebSubtitleDelay(delayMs: Int) {
+        val safe = delayMs.coerceIn(-5000, 5000)
+        GeckoWebExtensionBridge.sendMediaControlAction("SET_SUBTITLE_DELAY", delayMs = safe)
     }
 
     fun selectAudioTrack(trackIndex: Int) {

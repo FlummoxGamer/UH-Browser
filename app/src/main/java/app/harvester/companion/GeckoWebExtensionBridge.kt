@@ -430,6 +430,7 @@ object GeckoWebExtensionBridge {
         aspectMode: String? = null,
         trackIndex: Int? = null,
         boostPercent: Int? = null,
+        delayMs: Int? = null,
     ) {
         val port = activeBridgePort ?: return
         mainHandler.post {
@@ -443,6 +444,7 @@ object GeckoWebExtensionBridge {
                     if (!aspectMode.isNullOrBlank()) put("aspectMode", aspectMode)
                     if (trackIndex != null) put("trackIndex", trackIndex)
                     if (boostPercent != null) put("boostPercent", boostPercent)
+                    if (delayMs != null) put("delayMs", delayMs)
                 })
             } catch (e: Exception) {
                 UHLog.w("media", "Failed sending MEDIA_CONTROL_ACTION ($command): ${e.message}")

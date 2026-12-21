@@ -300,7 +300,11 @@ class WebAppActivity : AppCompatActivity() {
             Intent(this, HomeActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 data = parsed
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
             }
         )
     }

@@ -1,5 +1,5 @@
 prefs:
-  pdfjs.disabled: true
+  pdfjs.disabled: false
   browser.safebrowsing.malware.enabled: true
   browser.safebrowsing.phishing.enabled: true
   browser.safebrowsing.downloads.enabled: true

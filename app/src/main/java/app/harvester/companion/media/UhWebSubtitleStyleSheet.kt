@@ -19,6 +19,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +53,9 @@ internal fun UhWebSubtitleStyleSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val media by UhMediaController.state.collectAsState()
     val host = remember(pageUrl) { UhWebVideoPrefs.normalizeHost(pageUrl) }
+    val activeSubTrack = media.subtitles.firstOrNull { it.active }
 
     var overrideEnabled by remember {
         mutableStateOf(SettingsPrefs.getBool(context, SettingsPrefs.K_WEB_SUB_OVERRIDE_ENABLED, false))
@@ -68,6 +71,9 @@ internal fun UhWebSubtitleStyleSheet(
     }
     var bottomOffset by remember {
         mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8).coerceIn(0, 35))
+    }
+    var delayMs by remember {
+        mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_WEB_SUB_DELAY_MS, 0).coerceIn(-5000, 5000))
     }
     var bypassHosts by remember {
         mutableStateOf(parseWebSubBypassHosts(SettingsPrefs.getString(context, SettingsPrefs.K_WEB_SUB_BYPASS_HOSTS, "")))
@@ -86,7 +92,27 @@ internal fun UhWebSubtitleStyleSheet(
         uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
     )
 
-    PlayerPickerModal(title = "Web Subtitle Style", onDismiss = onDismiss) {
+    PlayerPickerModal(title = "Subtitles", onDismiss = onDismiss) {
+        Text("CAPTION TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            MonochromeActionChip(label = "Off", active = media.subtitles.isNotEmpty() && activeSubTrack == null) {
+                UhMediaController.selectSubtitleTrack(-1)
+            }
+            if (media.subtitles.isEmpty()) {
+                MonochromeActionChip(label = "Toggle CC", active = false) {
+                    UhMediaController.selectSubtitleTrack(0)
+                }
+            } else {
+                media.subtitles.forEach { track ->
+                    val label = track.label.ifBlank { track.language.uppercase().ifBlank { "Track ${track.index + 1}" } }
+                    MonochromeActionChip(label = label, active = track.active) {
+                        UhMediaController.selectSubtitleTrack(track.index)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -244,6 +270,39 @@ internal fun UhWebSubtitleStyleSheet(
             colors = sliderColors,
         )
 
+        Spacer(Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("SUBTITLE DELAY SYNC", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (delayMs > 0) "+${delayMs}ms" else "${delayMs}ms",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(-500 to "-500ms", -100 to "-100ms", 0 to "0ms", 100 to "+100ms", 500 to "+500ms").forEach { (delta, lbl) ->
+                MonochromeActionChip(label = lbl, active = delta == 0 && delayMs == 0) {
+                    val next = if (delta == 0) 0 else (delayMs + delta).coerceIn(-5000, 5000)
+                    delayMs = next
+                    SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_DELAY_MS, next)
+                    UhMediaController.setWebSubtitleDelay(next)
+                }
+            }
+        }
+        Slider(
+            value = delayMs.toFloat(),
+            onValueChange = { raw ->
+                val snapped = (raw.roundToInt() / 50 * 50).coerceIn(-5000, 5000)
+                delayMs = snapped
+                SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_DELAY_MS, snapped)
+                UhMediaController.setWebSubtitleDelay(snapped)
+            },
+            valueRange = -5000f..5000f,
+            colors = sliderColors,
+        )
+
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -255,15 +314,18 @@ internal fun UhWebSubtitleStyleSheet(
                 color = Color.White.copy(alpha = 0.08f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
             ) {
-                MonochromeActionChip(label = "Reset Style") {
+                MonochromeActionChip(label = "Reset All") {
                     fontScale = 100
                     textColor = "white"
                     bgStyle = "pill"
                     bottomOffset = 8
+                    delayMs = 0
                     SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 100)
                     SettingsPrefs.setString(context, SettingsPrefs.K_WEB_SUB_TEXT_COLOR, "white")
                     SettingsPrefs.setString(context, SettingsPrefs.K_WEB_SUB_BG_STYLE, "pill")
                     SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8)
+                    SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_DELAY_MS, 0)
+                    UhMediaController.setWebSubtitleDelay(0)
                     GeckoWebExtensionBridge.pushWebSubtitleStyleConfig(context)
                 }
             }

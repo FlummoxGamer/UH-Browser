@@ -419,16 +419,16 @@
         const bgKey = String(cfg.bgStyle || "pill").toLowerCase();
         const bottomOffset = Math.max(0, Math.min(35, Math.round(Number(cfg.bottomOffset) || 8)));
         const bgCss = bgKey === "solid"
-            ? "background-color: rgba(0, 0, 0, 0.92) !important; text-shadow: none !important; padding: 2px 8px !important; border-radius: 3px !important;"
+            ? "background-color: rgba(0, 0, 0, 0.92) !important; text-shadow: none !important; padding: 2px 6px !important; border-radius: 3px !important;"
             : bgKey === "pill"
-                ? "background-color: rgba(0, 0, 0, 0.64) !important; text-shadow: none !important; padding: 2px 10px !important; border-radius: 10px !important;"
+                ? "background-color: rgba(0, 0, 0, 0.68) !important; text-shadow: none !important; padding: 2px 8px !important; border-radius: 8px !important;"
                 : bgKey === "shadow"
                     ? "background-color: transparent !important; text-shadow: 0 2px 5px rgba(0,0,0,0.95), 1px 1px 2px rgba(0,0,0,0.95) !important;"
                     : "background-color: transparent !important; text-shadow: none !important;";
         const cueBg = bgKey === "solid"
             ? "rgba(0, 0, 0, 0.92)"
             : bgKey === "pill"
-                ? "rgba(0, 0, 0, 0.64)"
+                ? "rgba(0, 0, 0, 0.68)"
                 : "transparent";
         const cueShadow = bgKey === "shadow" ? "0 2px 5px rgba(0,0,0,0.95)" : "none";
         const fontEm = (fontScale / 100).toFixed(2);
@@ -439,12 +439,12 @@
             "  background-color: " + cueBg + " !important;",
             "  text-shadow: " + cueShadow + " !important;",
             "}",
-            ".ytp-caption-segment, .vjs-text-track-cue > div, .jw-text-track-cue, .plyr__caption, .shaka-text-container span {",
+            ".ytp-caption-segment, .ytm-caption-segment, .vjs-text-track-cue > div, .jw-text-track-cue, .plyr__caption, .shaka-text-container span {",
             "  color: " + colorHex + " !important;",
             "  font-size: calc(1em * " + fontEm + ") !important;",
             "  " + bgCss,
             "}",
-            ".ytp-caption-window-container, .vjs-text-track-display, .jw-captions, .plyr__captions, .shaka-text-container {",
+            ".ytp-caption-window-container, .ytp-caption-window-bottom, .ytm-caption-window-container, .ytm-caption-window, .vjs-text-track-display, .jw-captions, .plyr__captions, .shaka-text-container {",
             "  bottom: " + bottomOffset + "% !important;",
             "}"
         ].join("\n");
@@ -482,6 +482,8 @@
             (vRect !== null || isFs || pipActive)
         );
         const isPlaying = !el.paused && !el.ended;
+        const isBuffering = Boolean(!el.ended && !el.paused && el.readyState < 3 && !el.error);
+        const errMsg = el.error ? ("Playback error (" + (el.error.code || "media") + ")") : "";
         if (isPlaying && !el.error && el.readyState >= 2) {
             startedMediaSet.add(el);
         }
@@ -494,6 +496,8 @@
             pageUrl: window.location.href,
             streamUrl: resolvePlayableUrl(el),
             playing: isPlaying,
+            buffering: isBuffering,
+            error: errMsg,
             hasUserStartedPlayback: hasStarted,
             muted: Boolean(el.muted),
             audioOnly: audioOnlyMode,
@@ -714,6 +718,36 @@
         return "fit";
     }
 
+    let aspectScaledTarget = null;
+    const origCueTimes = typeof WeakMap === "function" ? new WeakMap() : null;
+    let currentSubtitleDelayMs = 0;
+
+    function applySubtitleDelayToVideo(el, delayMs) {
+        const clamped = Math.max(-5000, Math.min(5000, Math.round(Number(delayMs) || 0)));
+        currentSubtitleDelayMs = clamped;
+        if (!el || !el.textTracks || !origCueTimes) return;
+        const shiftSec = clamped / 1000.0;
+        for (let i = 0; i < el.textTracks.length; i++) {
+            const track = el.textTracks[i];
+            if (!track || !track.cues) continue;
+            for (let j = 0; j < track.cues.length; j++) {
+                const cue = track.cues[j];
+                if (!cue) continue;
+                try {
+                    let orig = origCueTimes.get(cue);
+                    if (!orig) {
+                        orig = { start: cue.startTime, end: cue.endTime };
+                        origCueTimes.set(cue, orig);
+                    }
+                    const nextStart = Math.max(0, orig.start + shiftSec);
+                    const dur = Math.max(0.1, orig.end - orig.start);
+                    cue.startTime = nextStart;
+                    cue.endTime = nextStart + dur;
+                } catch (_e) {}
+            }
+        }
+    }
+
     function ensureAspectStyleSheet() {
         const id = "__uh_video_aspect_style";
         let st = document.getElementById(id);
@@ -722,13 +756,21 @@
             st.id = id;
             st.textContent = [
                 "[data-uh-aspect-clip='1'] { overflow: hidden !important; }",
-                "video[data-uh-aspect='fill']::-webkit-media-text-track-container { max-height: 86% !important; }"
+                "[data-uh-aspect-scale='1'] { will-change: transform; }"
             ].join("\n");
             (document.head || document.documentElement).appendChild(st);
         }
     }
 
-    function clearAspectTransform(el) {
+    function clearAspectTransform(el, forceRepaint) {
+        if (aspectScaledTarget) {
+            try {
+                aspectScaledTarget.removeAttribute("data-uh-aspect-scale");
+                aspectScaledTarget.style.removeProperty("transform");
+                aspectScaledTarget.style.removeProperty("transform-origin");
+            } catch (_e) {}
+            aspectScaledTarget = null;
+        }
         if (aspectClippedContainer) {
             try { aspectClippedContainer.removeAttribute("data-uh-aspect-clip"); } catch (_e) {}
             aspectClippedContainer = null;
@@ -738,30 +780,57 @@
                 el.removeAttribute("data-uh-aspect");
                 el.style.removeProperty("transform");
                 el.style.removeProperty("transform-origin");
+                el.style.removeProperty("clip-path");
+                if (forceRepaint) {
+                    // Kick GeckoView hardware compositor layer so Fit never leaves a frozen frame.
+                    const prevOpacity = el.style.opacity;
+                    el.style.opacity = "0.999";
+                    requestAnimationFrame(() => {
+                        try {
+                            if (prevOpacity) el.style.opacity = prevOpacity;
+                            else el.style.removeProperty("opacity");
+                            window.dispatchEvent(new Event("resize"));
+                        } catch (_e) {}
+                    });
+                }
             } catch (_e) {}
         }
     }
 
+    function resolveSafeAspectScaleTarget(el) {
+        const p = el.parentElement;
+        if (p && p !== document.body && p !== document.documentElement) {
+            const hasControls = Boolean(p.querySelector("button, [role='button'], input[type='range'], .ytp-chrome-bottom"));
+            if (!hasControls) {
+                return { target: p, clip: p.parentElement };
+            }
+        }
+        return { target: el, clip: p };
+    }
+
     function applyAspectMode(el, mode) {
         const canonical = normalizeCanonicalAspect(mode);
+        const wasNonFit = currentAspectMode !== "fit";
         currentAspectMode = canonical;
         if (!el || el.tagName !== "VIDEO") return;
         try {
             if (canonical === "fit" || pipActive) {
-                clearAspectTransform(el);
+                clearAspectTransform(el, wasNonFit && !pipActive);
                 return;
             }
             ensureAspectStyleSheet();
-            const container = el.parentElement;
-            if (aspectClippedContainer && aspectClippedContainer !== container) {
-                aspectClippedContainer.removeAttribute("data-uh-aspect-clip");
-                aspectClippedContainer = null;
+            const pair = resolveSafeAspectScaleTarget(el);
+            const target = pair.target;
+            const clip = (pair.clip && pair.clip !== document.body && pair.clip !== document.documentElement) ? pair.clip : null;
+            if (aspectScaledTarget && aspectScaledTarget !== target) {
+                clearAspectTransform(el, false);
             }
-            if (container && container !== document.body && container !== document.documentElement) {
-                container.setAttribute("data-uh-aspect-clip", "1");
-                aspectClippedContainer = container;
+            if (clip) {
+                clip.setAttribute("data-uh-aspect-clip", "1");
+                aspectClippedContainer = clip;
             }
-            const cRect = container ? container.getBoundingClientRect() : el.getBoundingClientRect();
+            const refEl = clip || el.parentElement || el;
+            const cRect = refEl.getBoundingClientRect();
             const vRect = el.getBoundingClientRect();
             const refW = cRect.width > 0 ? cRect.width : (window.innerWidth || 1);
             const refH = cRect.height > 0 ? cRect.height : (window.innerHeight || 1);
@@ -771,18 +840,20 @@
             const videoAR = natW / Math.max(1, natH);
 
             el.setAttribute("data-uh-aspect", canonical);
-            el.style.setProperty("transform-origin", "center center", "important");
+            target.setAttribute("data-uh-aspect-scale", "1");
+            target.style.setProperty("transform-origin", "center center", "important");
             if (canonical === "fill") {
                 const scale = Math.max(containerAR / videoAR, videoAR / containerAR);
                 const clamped = Math.max(1, Math.min(2.8, isFinite(scale) ? scale : 1));
-                el.style.setProperty("transform", "scale(" + clamped.toFixed(4) + ")", "important");
+                target.style.setProperty("transform", "scale(" + clamped.toFixed(4) + ") translateZ(0)", "important");
             } else {
                 const sx = containerAR > videoAR ? (containerAR / videoAR) : 1;
                 const sy = videoAR > containerAR ? (videoAR / containerAR) : 1;
                 const csx = Math.max(1, Math.min(2.8, isFinite(sx) ? sx : 1));
                 const csy = Math.max(1, Math.min(2.8, isFinite(sy) ? sy : 1));
-                el.style.setProperty("transform", "scale(" + csx.toFixed(4) + ", " + csy.toFixed(4) + ")", "important");
+                target.style.setProperty("transform", "scale(" + csx.toFixed(4) + ", " + csy.toFixed(4) + ") translateZ(0)", "important");
             }
+            aspectScaledTarget = target;
         } catch (_e) {}
     }
 
@@ -938,17 +1009,39 @@
                     break;
                 case "SELECT_SUBTITLE": {
                     const idx = Number(msg.trackIndex);
-                    if (el.textTracks) {
+                    let toggledNative = false;
+                    if (el.textTracks && el.textTracks.length > 0) {
                         for (let i = 0; i < el.textTracks.length; i++) {
                             const t = el.textTracks[i];
                             if (!t) continue;
                             const k = String(t.kind || "").toLowerCase();
                             if (k === "metadata" || k === "chapters") continue;
                             t.mode = (i === idx) ? "showing" : "disabled";
+                            toggledNative = true;
+                        }
+                        if (currentSubtitleDelayMs !== 0) {
+                            applySubtitleDelayToVideo(el, currentSubtitleDelayMs);
+                        }
+                    }
+                    if (!toggledNative) {
+                        const ccBtn = document.querySelector(
+                            ".ytp-subtitles-button, .ytm-caption-button, button[aria-label*='Captions' i], button[aria-label*='Subtitles' i], button[data-title-no-tooltip*='Captions' i]"
+                        );
+                        if (ccBtn && typeof ccBtn.click === "function") {
+                            try {
+                                const pressed = ccBtn.getAttribute("aria-pressed");
+                                const wantOn = idx >= 0;
+                                if ((wantOn && pressed === "false") || (!wantOn && pressed === "true") || pressed === null) {
+                                    ccBtn.click();
+                                }
+                            } catch (_e) {}
                         }
                     }
                     break;
                 }
+                case "SET_SUBTITLE_DELAY":
+                    applySubtitleDelayToVideo(el, Number(msg.delayMs));
+                    break;
                 case "SELECT_AUDIO": {
                     const idx = Number(msg.trackIndex);
                     if (el.audioTracks) {
@@ -1009,11 +1102,17 @@
         } catch (_e) {}
     }
 
+    let pipHiddenSiblings = [];
+
     function clearPipAncestorClasses() {
         for (let i = 0; i < pipSavedAncestors.length; i++) {
             try { pipSavedAncestors[i].classList.remove("__uh_pip_ancestor"); } catch (_e) {}
         }
         pipSavedAncestors = [];
+        for (let i = 0; i < pipHiddenSiblings.length; i++) {
+            try { pipHiddenSiblings[i].classList.remove("__uh_pip_hidden"); } catch (_e) {}
+        }
+        pipHiddenSiblings = [];
     }
 
     function attachPipClassesToVideo(video) {
@@ -1025,6 +1124,7 @@
         pipIsolatedVideo = video;
         activeMediaEl = video;
 
+        let pathChild = video;
         let cur = video.parentElement || (video.getRootNode && video.getRootNode().host) || null;
         let guard = 0;
         while (cur && cur !== document.documentElement && guard < 40) {
@@ -1033,6 +1133,18 @@
                 cur.classList.add("__uh_pip_ancestor");
                 pipSavedAncestors.push(cur);
             }
+            // Hide non-video DOM siblings cleanly so page headers/buttons never bleed into PiP.
+            const kids = cur.children;
+            if (kids && kids.length > 1) {
+                for (let i = 0; i < kids.length; i++) {
+                    const sib = kids[i];
+                    if (sib && sib !== pathChild && sib.classList && sib.tagName !== "STYLE" && sib.tagName !== "SCRIPT") {
+                        sib.classList.add("__uh_pip_hidden");
+                        pipHiddenSiblings.push(sib);
+                    }
+                }
+            }
+            pathChild = cur;
             cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
         }
         video.classList.add("__uh_pip_video_only");
@@ -1101,14 +1213,15 @@
                 styleEl.id = styleId;
                 styleEl.textContent = [
                     "html.__uh_pip_active, html.__uh_pip_active body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; background: #000000 !important; }",
-                    "html.__uh_pip_active .__uh_pip_ancestor { transform: none !important; filter: none !important; backdrop-filter: none !important; perspective: none !important; clip-path: none !important; contain: none !important; will-change: auto !important; z-index: 2147483646 !important; }",
+                    "html.__uh_pip_active .__uh_pip_hidden { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }",
+                    "html.__uh_pip_active .__uh_pip_ancestor { transform: none !important; filter: none !important; backdrop-filter: none !important; perspective: none !important; clip-path: none !important; contain: none !important; will-change: auto !important; background: #000000 !important; z-index: 2147483646 !important; }",
                     ".__uh_pip_video_only { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; object-fit: contain !important; background: #000000 !important; margin: 0 !important; padding: 0 !important; transform: none !important; visibility: visible !important; opacity: 1 !important; z-index: 2147483647 !important; }"
                 ].join("\n");
                 (document.head || document.documentElement).appendChild(styleEl);
             }
 
             document.documentElement.classList.add("__uh_pip_active");
-            clearAspectTransform(video);
+            clearAspectTransform(video, false);
             attachPipClassesToVideo(video);
             startPipRebindWatcher();
             requestAnimationFrame(() => {

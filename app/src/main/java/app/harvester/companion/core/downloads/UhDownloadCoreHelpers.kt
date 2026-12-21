@@ -77,21 +77,163 @@ object DownloadStartOptionsRegistry {
     }
 }
 
+// --- Section: UhDownloadFileRouter ---
+
+/**
+ * Single shared classifier and intent builder for completed downloads across
+ * notification taps, "Already Exists" prompts, and the Downloads screen.
+ */
+internal object UhDownloadFileRouter {
+
+    enum class Target { VIDEO, AUDIO, IMAGE, BROWSER_TAB, LOCAL_READER, EXTERNAL }
+
+    private val VIDEO_EXT = setOf("mp4", "m4v", "webm", "mkv", "mov", "avi", "3gp", "ts", "flv", "wmv", "mpg", "mpeg", "ogv", "m3u8", "mpd")
+    private val AUDIO_EXT = setOf("mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav", "weba", "amr", "mka", "wma", "mid", "midi")
+    private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "avif", "gif", "bmp", "ico", "jfif", "heic", "heif")
+    private val BROWSER_TAB_EXT = setOf("pdf", "svg", "svgz", "html", "htm", "xhtml", "json", "xml", "rss", "atom", "xslt")
+    private val LOCAL_READER_EXT = setOf(
+        "md", "markdown", "mdx", "mhtml", "mht", "txt", "log", "csv", "tsv", "ini", "conf",
+        "yaml", "yml", "toml", "css", "js", "mjs", "cjs", "ts", "tsx", "jsx", "kt", "kts",
+        "java", "py", "sh", "bash", "rs", "go", "c", "cc", "cpp", "h", "hpp", "sql",
+        "vtt", "srt", "ass", "ssa", "webmanifest", "properties", "gradle",
+    )
+
+    fun resolveMimeType(fileName: String, rawContentType: String?): String {
+        val cleaned = rawContentType?.substringBefore(';')?.trim().orEmpty()
+        if (cleaned.isNotBlank() && cleaned != "application/octet-stream") {
+            return cleaned
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        return when (ext) {
+            "apk" -> "application/vnd.android.package-archive"
+            "pdf" -> "application/pdf"
+            "svg", "svgz" -> "image/svg+xml"
+            "md", "markdown", "mdx" -> "text/markdown"
+            "mhtml", "mht" -> "multipart/related"
+            "json", "webmanifest" -> "application/json"
+            "vtt" -> "text/vtt"
+            "srt" -> "application/x-subrip"
+            "opus" -> "audio/opus"
+            "m4a" -> "audio/mp4"
+            "flac" -> "audio/flac"
+            "weba" -> "audio/webm"
+            "mkv" -> "video/x-matroska"
+            else -> {
+                if (ext.isNotBlank()) {
+                    MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+                }
+                cleaned.ifBlank { "*/*" }
+            }
+        }
+    }
+
+    fun classify(fileName: String, rawContentType: String?): Target {
+        val ext = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val mime = resolveMimeType(fileName, rawContentType).lowercase(java.util.Locale.ROOT)
+        return when {
+            mime.startsWith("video/") || ext in VIDEO_EXT -> Target.VIDEO
+            mime.startsWith("audio/") || ext in AUDIO_EXT -> Target.AUDIO
+            mime == "image/svg+xml" || ext in BROWSER_TAB_EXT ||
+                mime in setOf(
+                    "application/pdf",
+                    "text/html",
+                    "application/xhtml+xml",
+                    "application/json",
+                    "text/xml",
+                    "application/xml",
+                    "application/rss+xml",
+                    "application/atom+xml",
+                ) -> Target.BROWSER_TAB
+            mime.startsWith("image/") || ext in IMAGE_EXT -> Target.IMAGE
+            ext in LOCAL_READER_EXT || mime.startsWith("text/") ||
+                mime in setOf(
+                    "multipart/related",
+                    "message/rfc822",
+                    "application/javascript",
+                    "text/javascript",
+                    "application/x-subrip",
+                ) -> Target.LOCAL_READER
+            else -> Target.EXTERNAL
+        }
+    }
+
+    fun buildRoutedIntent(
+        context: Context,
+        uri: android.net.Uri,
+        fileName: String,
+        rawContentType: String?,
+    ): Pair<Intent, Target> {
+        val mime = resolveMimeType(fileName, rawContentType)
+        val target = classify(fileName, mime)
+        val intent = when (target) {
+            Target.VIDEO, Target.AUDIO -> Intent(context, app.harvester.companion.media.UhVideoPlayerActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                val safeMime = if (target == Target.AUDIO) {
+                    if (mime.startsWith("audio/")) mime else "audio/*"
+                } else {
+                    if (mime.startsWith("video/")) mime else "video/*"
+                }
+                setDataAndType(uri, safeMime)
+                if (fileName.isNotBlank()) putExtra(app.harvester.companion.media.UhVideoPlayerActivity.EXTRA_TITLE, fileName)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            Target.IMAGE -> Intent(context, app.harvester.companion.ImagePreviewActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                setDataAndType(uri, if (mime.startsWith("image/")) mime else "image/*")
+                if (fileName.isNotBlank()) putExtra("title", fileName)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            Target.BROWSER_TAB -> app.harvester.companion.HomeIntentRouter.createInternalLocalFileIntent(
+                context = context,
+                uri = uri,
+                mimeType = mime,
+            )
+            Target.LOCAL_READER -> UhLocalFileViewerActivity.createIntent(
+                context = context,
+                uri = uri,
+                title = fileName,
+                mimeType = mime,
+            )
+            Target.EXTERNAL -> Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        return intent to target
+    }
+
+    fun resolveUri(context: Context, directoryPath: String, fileName: String): android.net.Uri? {
+        if (fileName.isBlank()) return null
+        if (directoryPath.startsWith("content://")) {
+            return runCatching {
+                DownloadLocationResolver.findSafFileUri(context, directoryPath, fileName)
+            }.getOrNull()
+        }
+        val dir = directoryPath.ifBlank { DownloadLocationResolver.resolveTargetDirectory(context.applicationContext) }
+        val file = File(dir, fileName)
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull()
+    }
+}
+
 // --- Section: UhDownloadOpenIntentBuilder ---
 
 /**
  * Builds a clickable PendingIntent for completed browser download notifications that opens the
- * downloaded file via SAF or FileProvider, falling back gracefully to launching the app.
+ * downloaded file inside UH Browser whenever supported, falling back gracefully to external apps.
  */
 internal object UhDownloadOpenIntentBuilder {
 
     fun buildOpenIntent(context: Context, download: DownloadState): PendingIntent {
         val appCtx = context.applicationContext
         val fileName = download.fileName.orEmpty()
-        val mime = resolveMimeType(fileName, download.contentType)
-        val openIntent = buildDirectFileIntent(appCtx, download, fileName, mime)
+        val openIntent = buildDirectFileIntent(appCtx, download.directoryPath, fileName, download.contentType)
             ?: Intent(appCtx, HomeActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             }
 
         val requestCode = (download.id.hashCode() xor 0x51A7) and 0x7fffffff
@@ -109,55 +251,8 @@ internal object UhDownloadOpenIntentBuilder {
         fileName: String,
         mime: String?,
     ): Intent? {
-        if (fileName.isBlank()) return null
-        val resolvedMime = resolveMimeType(fileName, mime)
-
-        if (directoryPath.startsWith("content://")) {
-            val safUri = runCatching {
-                DownloadLocationResolver.findSafFileUri(context, directoryPath, fileName)
-            }.getOrNull()
-            if (safUri != null) {
-                return Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(safUri, resolvedMime)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            }
-            return null
-        }
-
-        val file = File(directoryPath, fileName)
-        if (!file.exists() || !file.isFile) return null
-        return runCatching {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, resolvedMime)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }.getOrNull()
-    }
-
-    private fun buildDirectFileIntent(
-        context: Context,
-        download: DownloadState,
-        fileName: String,
-        mime: String,
-    ): Intent? = buildDirectFileIntent(context, download.directoryPath, fileName, mime)
-
-    private fun resolveMimeType(fileName: String, rawContentType: String?): String {
-        val cleaned = rawContentType?.substringBefore(';')?.trim().orEmpty()
-        if (cleaned.isNotBlank() && cleaned != "application/octet-stream") {
-            return cleaned
-        }
-        val ext = fileName.substringAfterLast('.', "").lowercase()
-        if (ext == "apk") return "application/vnd.android.package-archive"
-        if (ext.isNotBlank()) {
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
-        }
-        return cleaned.ifBlank { "*/*" }
+        val uri = UhDownloadFileRouter.resolveUri(context, directoryPath, fileName) ?: return null
+        return UhDownloadFileRouter.buildRoutedIntent(context, uri, fileName, mime).first
     }
 }
 

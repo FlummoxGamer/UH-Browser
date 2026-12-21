@@ -384,6 +384,49 @@ internal fun NativePlayerScreen(
                     },
             )
 
+            if (playAsAudio && !inPip && errorMessage == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .padding(horizontal = 32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF1A1A1F),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier.size(96.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = uhIconPainter(UhIconId.UH_IC_FILE_AUDIO_24),
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(42.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isBuffering) "Buffering audio…" else if (isPlaying) "Audio Playback" else "Paused",
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+
             if (activeSubtitleText.isNotBlank()) {
                 val baseBottomDp = if (inPip) 8 else if (hudVisible && !screenLocked) 128 else 24
                 val offsetDp = (maxHeight.value * (subtitleConfig.bottomOffsetPercent.coerceIn(0, 35) / 100f)).roundToInt()

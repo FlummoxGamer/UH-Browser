@@ -70,7 +70,10 @@
         gif: "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==",
         html: "data:text/html;base64,PCFET0NUWVBFIGh0bWw+PGh0bWw+PGhlYWQ+PC9oZWFkPjxib2R5PjwvYm9keT48L2h0bWw+",
         css: "data:text/css;base64,Lyogbm9vcCAqLw==",
-        empty: "data:text/plain;base64,"
+        empty: "data:text/plain;base64,",
+        emptyJson: "data:application/json;base64,e30=",
+        emptyArrayJson: "data:application/json;base64,W10=",
+        svg: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4="
     };
 
     const ESSENTIAL_JS_ALLOW_DOMAINS = new Set([
@@ -428,27 +431,61 @@
         return active.length > 0 ? active : null;
     }
 
-    const VIDEO_AD_SCRIPT_NOOP_RE = /(?:vast|vpaid|googima|videojs[-.]?ima|videojs[-.]?ads|jwpsrv|fluidplayer.*ad|popads|popcash|popunder|adsterra|propeller|monetag|clickadu|exoclick|admaven|hilltopads|acscdn|highperformanceformat|profitablecpmrate|effectivegatecpm|invoke\.js|atoptions)/i;
+    const VIDEO_AD_SCRIPT_NOOP_RE = /(?:vast|vpaid|googima|videojs[-.]?ima|videojs[-.]?ads|jwpsrv|fluidplayer.*ad|popads|popcash|popunder|adsterra|propeller|monetag|clickadu|exoclick|admaven|hilltopads|acscdn|highperformanceformat|profitablecpmrate|effectivegatecpm|invoke\.js|atoptions|pagead|doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain)/i;
+    const TRACKER_SCRIPT_NOOP_RE = /(?:analytics|gtag|googletagmanager|gtm\.js|matomo\.js|piwik\.js|fbevents\.js|hotjar|clarity\.ms|segment\.com|mixpanel|amplitude|sentry|bugsnag|newrelic|nr-data|chartbeat|scorecardresearch|quantserve|moatads)/i;
     const VAST_ENDPOINT_RE = /(?:vast|vpaid|\/gampad\/ads|adtag|ad_tag|preroll|midroll|postroll|xml_ad|get_vast)/i;
+    const JSON_BEACON_SHIM_RE = /(?:\/youtubei\/v1\/(?:log_event|player\/ad_break|player\/heartbeat)|\/api\/stats\/(?:ads|atr|watchtime|playback|qoe|delayplay)|\/ptracking\b|\/pagead\/(?:adview|interaction|conversion|viewthroughconversion|lvz|aclk|idb)|\/pcs\/activeview|\/generate_204|\/g\/collect|\/j\/collect|\/r\/collect|\/cdn-cgi\/rum|\/telemetry\/v\d|\/events\/track|\/analytics\/collect|\/_vercel\/(?:insights|speed-insights)|\/beacon\b|\/log_event\b|\/doubleclick|\/adservice)/i;
+    const AD_FRAME_SHIM_RE = /(?:pagead|doubleclick|googlesyndication|safeframe|amazon-adsystem|adnxs|criteo|rubiconproject|pubmatic)/i;
+    const SEARCH_ENGINE_HOST_RE = /(?:^|\.)(?:google\.[a-z.]{2,6}|bing\.com|duckduckgo\.com|search\.brave\.com|yahoo\.com|kagi\.com|startpage\.com|ecosia\.org|qwant\.com)$/i;
+    const SEARCH_ASYNC_PATH_RE = /^\/(?:async\/|complete\/|search\b|_\/|ai\/|sge\/|gen_204|xjs\/|m\/|ck\/|l\/|q\b|api\/ai|overview)/i;
+
+    function isSearchAiFirstPartyRequest(details, reqHost, pageHost) {
+        if (!details || !reqHost || !pageHost) return false;
+        if (B.getRegistrableBase(reqHost) !== B.getRegistrableBase(pageHost)) return false;
+        if (!SEARCH_ENGINE_HOST_RE.test(pageHost)) return false;
+        if (FIRST_PARTY_TRACKER_PATH_RE.test(details.url || "")) return false;
+        try {
+            const p = new URL(details.url).pathname.toLowerCase();
+            return SEARCH_ASYNC_PATH_RE.test(p) || /\/(?:ai|overview|generative|copilot|assist)\b/i.test(p);
+        } catch (_e) {
+            return false;
+        }
+    }
 
     function resolveSmartRedirect(rule, details, lowerUrl) {
         if (rule && rule.redirect && REDIRECT_DATA_URLS[rule.redirect]) return REDIRECT_DATA_URLS[rule.redirect];
-        if (details.type === "script") {
+        const reqType = details && details.type ? details.type : "";
+        if (reqType === "script") {
             if (lowerUrl.includes("adsbygoogle.js")) return REDIRECT_DATA_URLS.adsbygoogle;
             if (lowerUrl.includes("gpt.js") || lowerUrl.includes("pubads_impl")) return REDIRECT_DATA_URLS.gpt;
             if (lowerUrl.includes("imasdk.googleapis.com") || lowerUrl.includes("/ima3")) return REDIRECT_DATA_URLS.ima;
-            if (lowerUrl.includes("googletagmanager.com/gtm.js")) return REDIRECT_DATA_URLS.gtm;
+            if (lowerUrl.includes("googletagmanager.com/gtm.js") || lowerUrl.includes("/gtm.js")) return REDIRECT_DATA_URLS.gtm;
             if (lowerUrl.includes("google-analytics.com/analytics.js") || lowerUrl.includes("google-analytics.com/ga.js")) return REDIRECT_DATA_URLS.ga;
             if (lowerUrl.includes("prebid") && lowerUrl.includes(".js")) return REDIRECT_DATA_URLS.prebid;
             if (lowerUrl.includes("apstag.js")) return REDIRECT_DATA_URLS.apstag;
             if (lowerUrl.includes("fuckadblock") || lowerUrl.includes("blockadblock")) return REDIRECT_DATA_URLS.bab;
-            if (VIDEO_AD_SCRIPT_NOOP_RE.test(lowerUrl)) return REDIRECT_DATA_URLS.noopjs;
+            if (VIDEO_AD_SCRIPT_NOOP_RE.test(lowerUrl) || TRACKER_SCRIPT_NOOP_RE.test(lowerUrl)) return REDIRECT_DATA_URLS.noopjs;
+            return null;
         }
-        if (details.type === "xmlhttprequest" || details.type === "fetch" || details.type === "other") {
+        if (reqType === "xmlhttprequest" || reqType === "fetch" || reqType === "other" || reqType === "ping" || reqType === "beacon") {
             if (lowerUrl.includes("vmap")) return REDIRECT_DATA_URLS.vmap;
             if (VAST_ENDPOINT_RE.test(lowerUrl)) return REDIRECT_DATA_URLS.vast;
+            if (JSON_BEACON_SHIM_RE.test(lowerUrl)) {
+                return (reqType === "ping" || reqType === "beacon") ? REDIRECT_DATA_URLS.gif : REDIRECT_DATA_URLS.emptyJson;
+            }
+            if (reqType === "ping" || reqType === "beacon") return REDIRECT_DATA_URLS.empty;
+            return null;
         }
-        if (details.type === "media") {
+        if (reqType === "image") {
+            return REDIRECT_DATA_URLS.gif;
+        }
+        if (reqType === "stylesheet") {
+            return REDIRECT_DATA_URLS.css;
+        }
+        if (reqType === "sub_frame" && AD_FRAME_SHIM_RE.test(lowerUrl)) {
+            return REDIRECT_DATA_URLS.html;
+        }
+        if (reqType === "media") {
             if (lowerUrl.includes(".mp3")) return REDIRECT_DATA_URLS.mp3;
             if (lowerUrl.includes(".mp4")) return REDIRECT_DATA_URLS.mp4;
         }
@@ -497,6 +534,7 @@
     B.findMatchingRuleInIndex = findMatchingRuleInIndex;
     B.matchCspRules = matchCspRules;
     B.resolveSmartRedirect = resolveSmartRedirect;
+    B.isSearchAiFirstPartyRequest = isSearchAiFirstPartyRequest;
     B.isPrivateOrLanHost = isPrivateOrLanHost;
     B.FIRST_PARTY_TRACKER_PATH_RE = FIRST_PARTY_TRACKER_PATH_RE;
 })(globalThis.__uhBg);

@@ -164,7 +164,6 @@ fun UhWebVideoToolbar(
         val pillWidthPx = with(density) { 176.dp.toPx() }
         val pillHeightPx = with(density) { 42.dp.toPx() }
         val edgePadPx = with(density) { 12.dp.toPx() }
-        val gapBelowVideoPx = with(density) { 8.dp.toPx() }
         val topMinY = with(density) { if (isBarBottom) 12.dp.toPx() else 68.dp.toPx() }
         val bottomMaxY = (maxHeightPx - with(density) { if (isBarBottom) 76.dp.toPx() else 18.dp.toPx() } - pillHeightPx)
             .coerceAtLeast(topMinY)
@@ -176,8 +175,17 @@ fun UhWebVideoToolbar(
         } else {
             maxClampX
         }
+        val isWatchActionHost = currentHost.endsWith("youtube.com") || currentHost.endsWith("youtu.be")
+        val videoIsTopInline = vRect != null && vRect.bottom in 0.18f..0.62f && (vRect.bottom - vRect.top) < 0.56f
+        val smartBelowOffsetPx = with(density) {
+            when {
+                isWatchActionHost && videoIsTopInline -> 112.dp.toPx()
+                videoIsTopInline -> 12.dp.toPx()
+                else -> 8.dp.toPx()
+            }
+        }
         val autoY = if (vRect != null) {
-            (vRect.bottom * maxHeightPx + gapBelowVideoPx)
+            (vRect.bottom * maxHeightPx + smartBelowOffsetPx)
                 .coerceIn(topMinY, bottomMaxY)
         } else {
             bottomMaxY

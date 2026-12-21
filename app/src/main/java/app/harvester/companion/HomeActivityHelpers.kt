@@ -51,6 +51,27 @@ object HomeIntentRouter {
         return intent
     }
 
+    fun createInternalLocalFileIntent(context: Context, uri: Uri, mimeType: String? = null): Intent {
+        val url = uri.toString()
+        val token = UUID.randomUUID().toString()
+        approvedInternalUrls[token] = url
+        return Intent(context, HomeActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            if (!mimeType.isNullOrBlank()) {
+                setDataAndType(uri, mimeType)
+            } else {
+                data = uri
+            }
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+            putExtra(EXTRA_INTERNAL_ROUTE_TOKEN, token)
+        }
+    }
+
     fun navigateFromMenu(activity: HomeActivity, router: UhAppRouter, route: UhRoute) {
         activity.window?.decorView?.post {
             try {
@@ -86,9 +107,12 @@ object HomeIntentRouter {
         val url = intent.data?.toString()?.trim() ?: return
         val internalToken = intent.getStringExtra(EXTRA_INTERNAL_ROUTE_TOKEN)
         intent.removeExtra(EXTRA_INTERNAL_ROUTE_TOKEN)
+        val isInternalAllowedScheme = url.startsWith("moz-extension://", ignoreCase = true) ||
+            url.startsWith("content://", ignoreCase = true) ||
+            url.startsWith("file://", ignoreCase = true)
         val approvedInternal = !internalToken.isNullOrBlank() &&
             approvedInternalUrls.remove(internalToken) == url &&
-            url.startsWith("moz-extension://", ignoreCase = true)
+            isInternalAllowedScheme
 
         val isSupportedScheme = url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true) ||
@@ -98,7 +122,17 @@ object HomeIntentRouter {
             return
         }
         try {
-            if (router.currentRoute is UhRoute.Home) {
+            if (approvedInternal) {
+                browserViewModel.exitEditMode()
+                (activity.application as? UHApp)?.components?.useCases?.tabsUseCases?.addTab(
+                    url = url,
+                    selectTab = true,
+                    private = false,
+                )
+                if (router.currentRoute !is UhRoute.Browser) {
+                    router.navigateToBrowser(deferRevealUntilFirstPaint = false)
+                }
+            } else if (router.currentRoute is UhRoute.Home) {
                 HomeTabLauncher.openUrlFromHome(
                     context = activity,
                     router = router,
@@ -241,6 +275,15 @@ class HomePipController(
                 }
             }
         }
+    }
+
+    fun isTransitioning(): Boolean = isTransitioningPip
+
+    fun shouldHideChromeForLeave(isOnBrowserDestination: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isOnBrowserDestination) return false
+        if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)) return false
+        val tab = (activity.application as? UHApp)?.components?.store?.state?.selectedTab ?: return false
+        return UhMediaController.hasActivePlayingVideo(tab, allowPaused = false)
     }
 
     fun unregister() {
@@ -393,9 +436,11 @@ class HomePipController(
             activePipTabId = null
             app.harvester.companion.core.lifecycle.AppSleepManager.setActivePipTabId(null)
             // When user drags PiP window to the bottom X dismiss target, Android exits PiP
-            // while moving the Activity to CREATED/STOPPED (not RESUMED). Pause video cleanly.
+            // while moving the Activity to CREATED/STOPPED (not RESUMED). Pause only if
+            // background playback is disabled so active audio/media survives task transitions.
+            val bgPlayEnabled = SettingsPrefs.getBool(activity, SettingsPrefs.K_BACKGROUND_PLAY, true)
             val dismissedToBackground = wasInPip && !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            if (dismissedToBackground) {
+            if (dismissedToBackground && !bgPlayEnabled) {
                 UhMediaController.pause()
             } else {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -466,22 +511,22 @@ class HomePipController(
                 val snap = UhMediaController.state.value
                 val vRect = snap.videoRect
                 if (!rect.isEmpty && vRect != null && !snap.isDocumentFullscreen &&
-                    (vRect.right - vRect.left) > 0.08f && (vRect.bottom - vRect.top) > 0.08f
+                    (vRect.right - vRect.left) > 0.08f && (vRect.bottom - vRect.top) > 0.12f
                 ) {
                     val w = rect.width().toFloat()
                     val h = rect.height().toFloat()
+                    // Clamp bottom inside the actual video bounds and exclude bottom browser bar space.
+                    val safeBottomNorm = vRect.bottom.coerceAtMost(0.88f)
                     val projected = Rect(
                         (rect.left + vRect.left * w).toInt().coerceIn(rect.left, rect.right - 16),
                         (rect.top + vRect.top * h).toInt().coerceIn(rect.top, rect.bottom - 16),
                         (rect.left + vRect.right * w).toInt().coerceIn(rect.left + 16, rect.right),
-                        (rect.top + vRect.bottom * h).toInt().coerceIn(rect.top + 16, rect.bottom),
+                        (rect.top + safeBottomNorm * h).toInt().coerceIn(rect.top + 16, rect.bottom),
                     )
-                    if (!projected.isEmpty) {
+                    if (!projected.isEmpty && projected.height() >= 32 && projected.width() >= 32) {
                         builder.setSourceRectHint(projected)
-                    } else {
-                        builder.setSourceRectHint(rect)
                     }
-                } else if (!rect.isEmpty) {
+                } else if (!rect.isEmpty && snap.isDocumentFullscreen) {
                     builder.setSourceRectHint(rect)
                 }
             }

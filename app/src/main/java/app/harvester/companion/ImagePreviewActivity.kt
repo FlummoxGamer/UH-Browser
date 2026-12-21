@@ -1,6 +1,12 @@
 package app.harvester.companion
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -27,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,7 +50,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import app.harvester.companion.theme.uhIconPainter
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,15 +60,25 @@ import app.harvester.companion.browser.menu.ContextMenuActions
 import app.harvester.companion.browser.menu.OcrResultDialog
 import app.harvester.companion.core.downloads.UhDownloadPromptController
 import app.harvester.companion.core.network.UhHttpClient
+import app.harvester.companion.startup.MlKitLazyInit
 import app.harvester.companion.theme.UHTheme
+import app.harvester.companion.theme.UhIconId
+import app.harvester.companion.theme.uhIconPainter
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import app.harvester.companion.theme.UhIconId
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 /**
  * Fullscreen Material 3 Compose Image Viewer with pinch-to-zoom, double-tap zoom,
- * pan gestures, and quick Download / Copy Image / Share / OCR actions.
+ * pan gestures, and quick Download (remote only) / Copy Image / Share / OCR actions.
  */
 class ImagePreviewActivity : AppCompatActivity() {
 
@@ -73,11 +89,16 @@ class ImagePreviewActivity : AppCompatActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
 
-        val imageUrl = intent.getStringExtra("url")
+        val extraUrl = intent.getStringExtra("url")?.trim()
+        val dataUri = intent.data
+        val imageUrl = extraUrl?.takeIf { it.isNotBlank() } ?: dataUri?.toString().orEmpty()
         val referer = intent.getStringExtra("referer")
         val title = intent.getStringExtra("title")
+        val parsedUri = runCatching { dataUri ?: Uri.parse(imageUrl) }.getOrNull()
+        val scheme = parsedUri?.scheme?.lowercase().orEmpty()
+        val isLocalUri = scheme == "content" || scheme == "file"
 
-        if (imageUrl.isNullOrBlank()) {
+        if (imageUrl.isBlank()) {
             finish()
             return
         }
@@ -94,6 +115,7 @@ class ImagePreviewActivity : AppCompatActivity() {
                 var showChrome by remember { mutableStateOf(true) }
                 var ocrText by remember { mutableStateOf<String?>(null) }
                 var isBusy by remember { mutableStateOf(false) }
+                var resolvedLocalName by remember { mutableStateOf<String?>(null) }
                 val renamePrompt by UhDownloadPromptController.renamePrompt.collectAsState()
                 val downloadAlert by UhDownloadPromptController.alertState.collectAsState()
 
@@ -102,17 +124,37 @@ class ImagePreviewActivity : AppCompatActivity() {
                     onDispose { UhDownloadPromptController.releaseUiHost() }
                 }
 
-                val displayName = remember(imageUrl, title) {
-                    ContextMenuActions.resolveDisplayFilename(imageUrl, title, "image", "jpg")
+                LaunchedEffect(parsedUri, isLocalUri, title) {
+                    if (isLocalUri && parsedUri != null && title.isNullOrBlank() && scheme == "content") {
+                        val queried = withContext(Dispatchers.IO) {
+                            runCatching {
+                                context.contentResolver.query(
+                                    parsedUri,
+                                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                                    null,
+                                    null,
+                                    null,
+                                )?.use { c -> if (c.moveToFirst()) c.getString(0)?.trim() else null }
+                            }.getOrNull()
+                        }
+                        if (!queried.isNullOrBlank()) resolvedLocalName = queried
+                    }
                 }
 
-                val imageRequest = remember(imageUrl, referer) {
+                val displayName = remember(imageUrl, title, resolvedLocalName) {
+                    resolvedLocalName?.takeIf { it.isNotBlank() }
+                        ?: ContextMenuActions.resolveDisplayFilename(imageUrl, title, "image", "jpg")
+                }
+
+                val imageRequest = remember(imageUrl, referer, isLocalUri, parsedUri) {
                     ImageRequest.Builder(context)
-                        .data(imageUrl)
-                        .addHeader("User-Agent", UhHttpClient.DEFAULT_USER_AGENT)
+                        .data(if (isLocalUri && parsedUri != null) parsedUri else imageUrl)
                         .apply {
-                            if (!referer.isNullOrBlank() && referer.startsWith("http")) {
-                                addHeader("Referer", referer)
+                            if (!isLocalUri) {
+                                addHeader("User-Agent", UhHttpClient.DEFAULT_USER_AGENT)
+                                if (!referer.isNullOrBlank() && referer.startsWith("http")) {
+                                    addHeader("Referer", referer)
+                                }
                             }
                         }
                         .crossfade(true)
@@ -247,33 +289,39 @@ class ImagePreviewActivity : AppCompatActivity() {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                IconButton(
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        ContextMenuActions.enqueueSmartDownload(
-                                            context = context,
-                                            url = imageUrl,
-                                            title = title,
-                                            fallbackPrefix = "image",
-                                            defaultMime = "image/jpeg",
-                                            defaultExt = "jpg",
-                                            referer = referer,
+                                if (!isLocalUri) {
+                                    IconButton(
+                                        enabled = !isBusy,
+                                        onClick = {
+                                            ContextMenuActions.enqueueSmartDownload(
+                                                context = context,
+                                                url = imageUrl,
+                                                title = title,
+                                                fallbackPrefix = "image",
+                                                defaultMime = "image/jpeg",
+                                                defaultExt = "jpg",
+                                                referer = referer,
+                                            )
+                                        },
+                                    ) {
+                                        Icon(
+                                            painter = uhIconPainter(id = UhIconId.UH_IC_DOWNLOADS_24),
+                                            contentDescription = "Download image",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp),
                                         )
-                                    },
-                                ) {
-                                    Icon(
-                                        painter = uhIconPainter(id = UhIconId.UH_IC_DOWNLOADS_24),
-                                        contentDescription = "Download image",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                    }
                                 }
                                 IconButton(
                                     enabled = !isBusy,
                                     onClick = {
                                         isBusy = true
                                         scope.launch {
-                                            ContextMenuActions.copyImageBitmapToClipboard(context, imageUrl, referer)
+                                            if (isLocalUri && parsedUri != null) {
+                                                copyLocalImageToClipboard(context, parsedUri)
+                                            } else {
+                                                ContextMenuActions.copyImageBitmapToClipboard(context, imageUrl, referer)
+                                            }
                                             isBusy = false
                                         }
                                     },
@@ -290,7 +338,11 @@ class ImagePreviewActivity : AppCompatActivity() {
                                     onClick = {
                                         isBusy = true
                                         scope.launch {
-                                            val res = ContextMenuActions.extractTextFromImage(imageUrl, referer)
+                                            val res = if (isLocalUri && parsedUri != null) {
+                                                extractTextFromLocalImage(context, parsedUri)
+                                            } else {
+                                                ContextMenuActions.extractTextFromImage(imageUrl, referer)
+                                            }
                                             isBusy = false
                                             val txt = res.getOrNull().orEmpty()
                                             if (txt.isNotBlank()) ocrText = txt
@@ -310,7 +362,11 @@ class ImagePreviewActivity : AppCompatActivity() {
                                     onClick = {
                                         isBusy = true
                                         scope.launch {
-                                            ContextMenuActions.shareImageFile(context, imageUrl, referer)
+                                            if (isLocalUri && parsedUri != null) {
+                                                shareLocalImageUri(context, parsedUri, intent.type)
+                                            } else {
+                                                ContextMenuActions.shareImageFile(context, imageUrl, referer)
+                                            }
                                             isBusy = false
                                         }
                                     },
@@ -329,4 +385,57 @@ class ImagePreviewActivity : AppCompatActivity() {
             }
         }
     }
+
+    private fun copyLocalImageToClipboard(context: Context, uri: Uri) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "Image", uri))
+            Toast.makeText(context, "Image copied to clipboard", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(context, "Could not copy image", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun shareLocalImageUri(context: Context, uri: Uri, rawMime: String?) {
+        val mime = rawMime?.takeIf { it.startsWith("image/") } ?: "image/*"
+        runCatching {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(share, "Share image"))
+        }.onFailure {
+            Toast.makeText(context, "Could not share image", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private suspend fun extractTextFromLocalImage(context: Context, uri: Uri): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val input = InputImage.fromFilePath(context, uri)
+                if (!MlKitLazyInit.ensureInitialized()) return@runCatching ""
+                suspendCancellableCoroutine { cont ->
+                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    val closed = AtomicBoolean(false)
+                    val closeOnce = {
+                        if (closed.compareAndSet(false, true)) runCatching { recognizer.close() }
+                    }
+                    cont.invokeOnCancellation { closeOnce() }
+                    recognizer.process(input)
+                        .addOnSuccessListener { vision ->
+                            closeOnce()
+                            if (cont.isActive) cont.resume(vision.text.orEmpty().trim())
+                        }
+                        .addOnFailureListener {
+                            closeOnce()
+                            if (cont.isActive) cont.resume("")
+                        }
+                        .addOnCanceledListener {
+                            closeOnce()
+                            if (cont.isActive) cont.resume("")
+                        }
+                }
+            }
+        }
 }

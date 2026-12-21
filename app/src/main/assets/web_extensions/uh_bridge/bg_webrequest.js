@@ -17,6 +17,7 @@
     }
     B.clearWebRequestCache = clearWebRequestCache;
 
+    const PURE_SEGMENT_CHUNK_RE = /(\.(ts|m4s|cmf[av]|fmp4|key)(\?|#|$)|(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b)/i;
     const MEDIA_CHUNK_URL_RE = /(\.(ts|m4s|cmf[av]|fmp4|key)(\?|#|$)|\/videoplayback\b|(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b)/i;
     const SIGNED_MEDIA_URL_RE = /(\.(m3u8|mpd|mp4|webm|m4v|mkv|ts|m4s|cmf[av]|key)(\?|#|$)|\/videoplayback\b|[?&](?:token|sig|signature|expires|hdnts|wmsauthsign|policy|key-pair-id)=)/i;
 
@@ -157,6 +158,9 @@
                         return {};
                     }
 
+                    const isSearchAi1P = !isThirdParty && typeof B.isSearchAiFirstPartyRequest === "function" &&
+                        B.isSearchAiFirstPartyRequest(details, reqHost, pageHost);
+
                     // 0) Local Network / Private-IP Port-Scan Guard
                     if (
                         (shieldState.lanGuard || shieldState.antiFingerprint) &&
@@ -241,6 +245,8 @@
                                     "BLOCKED_CNAME",
                                     "CNAME -> " + (cnameHit.target || "tracker")
                                 );
+                                const cnameShim = B.resolveSmartRedirect(null, details, lowerUrl);
+                                if (cnameShim) return { redirectUrl: cnameShim };
                                 B.notifyElementCollapse(details);
                                 return { cancel: true };
                             }
@@ -315,7 +321,8 @@
                             );
                             if (matched) {
                                 const allowInStandard = isThirdParty || matched.firstPartyOnly || (typeBit === B.TYPE_IMAGE) || (typeBit === B.TYPE_SUBDOCUMENT);
-                                if (shieldState.shieldLevel >= 2 || allowInStandard) {
+                                const allowFirstPartySearchAi = isSearchAi1P && !matched.firstPartyOnly && !B.FIRST_PARTY_TRACKER_PATH_RE.test(details.url);
+                                if (!allowFirstPartySearchAi && (shieldState.shieldLevel >= 2 || allowInStandard)) {
                                     B.queueBlockedStat(pageHost, matched.isTracker, reqHost, details.type);
                                     B.queueRequestLog(
                                         pageHost,
@@ -347,12 +354,13 @@
                         }
                     }
 
-                    // 3) ClearURLs + $removeparam on sub_frame & xmlhttprequest GET (never mutate signed media stream URLs)
+                    // 3) ClearURLs + $removeparam on sub_frame & xmlhttprequest GET (never mutate signed media or 1P search AI requests)
                     if (
                         details.method === "GET" &&
                         (details.type === "sub_frame" || details.type === "xmlhttprequest" || details.type === "fetch") &&
                         details.url.includes("?") &&
                         !isMediaSegment &&
+                        !isSearchAi1P &&
                         !SIGNED_MEDIA_URL_RE.test(details.url)
                     ) {
                         let nextSub = details.url;
@@ -459,14 +467,26 @@
             hadMeta: hasNewMeta,
             len: Math.max(prev ? prev.len : 0, contentLength || 0)
         });
+        const lowerUrlForItag = String(details.url || "");
+        let itag = "";
+        let vpMime = "";
+        if (lowerUrlForItag.toLowerCase().includes("/videoplayback")) {
+            try {
+                const u = new URL(lowerUrlForItag);
+                itag = u.searchParams.get("itag") || "";
+                vpMime = u.searchParams.get("mime") || "";
+            } catch (_e) {}
+        }
         try {
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STREAM_DETECTED",
                 kind: kind,
+                tabId: tabId,
                 url: details.url,
                 pageUrl: pageUrl || details.documentUrl || details.originUrl || "",
                 referer: details.documentUrl || pageUrl || "",
-                mime: contentType || "",
+                mime: contentType || vpMime || "",
+                itag: itag,
                 contentLength: contentLength || 0,
                 headers: capturedHeaders
             }).catch(() => {});
@@ -505,12 +525,12 @@
             ["blocking", "responseHeaders"]
         );
 
-        // 4B) Non-blocking media Content-Type & Content-Length observer so video segments never stall on JS hooks
+        // 4B) Non-blocking media Content-Type & Content-Length observer so videoplayback variants are inspected without stalling chunks
         api.webRequest.onHeadersReceived.addListener(
             (details) => {
                 try {
                     if (!details || !details.url) return;
-                    if (MEDIA_CHUNK_URL_RE.test(details.url)) return;
+                    if (PURE_SEGMENT_CHUNK_RE.test(details.url)) return;
                     const respHeaders = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
                     let ct = "";
                     for (let i = 0; i < respHeaders.length; i++) {
@@ -526,7 +546,7 @@
                     detectStandaloneMediaUrl(details, tabUrl, ct, clen);
                 } catch (_e) {}
             },
-            { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "object", "other"] },
+            { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "fetch", "object", "other"] },
             ["responseHeaders"]
         );
     }

@@ -151,7 +151,11 @@
 
                     const isCaptcha = B.isCaptchaOrChallengeUrl(details.url, reqHost);
                     const isSearchFlow = isSearchRedirectFlow(details.url, reqHost);
-                    const preserveReferer = isCaptcha || isSearchFlow || isMediaReq;
+                    const isSearchAi1P = reqHost && pageHost &&
+                        B.getRegistrableBase(reqHost) === B.getRegistrableBase(pageHost) &&
+                        typeof B.isSearchAiFirstPartyRequest === "function" &&
+                        B.isSearchAiFirstPartyRequest(details, reqHost, pageHost);
+                    const preserveReferer = isCaptcha || isSearchFlow || isMediaReq || isSearchAi1P;
                     const fpActive = shieldState.antiFingerprint && !isPaused;
                     // Force DNT off when Anti-Fingerprinting is active so we never leak the DNT entropy bit
                     const effectiveDnt = !fpActive && shieldState.dnt === true;

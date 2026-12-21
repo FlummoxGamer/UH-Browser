@@ -433,6 +433,9 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!isInPictureInPictureMode && ::pipController.isInitialized && !pipController.isTransitioning()) {
+            isInPipMode = false
+        }
         if (::navHelper.isInitialized) navHelper.syncSnapshot()
         PackageInstallerStager.resumePendingInstallIfPossible(this)
         window?.setBackgroundDrawable(ColorDrawable(ThemePrefs.resolveBackgroundColorInt(this)))
@@ -460,6 +463,9 @@ class HomeActivity : AppCompatActivity() {
         val onBrowser = appRouter.currentRoute is UhRoute.Browser ||
             trackedRoute is UhRoute.Browser ||
             (::navHelper.isInitialized && navHelper.isBrowserFragmentAttachedAndVisible())
+        if (pipController.shouldHideChromeForLeave(onBrowser)) {
+            isInPipMode = true
+        }
         pipController.tryEnterPipIfVideoPlaying(onBrowser)
     }
 

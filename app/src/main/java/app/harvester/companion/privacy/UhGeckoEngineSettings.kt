@@ -56,7 +56,8 @@ internal object UhGeckoEngineSettings {
             testingModeEnabled = false,
             downloadDelegate = downloadDelegate,
             preferredColorScheme = buildPreferredColorScheme(ctx),
-            automaticFontSizeAdjustment = SettingsPrefs.isTextScaleAuto(ctx),
+            // Decouple OS accessibility font scale so web player captions match mainstream browsers.
+            automaticFontSizeAdjustment = false,
             fontInflationEnabled = false,
             suspendMediaWhenInactive = !backgroundPlay,
             forceUserScalableContent = true,

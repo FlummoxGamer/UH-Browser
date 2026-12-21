@@ -262,6 +262,8 @@ internal data class WebMediaCache(
     val pageUrl: String = "",
     val streamUrl: String = "",
     val playing: Boolean = false,
+    val buffering: Boolean = false,
+    val errorMessage: String = "",
     val hasUserStartedPlayback: Boolean = false,
     val muted: Boolean = false,
     val audioOnly: Boolean = false,
@@ -310,9 +312,9 @@ internal object UhMediaStateReconciler {
         val nowMs = System.currentTimeMillis()
         val webFresh = web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
         val isPlaying = when {
-            optimisticPlayState != null && (nowMs - optimisticAtMs) <= 1_800L -> optimisticPlayState
+            optimisticPlayState != null && (nowMs - optimisticAtMs) <= 900L -> optimisticPlayState
             // Always trust engine pause immediately so opening in-app Settings or losing audio focus
-            // updates the media notification instantaneously without waiting for the 8s web cache TTL.
+            // updates the media notification instantaneously without waiting for the web cache TTL.
             geckoPaused -> false
             webFresh -> web.playing
             else -> geckoPlaying
@@ -379,6 +381,8 @@ internal object UhMediaStateReconciler {
             artworkBitmap = cachedArt,
             isPrivate = isPrivate,
             isPlaying = isPlaying,
+            isBuffering = webFresh && web.buffering,
+            errorMessage = if (webFresh) web.errorMessage else "",
             hasUserStartedPlayback = isPlaying || web.hasUserStartedPlayback || geckoPlaying,
             isMuted = web.muted,
             audioOnly = web.audioOnly,
@@ -433,6 +437,8 @@ internal object UhMediaStateReconciler {
             artworkBitmap = cachedArt,
             isPrivate = isPrivate,
             isPlaying = web.playing,
+            isBuffering = web.buffering,
+            errorMessage = web.errorMessage,
             hasUserStartedPlayback = web.playing || web.hasUserStartedPlayback,
             isMuted = web.muted,
             audioOnly = web.audioOnly,

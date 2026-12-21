@@ -321,6 +321,52 @@ object UhMediaStreamDownloader {
         }
     }
 
+    private data class ItagSpec(
+        val height: Int,
+        val label: String,
+        val isAudio: Boolean,
+        val mime: String,
+        val badge: String,
+    )
+
+    private fun parseItagSpec(itag: String): ItagSpec? = when (itag.trim()) {
+        "18" -> ItagSpec(360, "360p Video", false, "video/mp4", "MP4")
+        "22" -> ItagSpec(720, "720p HD Video", false, "video/mp4", "MP4")
+        "37" -> ItagSpec(1080, "1080p HD Video", false, "video/mp4", "MP4")
+        "134" -> ItagSpec(360, "360p Video (Muted)", false, "video/mp4", "MP4")
+        "135" -> ItagSpec(480, "480p Video (Muted)", false, "video/mp4", "MP4")
+        "136" -> ItagSpec(720, "720p Video (Muted)", false, "video/mp4", "MP4")
+        "137" -> ItagSpec(1080, "1080p Video (Muted)", false, "video/mp4", "MP4")
+        "298" -> ItagSpec(720, "720p60 Video (Muted)", false, "video/mp4", "MP4")
+        "299" -> ItagSpec(1080, "1080p60 Video (Muted)", false, "video/mp4", "MP4")
+        "243" -> ItagSpec(360, "360p Video (Muted)", false, "video/webm", "WEBM")
+        "244" -> ItagSpec(480, "480p Video (Muted)", false, "video/webm", "WEBM")
+        "247" -> ItagSpec(720, "720p Video (Muted)", false, "video/webm", "WEBM")
+        "248" -> ItagSpec(1080, "1080p Video (Muted)", false, "video/webm", "WEBM")
+        "271" -> ItagSpec(1440, "1440p Video (Muted)", false, "video/webm", "WEBM")
+        "313" -> ItagSpec(2160, "2160p 4K (Muted)", false, "video/webm", "WEBM")
+        "139" -> ItagSpec(0, "Audio Low (M4A)", true, "audio/mp4", "M4A")
+        "140" -> ItagSpec(0, "Audio High (M4A)", true, "audio/mp4", "M4A")
+        "141" -> ItagSpec(0, "Audio HD (M4A)", true, "audio/mp4", "M4A")
+        "249" -> ItagSpec(0, "Audio Low (Opus)", true, "audio/webm", "WEBM")
+        "250" -> ItagSpec(0, "Audio Med (Opus)", true, "audio/webm", "WEBM")
+        "251" -> ItagSpec(0, "Audio High (Opus)", true, "audio/webm", "WEBM")
+        else -> null
+    }
+
+    private fun extractQueryParam(url: String, key: String): String {
+        val qIdx = url.indexOf('?')
+        if (qIdx < 0) return ""
+        val query = url.substring(qIdx + 1).substringBefore('#')
+        for (pair in query.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq).equals(key, ignoreCase = true)) {
+                return runCatching { java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
+            }
+        }
+        return ""
+    }
+
     private fun collectStreamCandidates(media: UhMediaSnapshot, pageUrl: String): List<UhStreamQualityVariant> {
         val out = ArrayList<UhStreamQualityVariant>()
         fun addIfHttp(
@@ -328,19 +374,34 @@ object UhMediaStreamDownloader {
             kindHint: String,
             referer: String,
             mime: String,
+            itagHint: String,
             contentLength: Long,
             headers: Map<String, String>,
         ) {
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
             if (headers.isNotEmpty()) recordCapturedHeaders(url, headers)
-            val kind = classifyKind(url, kindHint, mime)
-            val badge = when (kind) {
-                "hls" -> "HLS"
-                "dash" -> "DASH"
-                "audio" -> extensionForUrl(url).uppercase(Locale.ROOT)
-                else -> if (url.contains(".webm", true) || mime.contains("webm", true)) "WEBM" else "MP4"
+            val isVp = url.contains("/videoplayback", ignoreCase = true)
+            val itag = itagHint.ifBlank { if (isVp) extractQueryParam(url, "itag") else "" }
+            val itagSpec = if (itag.isNotBlank()) parseItagSpec(itag) else null
+            val urlMime = if (isVp) extractQueryParam(url, "mime") else ""
+            val resolvedMime = mime.ifBlank { urlMime }.ifBlank { itagSpec?.mime.orEmpty() }
+            val clen = if (isVp) extractQueryParam(url, "clen").toLongOrNull() ?: 0L else 0L
+            val resolvedLength = maxOf(contentLength, clen)
+
+            val kind = when {
+                itagSpec?.isAudio == true -> "audio"
+                itagSpec != null -> "video"
+                else -> classifyKind(url, kindHint, resolvedMime)
+            }
+            val badge = when {
+                itagSpec != null -> itagSpec.badge
+                kind == "hls" -> "HLS"
+                kind == "dash" -> "DASH"
+                kind == "audio" -> extensionForUrl(url).uppercase(Locale.ROOT)
+                else -> if (url.contains(".webm", true) || resolvedMime.contains("webm", true)) "WEBM" else "MP4"
             }
             val label = when {
+                itagSpec != null -> itagSpec.label
                 kind == "hls" -> "Adaptive Video Stream"
                 kind == "dash" -> "Adaptive Video Stream"
                 kind == "audio" -> "Original Audio"
@@ -350,34 +411,49 @@ object UhMediaStreamDownloader {
                 url.contains("480", true) -> "480p Video"
                 else -> if (media.videoHeight > 0) "${media.videoHeight}p Video" else "Original Video"
             }
+            val resolvedHeight = when {
+                itagSpec != null -> itagSpec.height
+                kind == "video" -> media.videoHeight
+                else -> 0
+            }
             out.add(
                 UhStreamQualityVariant(
                     id = UUID.randomUUID().toString(),
                     label = label,
                     url = url,
-                    height = if (kind == "video") media.videoHeight else 0,
+                    height = resolvedHeight,
                     kind = kind,
                     mime = when (kind) {
                         "hls" -> "application/vnd.apple.mpegurl"
                         "dash" -> "application/dash+xml"
-                        "audio" -> mime.ifBlank { "audio/mp4" }
-                        else -> mime.ifBlank { if (badge == "WEBM") "video/webm" else "video/mp4" }
+                        "audio" -> resolvedMime.ifBlank { "audio/mp4" }
+                        else -> resolvedMime.ifBlank { if (badge == "WEBM") "video/webm" else "video/mp4" }
                     },
                     referer = referer.ifBlank { pageUrl },
                     headers = headers,
-                    contentLength = contentLength,
+                    contentLength = resolvedLength,
                     formatBadge = badge,
                 ),
             )
         }
 
         if (media.streamUrl.isNotBlank()) {
-            addIfHttp(media.streamUrl, "", pageUrl, "", 0L, capturedHeadersFor(media.streamUrl))
+            addIfHttp(media.streamUrl, "", pageUrl, "", "", 0L, capturedHeadersFor(media.streamUrl))
         }
         media.detectedStreams.asReversed().forEach { s ->
-            addIfHttp(s.url, s.kind, s.referer, s.mime, s.contentLength, s.headers)
+            addIfHttp(s.url, s.kind, s.referer, s.mime, s.itag, s.contentLength, s.headers)
         }
-        return out.distinctBy { it.url }
+        return out
+            .sortedByDescending { it.contentLength }
+            .distinctBy { v ->
+                if (v.url.contains("/videoplayback", ignoreCase = true)) {
+                    val it = extractQueryParam(v.url, "itag")
+                    val id = extractQueryParam(v.url, "id")
+                    if (it.isNotBlank()) "vp|$id|$it" else v.url
+                } else {
+                    v.url
+                }
+            }
     }
 
     private fun extensionForUrl(url: String): String = when {

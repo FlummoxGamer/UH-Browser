@@ -309,6 +309,7 @@ object SettingsPrefs {
     const val K_WEB_SUB_BG_STYLE = "web_sub_bg_style" // "none" | "shadow" | "pill" | "solid"
     const val K_WEB_SUB_BOTTOM_OFFSET = "web_sub_bottom_offset" // 0..35 (%)
     const val K_WEB_SUB_BYPASS_HOSTS = "web_sub_bypass_hosts" // hosts using site default
+    const val K_WEB_SUB_DELAY_MS = "web_sub_delay_ms" // -5000..5000 (ms)
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
     const val K_TEXT_SCALE = "text_scale"

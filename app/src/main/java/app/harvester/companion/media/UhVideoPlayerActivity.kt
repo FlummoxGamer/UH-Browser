@@ -392,7 +392,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         isPlayingState.value = true
         durationMsState.longValue = 0L
         positionMsState.longValue = 0L
-        playAsAudioState.value = false
+        playAsAudioState.value = source.isAudioOnly
         zoomScaleState.floatValue = 1f
         // Preserve all remembered player preferences (speed, mute, repeat, boost, delay, EQ, subtitle offset, aspect)
         pcmGainLimiter.setBoostPercent(audioBoostPercentState.intValue)
@@ -553,10 +553,12 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     attachAudioEffects(player.audioSessionId)
                     pushNotificationSnapshot(player)
                     updatePipParamsIfSupported()
-                    if (pendingAutoEnterPip) {
+                    if (pendingAutoEnterPip && currentSource?.isAudioOnly != true) {
                         pendingAutoEnterPip = false
                         enterNativePip()
                     }
+                } else if (playbackState == Player.STATE_BUFFERING) {
+                    pushNotificationSnapshot(player)
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (sleepTimerState.value == SleepTimerOption.END_OF_VIDEO) {
                         sleepTimerState.value = SleepTimerOption.OFF
@@ -606,7 +608,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
             override fun onPlayerError(error: PlaybackException) {
                 isBufferingState.value = false
-                errorMessageState.value = error.localizedMessage ?: "Unable to play this video"
+                errorMessageState.value = error.localizedMessage ?: "Unable to play this media"
+                pushNotificationSnapshot(player)
             }
         })
 
@@ -845,6 +848,9 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
             isPrivate = src.isPrivate,
             isMuted = isMutedState.value,
             aspectMode = aspectModeState.value,
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            errorMessage = errorMessageState.value.orEmpty(),
+            hasVideo = !src.isAudioOnly,
         )
     }
 
@@ -1089,7 +1095,9 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     override fun onResume() {
         super.onResume()
-        playAsAudioState.value = false
+        if (currentSource?.isAudioOnly != true) {
+            playAsAudioState.value = false
+        }
         customConfigState.value = UhPlayerCustomStore.load(this)
         if (!inPipModeState.value) applyImmersiveFullscreen()
     }
@@ -1152,10 +1160,11 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         internal const val ACTION_PIP_FORWARD = "app.harvester.companion.action.NATIVE_PIP_FORWARD"
         internal const val ACTION_PIP_MUTE = "app.harvester.companion.action.NATIVE_PIP_MUTE"
 
-        fun launchLocalUri(context: Context, uri: Uri, title: String = "") {
+        fun launchLocalUri(context: Context, uri: Uri, title: String = "", mimeType: String = "video/*") {
+            val resolvedMime = mimeType.ifBlank { "video/*" }
             val intent = Intent(context, UhVideoPlayerActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
-                setDataAndType(uri, "video/*")
+                setDataAndType(uri, resolvedMime)
                 if (title.isNotBlank()) putExtra(EXTRA_TITLE, title)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

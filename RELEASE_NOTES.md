@@ -1,12 +1,18 @@
-## v3.1.8 (Build 279)
+## v3.1.9 (Build 280)
 
-### Better Web Video Playback & Controls
-- **No More Random Media Notifications**: Media controls now appear in your notification shade only after you actually start playing audio or video, instead of showing up on pages with idle or paused clips.
-- **Instant Pause Sync**: Opening Settings or pausing playback updates the media notification right away instead of showing Playing for several seconds.
-- **Smoother Aspect Zoom & First-Tap Fullscreen**: Switching a web video to Fill or Stretch now zooms smoothly without turning the picture black, and tapping the fullscreen button on the floating video toolbar now works on the very first tap.
-- **More Reliable Video Streaming**: Fixed playback errors and heavy buffering on popular video sites while keeping full ad blocking, tracker blocking, and privacy protections turned on.
-- **Safer Overlay Scrolling**: Scrolling inside menus, popups, dialogs, and player sheets over fullscreen video no longer accidentally changes brightness or volume.
+### Faster Videos, Working AI Boxes & Full Privacy
+- **Fixed AI Summary Boxes on Search Pages**: Search pages now load their AI summary boxes properly instead of showing a refresh error, while tracker stripping and privacy rules stay turned on everywhere else.
+- **Much Faster Video Starts on Aggressive Shield**: Videos on popular streaming sites now start in just a couple of seconds instead of waiting 15 to 20 seconds—without turning down Aggressive Shield, ad blocking, or anti-tracking.
+- **Smarter Background Shield Rules**: Replaced harsh request blocks with lightweight empty responses across websites so pages stay fast and unbroken while keeping full ad and tracker blocking active.
 
-### Background Update Checks & Refreshed Update Icons
-- **Automatic Startup Update Checks**: UH now checks for updates silently in the background as soon as you open the app—no matter which screen you are on—with automatic retries, a Home menu dot badge, and the update sheet popping up when a new version is ready.
-- **Crisper System Update Icons**: Replaced the old clock-style update icon with a clean circular update arrow across the app and notifications, balanced the warning icon, swapped in a smooth expand chevron, and added clear icons to update buttons, badges, and cards.
+### Smoother PiP, Background Play & Media Controls
+- **No More Duplicate Recents Card**: Switching back from Picture-in-Picture or background playback now returns straight to the same UH window without creating a second app card or stopping your video.
+- **Video-Only Picture-in-Picture**: The mini PiP window hides browser bars, floating toolbars, and page headers before shrinking so only the playing video shows.
+- **Better Background Playback & Notifications**: Background playback stays alive through short pauses and buffering, the notification shade shows Buffering and error states properly, and tapping Pause, Play, or Seek stays in sync right away.
+- **Smarter Floating Video Toolbar**: The floating toolbar now automatically sits clear of the Like and Share buttons under inline videos.
+
+### Fullscreen Zoom, Subtitles & Better Downloads
+- **Fixed Fit & Fill Zoom Across Websites**: Switching between Fit, Fill, and Stretch with gestures or the quick strip no longer turns the video black or freezes a frame.
+- **Upgraded Fullscreen Subtitles Panel**: The quick strip Subtitles sheet now lets you pick caption tracks, toggle CC on or off, adjust style/size/color/position, and shift subtitle timing earlier or later in milliseconds. Web captions also keep their intended sizing instead of inflating with large phone font sizes.
+- **Tab-Scoped Video Downloads & Multiple Qualities**: The video downloader now shows only streams from the current tab (no more grabbing random audio from an earlier page) and detects separate video and audio quality choices.
+- **Open Downloads Right Inside UH**: Tapping a finished download from the notification or Downloads list now opens videos and audio in UH Player, images in the built-in viewer, PDFs, SVGs, HTML, JSON, and XML in a tab, and Markdown, saved web pages, text, code, and subtitle files in the new built-in reader.

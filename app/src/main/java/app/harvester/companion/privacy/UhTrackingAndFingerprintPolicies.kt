@@ -317,9 +317,10 @@ internal object UhWebRtcAndTrackingPolicy {
         mainHandler.post {
             try {
                 val s = eng.settings
-                s.automaticFontSizeAdjustment = auto
+                // Keep web player captions decoupled from Android OS font scaling by default.
+                s.automaticFontSizeAdjustment = false
                 s.fontInflationEnabled = false
-                s.fontSizeFactor = if (auto) null else (scalePercent / 100f)
+                s.fontSizeFactor = if (auto) 1.0f else (scalePercent / 100f)
             } catch (e: Exception) {
                 UHLog.w("privacy", "Failed applying text scale: ${e.message}")
             }

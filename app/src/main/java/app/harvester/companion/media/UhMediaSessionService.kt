@@ -241,12 +241,33 @@ class UhMediaSessionService : Service() {
         runCatching { am.abandonAudioFocusRequest(req) }
     }
 
+    private var lastPlaybackStateCode: Int = PlaybackStateCompat.STATE_NONE
+    private var lastPausedAtMs: Long = 0L
+
     private fun renderSnapshot(snapshot: UhMediaSnapshot) {
         syncWebAudioFocus(snapshot)
         updateMediaSession(snapshot)
-        val keepForeground = snapshot.isPlaying || snapshot.isInPipMode
+        val nowMs = System.currentTimeMillis()
+        if (snapshot.isPlaying || snapshot.isBuffering || snapshot.isInPipMode) {
+            lastPausedAtMs = 0L
+        } else if (lastPausedAtMs == 0L) {
+            lastPausedAtMs = nowMs
+        }
+        val bgPlayEnabled = app.harvester.companion.SettingsPrefs.getBool(
+            this,
+            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
+            true,
+        )
+        val inShortPauseGrace = snapshot.hasUserStartedPlayback &&
+            snapshot.errorMessage.isBlank() &&
+            lastPausedAtMs > 0L &&
+            (nowMs - lastPausedAtMs) < 25_000L
+        val keepForeground = snapshot.isPlaying ||
+            snapshot.isBuffering ||
+            snapshot.isInPipMode ||
+            (bgPlayEnabled && inShortPauseGrace)
         val artHash = if (!snapshot.isPrivate && snapshot.artworkBitmap != null) System.identityHashCode(snapshot.artworkBitmap) else 0
-        val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isInPipMode}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
+        val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isBuffering}|${snapshot.errorMessage}|${snapshot.isInPipMode}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
         val fgMismatch = (keepForeground && !isForeground) || (!keepForeground && isForeground)
         if (notifKey == lastNotificationKey && !fgMismatch) {
             return
@@ -298,6 +319,8 @@ class UhMediaSessionService : Service() {
         lastMetadataKey = ""
         lastNotificationKey = ""
         lastStatePlaying = null
+        lastPlaybackStateCode = PlaybackStateCompat.STATE_NONE
+        lastPausedAtMs = 0L
         try {
             if (isForeground) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -335,7 +358,14 @@ class UhMediaSessionService : Service() {
         val nowElapsed = SystemClock.elapsedRealtime()
         val safePos = snapshot.positionMs.coerceAtLeast(0L)
         val safeRate = if (snapshot.isPlaying) snapshot.playbackRate.coerceIn(0.25f, 4.0f) else 0f
-        if (!UhMediaTimingPolicy.shouldPushPlaybackState(
+        val nextStateCode = when {
+            snapshot.errorMessage.isNotBlank() -> PlaybackStateCompat.STATE_ERROR
+            snapshot.isBuffering -> PlaybackStateCompat.STATE_BUFFERING
+            snapshot.isPlaying -> PlaybackStateCompat.STATE_PLAYING
+            else -> PlaybackStateCompat.STATE_PAUSED
+        }
+        val stateCodeChanged = nextStateCode != lastPlaybackStateCode
+        if (!stateCodeChanged && !UhMediaTimingPolicy.shouldPushPlaybackState(
                 prevIsPlaying = lastStatePlaying,
                 prevPosMs = lastStatePosMs,
                 prevRate = lastStateRate,
@@ -349,6 +379,7 @@ class UhMediaSessionService : Service() {
             return
         }
 
+        lastPlaybackStateCode = nextStateCode
         lastStatePlaying = snapshot.isPlaying
         lastStatePosMs = safePos
         lastStateRate = safeRate
@@ -364,16 +395,13 @@ class UhMediaSessionService : Service() {
             PlaybackStateCompat.ACTION_SEEK_TO or
             PlaybackStateCompat.ACTION_STOP
 
-        val playbackState = PlaybackStateCompat.Builder()
+        val playbackStateBuilder = PlaybackStateCompat.Builder()
             .setActions(supportedActions)
-            .setState(
-                if (snapshot.isPlaying) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
-                safePos,
-                safeRate,
-                nowElapsed,
-            )
-            .build()
-        mediaSession.setPlaybackState(playbackState)
+            .setState(nextStateCode, safePos, safeRate, nowElapsed)
+        if (snapshot.errorMessage.isNotBlank()) {
+            playbackStateBuilder.setErrorMessage(PlaybackStateCompat.ERROR_CODE_UNKNOWN_ERROR, snapshot.errorMessage)
+        }
+        mediaSession.setPlaybackState(playbackStateBuilder.build())
     }
 
     private fun buildNotification(snapshot: UhMediaSnapshot): Notification {
@@ -383,7 +411,7 @@ class UhMediaSessionService : Service() {
             }
         } else {
             Intent(this, HomeActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 if (snapshot.tabId.isNotBlank()) {
                     putExtra(HomeActivity.EXTRA_SELECT_TAB_ID, snapshot.tabId)
                 }
@@ -429,7 +457,12 @@ class UhMediaSessionService : Service() {
             serviceActionIntent(ACTION_NEXT, 105),
         )
 
-        val keepOngoing = snapshot.isPlaying || snapshot.isInPipMode
+        val statusLine = when {
+            snapshot.errorMessage.isNotBlank() -> snapshot.errorMessage
+            snapshot.isBuffering -> "Buffering…"
+            else -> snapshot.artist.ifBlank { "UH Browser" }
+        }
+        val keepOngoing = snapshot.isPlaying || snapshot.isBuffering || snapshot.isInPipMode
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(
                 UhSystemIconHelper.notificationSmallIconRes(
@@ -437,7 +470,7 @@ class UhMediaSessionService : Service() {
                 )
             )
             .setContentTitle(snapshot.title.ifBlank { "Playing Media" })
-            .setContentText(snapshot.artist.ifBlank { "UH Browser" })
+            .setContentText(statusLine)
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(deletePendingIntent)
             .setVisibility(
