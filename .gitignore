@@ -8,6 +8,7 @@ captures/
 
 # AI Studio & IDE Metadata
 .aistudio/
+public/assets/aistudio/
 .idea/
 *.iml
 *.ipr
