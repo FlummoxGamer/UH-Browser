@@ -1,0 +1,73 @@
+{
+  "versionCode": 281,
+  "versionName": "3.1.10",
+  "apkUrlArm64": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-browser-3.1.10-arm64-v8a.apk",
+  "apkUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-browser-3.1.10-arm64-v8a.apk",
+  "sha256": "d008727d519b92606db4a666d2f173ef1f96e85730714ea43f78971b21aab2b4",
+  "apkSizeBytes": 276832464,
+  "changelog": "### Smoother Video Controls & Background Audio\n- **Instant Video Toolbar Dismissal**: The floating video toolbar now goes away right away when you close or leave a video, while sticking around for 8 seconds after you pause so quick controls stay handy.\n- **New Background Audio Card**: Turning on background audio mode now shows a clean audio card with cover art, live progress, play/pause, skip 10 seconds back or forward, mute, and a quick **Video** button instead of dimming the player to black. Leaving the app in audio mode also keeps it playing as audio instead of popping open Picture-in-Picture.\n- **Better Fullscreen Gestures**: Brightness and volume edge swipes now use narrower strips on the left and right sides so swiping down in the middle of the video works smoothly with each site's built-in player controls. Switching between Fit, Fill, and Stretch also stops darkening the video overlay.\n\n### Theme-Matching Subtitles & Stronger Overrides\n- **Matches Your App Theme**: The web subtitle sheet now follows your Light, Dark, or AMOLED theme with clean **Tracks** and **Style & Sync** tabs.\n- **Easy Track Picking & Search**: Long caption lists stay compact in a scrollable list with a search box when there are more than 8 tracks. Your picked caption track now stays clearly selected instead of snapping back to Off.\n- **More Consistent Custom Styles**: Custom subtitle styles now apply inside embedded players and resist sites that keep resetting caption colors or sizing.\n\n### Faster, More Accurate Downloads & Fixed Playback\n- **Downloads Play Right Away**: Fixed the playback error when opening finished videos from a notification or the Downloads screen so they open cleanly inside UH Player.\n- **Honest Sizes & Progress**: Download progress now shows exact total sizes only when the site provides them (otherwise just bytes downloaded) so totals no longer jump up and down or show 100% too early.\n- **Faster Starts & More Parallel Speed**: Stream downloads now reuse already-loaded info and grab segments faster in parallel. Protected video sites that split or lock their streams now show a clear message instead of silently failing.\n\n### System Update Polish\n- **Clearer Auto-Install Icon & Launch Prompt**: Replaced the shield icon on **Auto-install updates** with a fitting install arrow icon, and made sure the update popup shows reliably when opening or returning to the app whenever auto-check is turned on.",
+  "builtAt": "2026-12-23T21:09:48Z",
+  "apkUrlArm32": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-browser-3.1.10-armeabi-v7a.apk",
+  "sha256Arm32": "4433cdd68576187c21f5bbadb4d1c3370a94a4226a2942f5b910e37c75f12610",
+  "apkSizeBytesArm32": 211623440,
+  "deltaPatchArm64": {
+    "fromVersionCode": 280,
+    "fromSha256": "80a0d6bb63708a5ff2e8c1f42447971dd4b5c50aad398e719b41522c9b7fa922",
+    "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b280-arm64-v8a.uhp1",
+    "patchSizeBytes": 16203483,
+    "patchSha256": "3ca01b691f3060c1a133b0f776c043e6a59ef88b4cc7273c2f4af71d1633b227"
+  },
+  "deltaPatchArm32": {
+    "fromVersionCode": 280,
+    "fromSha256": "196b377f62e9b8adf6516ad7aed782629f1214ada8c8162c8a8ca5ea6f9eb748",
+    "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b280-armeabi-v7a.uhp1",
+    "patchSizeBytes": 16202339,
+    "patchSha256": "30f6f3e2a90594ab33627be44dbadd5b6b99635cfc597f24f16fc52d6de69959"
+  },
+  "deltaPatchesArm64": [
+    {
+      "fromVersionCode": 280,
+      "fromSha256": "80a0d6bb63708a5ff2e8c1f42447971dd4b5c50aad398e719b41522c9b7fa922",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b280-arm64-v8a.uhp1",
+      "patchSizeBytes": 16203483,
+      "patchSha256": "3ca01b691f3060c1a133b0f776c043e6a59ef88b4cc7273c2f4af71d1633b227"
+    },
+    {
+      "fromVersionCode": 279,
+      "fromSha256": "bb39bf79e1711815966668f453e5618c2d081492273cd8b890c2ed7afb1a321d",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b279-arm64-v8a.uhp1",
+      "patchSizeBytes": 20282193,
+      "patchSha256": "20721bdc47a1d310de23ff1ce2e099fd4161287d7e306033f9fb35d6c49fda67"
+    },
+    {
+      "fromVersionCode": 278,
+      "fromSha256": "762883162ec9bb49e207288684768e627064a9c33535f9a1d9b68824c2ce249a",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b278-arm64-v8a.uhp1",
+      "patchSizeBytes": 20291618,
+      "patchSha256": "79629967cda625eb2f3f45348f2b737e684b0e9937b0f49fc9dec0d2c1cde13d"
+    }
+  ],
+  "deltaPatchesArm32": [
+    {
+      "fromVersionCode": 280,
+      "fromSha256": "196b377f62e9b8adf6516ad7aed782629f1214ada8c8162c8a8ca5ea6f9eb748",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b280-armeabi-v7a.uhp1",
+      "patchSizeBytes": 16202339,
+      "patchSha256": "30f6f3e2a90594ab33627be44dbadd5b6b99635cfc597f24f16fc52d6de69959"
+    },
+    {
+      "fromVersionCode": 279,
+      "fromSha256": "108ee80acd0b7791449589fde045af9ae2c249236576465727c686f433365064",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b279-armeabi-v7a.uhp1",
+      "patchSizeBytes": 20281066,
+      "patchSha256": "8ece05f473dbb16804be21dbd1a99d1acd090267cbcc4f9d389abc1a971ce220"
+    },
+    {
+      "fromVersionCode": 278,
+      "fromSha256": "725452b0489ae5c9bbed63e29cccfe6d25ad2a2adadb2bf7a73c27f75e760262",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.10-281-dev/uh-patch-from-b278-armeabi-v7a.uhp1",
+      "patchSizeBytes": 20292234,
+      "patchSha256": "37f476da53de8d819001ca0c3d608499157ac4b4d66294c7f5e444884182a36e"
+    }
+  ]
+}
