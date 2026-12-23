@@ -339,5 +339,9 @@ internal fun findUhIconSpecPart2(id: Int): UhIconSpec? = when (id) {
     UhIconId.UH_IC_CHEVRON_DOWN_24 -> UhIconSpec(paths = listOf(
         UhIconPathSpec("M6,9L12,15L18,9", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 2.1f, roundCap = true, roundJoin = true),
     ))
+    UhIconId.UH_IC_SYSTEM_INSTALL_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M12,3.5V14.2M8.2,10.6L12,14.4L15.8,10.6", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M4.5,14.5V17.6A2.2,2.2 0,0 0,6.7 19.8H17.3A2.2,2.2 0,0 0,19.5 17.6V14.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
+    ))
     else -> null
 }

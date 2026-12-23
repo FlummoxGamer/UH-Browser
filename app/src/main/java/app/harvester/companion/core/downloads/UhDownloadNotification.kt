@@ -75,7 +75,7 @@ internal object UhDownloadNotification {
         downloadEstimator: UhDownloadEstimator,
     ): Notification {
         val isIndeterminate = downloadState.isIndeterminate()
-        val percentCopied = downloadState.getPercent() ?: -1
+        val percentCopied = if (isIndeterminate) 0 else (downloadState.getPercent() ?: 0)
         val fileName = downloadState.fileName?.truncateMiddle(MAX_FILENAME_LENGTH).orEmpty()
         val progressSummary = downloadState.getFormattedProgressWithSpeedAndEta(
             fileSizeFormatter = fileSizeFormatter,
@@ -251,14 +251,14 @@ internal object UhDownloadNotification {
 }
 
 private fun DownloadState.getPercent(): Int? {
-    val total = contentLength?.takeIf { it > 0L } ?: return progress?.let { (UhDownloadNotification.PERCENTAGE_MULTIPLIER * it).toInt() }
+    val total = contentLength?.takeIf { it > 0L && it >= currentBytesCopied } ?: return null
     return ((currentBytesCopied.toDouble() / total.toDouble()) * UhDownloadNotification.PERCENTAGE_MULTIPLIER)
         .toInt()
         .coerceIn(0, 100)
 }
 
 internal fun DownloadState.getProgress(fileSizeFormatter: UhFileSizeFormatter): String {
-    val total = contentLength?.takeIf { it > 0L }
+    val total = contentLength?.takeIf { it > 0L && it >= currentBytesCopied }
     return if (total == null) {
         fileSizeFormatter.formatSizeInBytes(currentBytesCopied)
     } else {
@@ -277,7 +277,7 @@ internal fun DownloadState.getFormattedProgressWithSpeedAndEta(
         bytesDownloaded = currentBytesCopied,
     )
     val speedPart = speedBps?.takeIf { it > 0L }?.let { "${fileSizeFormatter.formatSizeInBytes(it)}/s" }
-    val total = contentLength?.takeIf { it > 0L }
+    val total = contentLength?.takeIf { it > 0L && it >= currentBytesCopied }
     val etaPart = if (total != null) {
         downloadEstimator.estimatedRemainingTime(
             downloadId = id,
@@ -308,7 +308,10 @@ internal fun formatShortEta(seconds: Long): String {
     }
 }
 
-private fun DownloadState.isIndeterminate(): Boolean = contentLength == null || contentLength == 0L
+private fun DownloadState.isIndeterminate(): Boolean {
+    val total = contentLength
+    return total == null || total <= 0L || total < currentBytesCopied
+}
 
 internal fun DownloadState.getStatusDescription(
     context: Context,

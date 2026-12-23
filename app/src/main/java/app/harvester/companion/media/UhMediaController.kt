@@ -155,6 +155,12 @@ object UhMediaController {
     @Volatile
     private var pipActiveFlag: Boolean = false
 
+    @Volatile
+    private var stickySubTrackIdx: Int? = null
+
+    @Volatile
+    private var stickySubUntilMs: Long = 0L
+
     private val _pipIsolationAckTick = MutableStateFlow(0L)
     val pipIsolationAckTick: StateFlow<Long> = _pipIsolationAckTick.asStateFlow()
 
@@ -200,7 +206,7 @@ object UhMediaController {
                     reconcileFromTab(targetTab)
                 } else {
                     val sel = browserState.selectedTab
-                    val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 12_000L
+                    val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 8_000L
                     if (sel != null && webFresh && (webCache.playing || _state.value.isActive)) {
                         activeTabId = sel.id
                         reconcileFromWebOnly(sel)
@@ -375,11 +381,10 @@ object UhMediaController {
         if (nativeBridge != null) return
         val active = json.optBoolean("active", true)
         if (!active) {
-            webCache = webCache.copy(playing = false, hasVideo = false, videoRect = null, lastUpdateMs = 0L)
+            webCache = webCache.copy(playing = false, hasVideo = false, videoRect = null, audioOnly = false, lastUpdateMs = 0L)
             val tab = findActiveTab()
             val geckoPlaying = tab?.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
-            val geckoPaused = tab?.mediaSessionState?.playbackState == MediaSession.PlaybackState.PAUSED
-            if (!geckoPlaying && !geckoPaused) {
+            if (!geckoPlaying) {
                 clearMediaState()
             } else {
                 reconcileFromTab(tab)
@@ -417,6 +422,21 @@ object UhMediaController {
         if (opt != null && opt == incomingPlaying) {
             optimisticPlayState = null
         }
+        val incomingSubs = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles")
+        val nowMs = System.currentTimeMillis()
+        val resolvedSubs = if (stickySubTrackIdx != null && nowMs < stickySubUntilMs && incomingSubs.none { it.active }) {
+            val targetIdx = stickySubTrackIdx
+            if (targetIdx != null && targetIdx >= 0 && incomingSubs.any { it.index == targetIdx }) {
+                incomingSubs.map { it.copy(active = it.index == targetIdx) }
+            } else {
+                incomingSubs
+            }
+        } else {
+            if (incomingSubs.any { it.active }) {
+                stickySubTrackIdx = null
+            }
+            incomingSubs
+        }
         webCache = WebMediaCache(
             title = json.optString("title", "").trim(),
             artist = json.optString("artist", "").trim(),
@@ -444,9 +464,9 @@ object UhMediaController {
             positionMs = if (posSec.isFinite() && posSec >= 0.0) (posSec * 1000.0).toLong() else 0L,
             videoWidth = json.optInt("videoWidth", 0).coerceAtLeast(0),
             videoHeight = json.optInt("videoHeight", 0).coerceAtLeast(0),
-            subtitles = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles"),
+            subtitles = resolvedSubs,
             audioTracks = parseTrackArray(json.optJSONArray("audioTracks"), defaultKind = "audio"),
-            lastUpdateMs = System.currentTimeMillis(),
+            lastUpdateMs = nowMs,
         )
 
         val tab = findActiveTab() ?: storeRef?.state?.selectedTab
@@ -484,8 +504,8 @@ object UhMediaController {
 
     private fun parseTrackArray(arr: org.json.JSONArray?, defaultKind: String): List<UhMediaTrack> {
         if (arr == null || arr.length() == 0) return emptyList()
-        val out = ArrayList<UhMediaTrack>(arr.length().coerceAtMost(24))
-        for (i in 0 until arr.length().coerceAtMost(24)) {
+        val out = ArrayList<UhMediaTrack>(arr.length().coerceAtMost(64))
+        for (i in 0 until arr.length().coerceAtMost(64)) {
             val obj = arr.optJSONObject(i) ?: continue
             val idx = obj.optInt("index", i)
             val label = obj.optString("label", "").trim().ifBlank { "Track ${idx + 1}" }
@@ -638,6 +658,8 @@ object UhMediaController {
         if (nativeBridge == null) {
             activeTabId = ""
             webCache = WebMediaCache()
+            stickySubTrackIdx = null
+            stickySubUntilMs = 0L
             geckoArtworkBitmap = null
             geckoArtworkKey = ""
         }
@@ -776,8 +798,16 @@ object UhMediaController {
     }
 
     fun toggleAudioOnly() {
-        GeckoWebExtensionBridge.sendMediaControlAction("TOGGLE_AUDIO_ONLY")
-        _state.update { it.copy(audioOnly = !it.audioOnly, updatedAtMs = System.currentTimeMillis()) }
+        val next = !_state.value.audioOnly
+        webCache = webCache.copy(audioOnly = next)
+        GeckoWebExtensionBridge.sendMediaControlAction(if (next) "TOGGLE_AUDIO_ONLY" else "EXIT_AUDIO_ONLY")
+        _state.update { it.copy(audioOnly = next, updatedAtMs = System.currentTimeMillis()) }
+    }
+
+    fun exitAudioOnly() {
+        webCache = webCache.copy(audioOnly = false)
+        GeckoWebExtensionBridge.sendMediaControlAction("EXIT_AUDIO_ONLY")
+        _state.update { it.copy(audioOnly = false, updatedAtMs = System.currentTimeMillis()) }
     }
 
     fun setPlaybackRate(rate: Float, persistPreference: Boolean = true, applyGlobally: Boolean = false) {
@@ -850,11 +880,16 @@ object UhMediaController {
     }
 
     fun selectSubtitleTrack(trackIndex: Int) {
+        val now = System.currentTimeMillis()
+        stickySubTrackIdx = if (trackIndex >= 0) trackIndex else null
+        stickySubUntilMs = if (trackIndex >= 0) now + 3_000L else 0L
+        val updatedSubs = _state.value.subtitles.map { it.copy(active = trackIndex >= 0 && it.index == trackIndex) }
+        webCache = webCache.copy(subtitles = updatedSubs)
         GeckoWebExtensionBridge.sendMediaControlAction("SELECT_SUBTITLE", trackIndex = trackIndex)
         _state.update { snap ->
             snap.copy(
-                subtitles = snap.subtitles.map { it.copy(active = it.index == trackIndex) },
-                updatedAtMs = System.currentTimeMillis(),
+                subtitles = snap.subtitles.map { it.copy(active = trackIndex >= 0 && it.index == trackIndex) },
+                updatedAtMs = now,
             )
         }
     }

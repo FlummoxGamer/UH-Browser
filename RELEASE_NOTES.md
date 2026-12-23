@@ -1,18 +1,19 @@
-## v3.1.9 (Build 280)
+## v3.1.10 (Build 281)
 
-### Faster Videos, Working AI Boxes & Full Privacy
-- **Fixed AI Summary Boxes on Search Pages**: Search pages now load their AI summary boxes properly instead of showing a refresh error, while tracker stripping and privacy rules stay turned on everywhere else.
-- **Much Faster Video Starts on Aggressive Shield**: Videos on popular streaming sites now start in just a couple of seconds instead of waiting 15 to 20 seconds—without turning down Aggressive Shield, ad blocking, or anti-tracking.
-- **Smarter Background Shield Rules**: Replaced harsh request blocks with lightweight empty responses across websites so pages stay fast and unbroken while keeping full ad and tracker blocking active.
+### Smoother Video Controls & Background Audio
+- **Instant Video Toolbar Dismissal**: The floating video toolbar now goes away right away when you close or leave a video, while sticking around for 8 seconds after you pause so quick controls stay handy.
+- **New Background Audio Card**: Turning on background audio mode now shows a clean audio card with cover art, live progress, play/pause, skip 10 seconds back or forward, mute, and a quick **Video** button instead of dimming the player to black. Leaving the app in audio mode also keeps it playing as audio instead of popping open Picture-in-Picture.
+- **Better Fullscreen Gestures**: Brightness and volume edge swipes now use narrower strips on the left and right sides so swiping down in the middle of the video works smoothly with each site's built-in player controls. Switching between Fit, Fill, and Stretch also stops darkening the video overlay.
 
-### Smoother PiP, Background Play & Media Controls
-- **No More Duplicate Recents Card**: Switching back from Picture-in-Picture or background playback now returns straight to the same UH window without creating a second app card or stopping your video.
-- **Video-Only Picture-in-Picture**: The mini PiP window hides browser bars, floating toolbars, and page headers before shrinking so only the playing video shows.
-- **Better Background Playback & Notifications**: Background playback stays alive through short pauses and buffering, the notification shade shows Buffering and error states properly, and tapping Pause, Play, or Seek stays in sync right away.
-- **Smarter Floating Video Toolbar**: The floating toolbar now automatically sits clear of the Like and Share buttons under inline videos.
+### Theme-Matching Subtitles & Stronger Overrides
+- **Matches Your App Theme**: The web subtitle sheet now follows your Light, Dark, or AMOLED theme with clean **Tracks** and **Style & Sync** tabs.
+- **Easy Track Picking & Search**: Long caption lists stay compact in a scrollable list with a search box when there are more than 8 tracks. Your picked caption track now stays clearly selected instead of snapping back to Off.
+- **More Consistent Custom Styles**: Custom subtitle styles now apply inside embedded players and resist sites that keep resetting caption colors or sizing.
 
-### Fullscreen Zoom, Subtitles & Better Downloads
-- **Fixed Fit & Fill Zoom Across Websites**: Switching between Fit, Fill, and Stretch with gestures or the quick strip no longer turns the video black or freezes a frame.
-- **Upgraded Fullscreen Subtitles Panel**: The quick strip Subtitles sheet now lets you pick caption tracks, toggle CC on or off, adjust style/size/color/position, and shift subtitle timing earlier or later in milliseconds. Web captions also keep their intended sizing instead of inflating with large phone font sizes.
-- **Tab-Scoped Video Downloads & Multiple Qualities**: The video downloader now shows only streams from the current tab (no more grabbing random audio from an earlier page) and detects separate video and audio quality choices.
-- **Open Downloads Right Inside UH**: Tapping a finished download from the notification or Downloads list now opens videos and audio in UH Player, images in the built-in viewer, PDFs, SVGs, HTML, JSON, and XML in a tab, and Markdown, saved web pages, text, code, and subtitle files in the new built-in reader.
+### Faster, More Accurate Downloads & Fixed Playback
+- **Downloads Play Right Away**: Fixed the playback error when opening finished videos from a notification or the Downloads screen so they open cleanly inside UH Player.
+- **Honest Sizes & Progress**: Download progress now shows exact total sizes only when the site provides them (otherwise just bytes downloaded) so totals no longer jump up and down or show 100% too early.
+- **Faster Starts & More Parallel Speed**: Stream downloads now reuse already-loaded info and grab segments faster in parallel. Protected video sites that split or lock their streams now show a clear message instead of silently failing.
+
+### System Update Polish
+- **Clearer Auto-Install Icon & Launch Prompt**: Replaced the shield icon on **Auto-install updates** with a fitting install arrow icon, and made sure the update popup shows reliably when opening or returning to the app whenever auto-check is turned on.

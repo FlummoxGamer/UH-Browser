@@ -439,14 +439,18 @@ internal class UhByteRangeDownloadWorker(
         shouldScoped: Boolean,
     ) {
         val currentAfter = store.state.downloads[downloadId] ?: latestState
-        val completed = currentAfter.copy(
+        val pendingCompleted = currentAfter.copy(
             currentBytesCopied = copiedBytes,
             contentLength = finalTotal,
             status = DownloadState.Status.COMPLETED,
         )
-        store.dispatch(DownloadAction.UpdateDownloadAction(completed))
-        uhWriter.finalizeCompletedFile(completed, shouldScoped)
+        // Clear IS_PENDING=0 BEFORE dispatching COMPLETED or building open intents so UH Player never hits a source error.
+        val finalizedUri = uhWriter.finalizeCompletedFile(pendingCompleted, shouldScoped)
         uhWriter.clearTrackedUri(downloadId)
+        val syncedName = finalizedUri?.let { uhWriter.resolveDisplayName(it) }?.takeIf { it.isNotBlank() }
+            ?: pendingCompleted.fileName
+        val completed = pendingCompleted.copy(fileName = syncedName)
+        store.dispatch(DownloadAction.UpdateDownloadAction(completed))
         networkCoordinator.clearWaitingForNetwork(downloadId)
         uhEstimator.clear(downloadId)
         validators.remove(downloadId)

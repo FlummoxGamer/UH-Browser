@@ -125,7 +125,7 @@ class HomeActivity : AppCompatActivity() {
 
         val app = application as? UHApp
         isCoreReady = app?.isCoreInitialized() == true
-        UpdateRepository.onFreshAppLaunch()
+        UpdateRepository.onFreshAppLaunch(this)
         showComposeSplash = effectiveSavedState == null && HomeStartupController.shouldShowColdSplash(app, intent)
         mountHostLayers = !showComposeSplash
         pendingStartupIntent = intent
@@ -419,7 +419,7 @@ class HomeActivity : AppCompatActivity() {
                 UpdateRepository.onWarmForegroundResume()
                 UpdateRepository.checkForUpdatesOnLaunch(this)
             }
-        } else if (!isInPipMode && !showComposeSplash && !isHtml5Fs && UpdateRepository.manifest.value == null) {
+        } else if (!isInPipMode && !showComposeSplash && !isHtml5Fs) {
             UpdateRepository.checkForUpdatesOnLaunch(this)
         }
     }

@@ -382,10 +382,10 @@ object UhWebFullscreenGestureController {
                 }
 
                 if (!activeVerticalDrag && !activeHorizontalDrag) {
-                    val inTopOrBottomControlBand = downY < screenH * 0.16f || downY > screenH * 0.82f
+                    val inTopOrBottomControlBand = downY < screenH * 0.18f || downY > screenH * 0.82f
                     if (!inTopOrBottomControlBand && swipeBrVolOn && abs(dy) > slopPx && abs(dy) > abs(dx) * 1.5f) {
-                        val onLeft = downX < screenW * 0.42f
-                        val onRight = downX > screenW * 0.58f
+                        val onLeft = downX < screenW * 0.22f
+                        val onRight = downX > screenW * 0.78f
                         if (onLeft || onRight) {
                             activeVerticalDrag = true
                             dragSideBrightness = onLeft

@@ -3,6 +3,8 @@ package app.harvester.companion.core.downloads
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.provider.MediaStore
 import android.text.format.Formatter
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -212,6 +214,21 @@ internal object UhDownloadFileRouter {
             }.getOrNull()
         }
         val dir = directoryPath.ifBlank { DownloadLocationResolver.resolveTargetDirectory(context.applicationContext) }
+        // On Android 10+, prefer canonical MediaStore Downloads content:// URI matching File Manager playback.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mediaUri = runCatching {
+                val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val relativePath = UhDownloadMediaStoreHelper.resolveRelativePath(dir)
+                val entry = UhDownloadMediaStoreHelper.findExistingMediaEntry(
+                    context = context,
+                    collection = collection,
+                    fileName = fileName,
+                    relativePath = relativePath,
+                )
+                entry?.takeIf { !it.isPending }?.uri
+            }.getOrNull()
+            if (mediaUri != null) return mediaUri
+        }
         val file = File(dir, fileName)
         if (!file.exists() || !file.isFile) return null
         return runCatching {

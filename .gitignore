@@ -1,7 +1,9 @@
 # Gradle & Build Artifacts
 .gradle/
+.kotlin/
 build/
 app/build/
+*.apk
 captures/
 .cxx/
 .externalNativeBuild/

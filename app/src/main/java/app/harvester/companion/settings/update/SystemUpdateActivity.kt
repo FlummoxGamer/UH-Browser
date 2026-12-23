@@ -197,9 +197,7 @@ class SystemUpdateActivity : AppCompatActivity() {
                         },
                         onToggleAutoCheck = { enabled ->
                             UpdatePrefs.setAutoCheckEnabled(this@SystemUpdateActivity, enabled)
-                            if (!enabled) {
-                                UpdateRepository.dismissLaunchSheet()
-                            }
+                            UpdateRepository.onAutoCheckToggled(this@SystemUpdateActivity, enabled)
                         },
                         onToggleAutoDownload = { enabled ->
                             UpdatePrefs.setAutoDownloadEnabled(this@SystemUpdateActivity, enabled)

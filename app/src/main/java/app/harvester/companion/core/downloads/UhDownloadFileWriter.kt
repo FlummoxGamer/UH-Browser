@@ -291,15 +291,16 @@ class UhDownloadFileWriter(private val context: Context) : DownloadFileWriter {
 
     /**
      * Finalizes the MediaStore file row once the download status has reached COMPLETED,
-     * publishing it cleanly to the system by flipping IS_PENDING to 0.
+     * publishing it cleanly to the system by flipping IS_PENDING to 0 and returning
+     * the canonical MediaStore content:// URI.
      */
     fun finalizeCompletedFile(
         download: DownloadState,
         shouldUseScopedStorage: Boolean,
-    ) {
+    ): Uri? {
         val trackedUri = activeMediaUris.remove(download.id)
-        if (!shouldUseScopedStorage || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val fileName = download.fileName ?: return
+        if (!shouldUseScopedStorage || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return trackedUri
+        val fileName = download.fileName ?: return trackedUri
 
         val targetUri = trackedUri ?: run {
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -319,7 +320,14 @@ class UhDownloadFileWriter(private val context: Context) : DownloadFileWriter {
                 UHLog.w("download_warn", "Failed to clear IS_PENDING on completed file: ${e.message}")
             }
         }
+        return targetUri
     }
+
+    fun resolveDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull()
 
     private fun useLegacyStorageStream(
         download: DownloadState,

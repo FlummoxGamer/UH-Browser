@@ -131,7 +131,7 @@ internal object UhMediaPipHelper {
         snap: UhMediaSnapshot,
         allowPaused: Boolean = false,
     ): Boolean {
-        if (selectedTab == null) return false
+        if (selectedTab == null || snap.audioOnly) return false
         val sameTab = snap.tabId.isBlank() || snap.tabId == selectedTab.id
         val fresh = snap.updatedAtMs > 0L && (System.currentTimeMillis() - snap.updatedAtMs) < 20_000L
         val hasIsolatableVideo = sameTab && fresh && snap.hasVideo && snap.videoReady &&

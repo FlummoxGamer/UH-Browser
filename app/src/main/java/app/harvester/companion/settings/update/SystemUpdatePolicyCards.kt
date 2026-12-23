@@ -118,7 +118,7 @@ internal fun ChannelAndAutomationCard(
             title = "Auto-install updates",
             subtitle = autoInstallSubtitle,
             checked = autoInstall,
-            iconRes = UhIconId.UH_IC_SHIELD_CHECKMARK_24,
+            iconRes = UhIconId.UH_IC_SYSTEM_INSTALL_24,
             insideCard = true,
             onCheckedChange = onToggleAutoInstall,
         )

@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -19,20 +20,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,11 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,12 +126,12 @@ fun UhWebVideoToolbar(
         (vRect.bottom - vRect.top) > 0.08f
 
     var interactionWindowActive by remember(sessionKey) { mutableStateOf(false) }
-    LaunchedEffect(media.interactedAtMs, media.isPlaying, menuExpanded) {
-        if (media.interactedAtMs <= 0L) {
+    LaunchedEffect(media.interactedAtMs, media.isPlaying, media.isActive, media.hasVideo, menuExpanded) {
+        if (!media.isActive || !media.hasVideo || media.interactedAtMs <= 0L) {
             interactionWindowActive = false
             return@LaunchedEffect
         }
-        val remaining = 12_000L - (System.currentTimeMillis() - media.interactedAtMs)
+        val remaining = 8_000L - (System.currentTimeMillis() - media.interactedAtMs)
         if (remaining > 0L) {
             interactionWindowActive = true
             if (!media.isPlaying && !menuExpanded) {
@@ -132,7 +143,14 @@ fun UhWebVideoToolbar(
         }
     }
 
+    val showAudioCard = !isHtml5Fullscreen &&
+        media.isActive &&
+        media.audioOnly &&
+        !media.isNativePlayer &&
+        !media.isInPipMode
+
     val shouldShow = !isHtml5Fullscreen &&
+        !showAudioCard &&
         media.isActive &&
         media.hasVideo &&
         !media.isNativePlayer &&
@@ -333,6 +351,23 @@ fun UhWebVideoToolbar(
             }
         }
 
+        AnimatedVisibility(
+            visible = showAudioCard,
+            enter = fadeIn() + scaleIn(initialScale = 0.96f),
+            exit = fadeOut() + scaleOut(targetScale = 0.96f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(bottom = if (isBarBottom) 76.dp else 16.dp),
+        ) {
+            UhBackgroundAudioCard(
+                media = media,
+                currentHost = currentHost,
+                onReturnToVideo = { UhMediaController.exitAudioOnly() },
+            )
+        }
+
         if (showSubtitleSheet) {
             UhWebSubtitleStyleSheet(
                 pageUrl = tabUrl.ifBlank { media.pageUrl },
@@ -341,6 +376,167 @@ fun UhWebVideoToolbar(
             )
         }
     }
+}
+
+// --- Section: BackgroundAudioCardOverlay ---
+
+@Composable
+private fun UhBackgroundAudioCard(
+    media: UhMediaSnapshot,
+    currentHost: String,
+    onReturnToVideo: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val progress = if (media.durationMs > 0L) {
+        (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val artwork = media.artworkBitmap?.takeIf { !it.isRecycled }
+    val subtitleText = media.artist.ifBlank { currentHost.ifBlank { "Background Audio" } }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = scheme.surfaceContainerHigh,
+        contentColor = scheme.onSurface,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(scheme.surfaceContainerHighest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (artwork != null) {
+                        Image(
+                            bitmap = artwork.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = media.title.ifBlank { "Playing Audio" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "$subtitleText • Audio mode",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(onClick = onReturnToVideo) {
+                    Text(
+                        text = "Video",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            if (media.durationMs > 0L) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = scheme.primary,
+                    trackColor = scheme.surfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = formatAudioTime(media.positionMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TextButton(onClick = { UhMediaController.seekRelative(-10L) }) {
+                        Text("-10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = scheme.primary,
+                        contentColor = scheme.onPrimary,
+                    ) {
+                        IconButton(
+                            onClick = { UhMediaController.togglePlayPause() },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                painter = uhIconPainter(
+                                    if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
+                                ),
+                                contentDescription = if (media.isPlaying) "Pause" else "Play",
+                                tint = scheme.onPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    TextButton(onClick = { UhMediaController.seekRelative(10L) }) {
+                        Text("+10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                IconButton(
+                    onClick = { UhMediaController.toggleMute() },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        painter = uhIconPainter(
+                            if (media.isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24,
+                        ),
+                        contentDescription = if (media.isMuted) "Unmute" else "Mute",
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatAudioTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+    else String.format(java.util.Locale.US, "%d:%02d", m, s)
 }
 
 // --- Section: FloatingToolbarOverflowMenu ---

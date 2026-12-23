@@ -132,9 +132,12 @@ internal object UpdateRepository {
             !UpdatePrefs.hasPromptedNotificationPermission(context)
     }
 
-    fun onFreshAppLaunch() {
+    fun onFreshAppLaunch(context: Context? = null) {
         launchSheetPromptedCode = 0
         lastLaunchSheetShownMs = 0L
+        if (context != null && !UpdatePrefs.isAutoCheckEnabled(context)) {
+            _showLaunchSheet.value = false
+        }
     }
 
     fun onWarmForegroundResume() {
@@ -142,6 +145,23 @@ internal object UpdateRepository {
         if (!_showLaunchSheet.value) {
             launchSheetPromptedCode = 0
         }
+    }
+
+    fun onAutoCheckToggled(context: Context, enabled: Boolean) {
+        val appCtx = context.applicationContext
+        if (!enabled) {
+            _showLaunchSheet.value = false
+            launchSheetPromptedCode = 0
+            unregisterReconnectRetry(appCtx)
+            return
+        }
+        launchSheetPromptedCode = 0
+        val channel = UpdatePrefs.getChannel(appCtx)
+        val existing = _manifest.value
+        if (existing != null && existing.channel == channel && existing.versionCode > BuildConfig.VERSION_CODE) {
+            maybeShowLaunchSheetOnce(appCtx, existing, channel, userInitiated = false)
+        }
+        checkForUpdates(appCtx, userInitiated = false)
     }
 
     fun checkForUpdatesOnLaunch(context: Context) {
@@ -156,6 +176,16 @@ internal object UpdateRepository {
             val cached = _manifest.value
             if (cached != null && cached.channel == channel && cached.versionCode > BuildConfig.VERSION_CODE) {
                 maybeShowLaunchSheetOnce(appCtx, cached, channel, userInitiated = false)
+            } else {
+                // Surface sheet immediately if a verified ReadyToInstall APK exists on disk
+                val ready = _downloadState.value as? UpdateDownloadState.ReadyToInstall
+                if (ready != null && ready.versionCode > BuildConfig.VERSION_CODE) {
+                    val synth = cached ?: UpdatePrefs.loadCachedManifest(appCtx)
+                    if (synth != null && synth.versionCode == ready.versionCode && synth.channel == channel) {
+                        _manifest.value = synth
+                        maybeShowLaunchSheetOnce(appCtx, synth, channel, userInitiated = false)
+                    }
+                }
             }
             checkForUpdates(appCtx, userInitiated = false)
         }

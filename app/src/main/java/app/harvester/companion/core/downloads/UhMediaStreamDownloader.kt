@@ -60,11 +60,39 @@ object UhMediaStreamDownloader {
         val fetchedAtMs: Long,
     )
 
+    private data class CachedManifestText(
+        val finalUrl: String,
+        val body: String,
+        val fetchedAtMs: Long,
+    )
+
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val capturedHeadersCache = ConcurrentHashMap<String, Map<String, String>>()
     private val prefetchedVariantsCache = ConcurrentHashMap<String, CachedPrefetch>()
+    private val prefetchedManifestTextCache = ConcurrentHashMap<String, CachedManifestText>()
     private val selectedTaskMetaCache = ConcurrentHashMap<String, UhStreamTaskMeta>()
     private val inFlightPrefetches = ConcurrentHashMap.newKeySet<String>()
+
+    internal fun cacheManifestText(requestedUrl: String, finalUrl: String, body: String) {
+        if (body.isBlank()) return
+        if (prefetchedManifestTextCache.size >= MAX_CACHE_ENTRIES) {
+            prefetchedManifestTextCache.clear()
+        }
+        val entry = CachedManifestText(finalUrl, body, System.currentTimeMillis())
+        prefetchedManifestTextCache[requestedUrl] = entry
+        if (finalUrl != requestedUrl) {
+            prefetchedManifestTextCache[finalUrl] = entry
+        }
+    }
+
+    internal fun cachedManifestTextFor(url: String): Pair<String, String>? {
+        val entry = prefetchedManifestTextCache[url] ?: return null
+        if ((System.currentTimeMillis() - entry.fetchedAtMs) >= PREFETCH_TTL_MS) {
+            prefetchedManifestTextCache.remove(url)
+            return null
+        }
+        return entry.finalUrl to entry.body
+    }
 
     private val probeClient by lazy {
         UhHttpClient.client.newBuilder()
@@ -179,13 +207,34 @@ object UhMediaStreamDownloader {
         pageUrl: String,
     ) {
         val rawCandidates = collectStreamCandidates(media, pageUrl)
+        val isYouTubeHost = runCatching {
+            val h = URI(pageUrl).host.orEmpty().lowercase(Locale.ROOT)
+            h == "youtube.com" || h.endsWith(".youtube.com") || h == "youtu.be"
+        }.getOrDefault(false)
         if (rawCandidates.isEmpty()) {
+            val msg = if (isYouTubeHost) {
+                "YouTube protects this video from direct download. Use a supported stream or share the link instead."
+            } else {
+                "No downloadable video or audio stream detected on this page yet"
+            }
             Toast.makeText(
                 context,
-                "No downloadable video or audio stream detected on this page yet",
-                Toast.LENGTH_SHORT,
+                msg,
+                Toast.LENGTH_LONG,
             ).show()
             return
+        }
+        val allRangeOnlyCiphered = isYouTubeHost && rawCandidates.all {
+            it.url.contains("/videoplayback", true) &&
+                (it.url.contains("s=", true) || it.url.contains("lsig=", true) || it.url.contains("c=WEB", true)) &&
+                it.kind != "hls" && it.kind != "dash" && it.label.contains("(Muted)", true)
+        }
+        if (allRangeOnlyCiphered) {
+            Toast.makeText(
+                context,
+                "YouTube splits or protects this video's audio/video streams; direct download may be muted or unavailable.",
+                Toast.LENGTH_LONG,
+            ).show()
         }
 
         val immediate = ArrayList<UhStreamQualityVariant>()
@@ -367,6 +416,21 @@ object UhMediaStreamDownloader {
         return ""
     }
 
+    private fun stripRangeQueryParams(url: String): String {
+        val qIdx = url.indexOf('?')
+        if (qIdx < 0) return url
+        val base = url.substring(0, qIdx)
+        val afterQ = url.substring(qIdx + 1)
+        val hashIdx = afterQ.indexOf('#')
+        val query = if (hashIdx >= 0) afterQ.substring(0, hashIdx) else afterQ
+        val fragment = if (hashIdx >= 0) afterQ.substring(hashIdx) else ""
+        val kept = query.split('&').filter { pair ->
+            val key = pair.substringBefore('=').lowercase(Locale.ROOT)
+            key.isNotBlank() && key != "range" && key != "rn" && key != "rbuf"
+        }
+        return if (kept.isEmpty()) base + fragment else "$base?${kept.joinToString("&")}$fragment"
+    }
+
     private fun collectStreamCandidates(media: UhMediaSnapshot, pageUrl: String): List<UhStreamQualityVariant> {
         val out = ArrayList<UhStreamQualityVariant>()
         fun addIfHttp(
@@ -379,13 +443,17 @@ object UhMediaStreamDownloader {
             headers: Map<String, String>,
         ) {
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
-            if (headers.isNotEmpty()) recordCapturedHeaders(url, headers)
             val isVp = url.contains("/videoplayback", ignoreCase = true)
-            val itag = itagHint.ifBlank { if (isVp) extractQueryParam(url, "itag") else "" }
+            val normalizedUrl = if (isVp) stripRangeQueryParams(url) else url
+            if (headers.isNotEmpty()) {
+                recordCapturedHeaders(url, headers)
+                if (normalizedUrl != url) recordCapturedHeaders(normalizedUrl, headers)
+            }
+            val itag = itagHint.ifBlank { if (isVp) extractQueryParam(normalizedUrl, "itag") else "" }
             val itagSpec = if (itag.isNotBlank()) parseItagSpec(itag) else null
-            val urlMime = if (isVp) extractQueryParam(url, "mime") else ""
+            val urlMime = if (isVp) extractQueryParam(normalizedUrl, "mime") else ""
             val resolvedMime = mime.ifBlank { urlMime }.ifBlank { itagSpec?.mime.orEmpty() }
-            val clen = if (isVp) extractQueryParam(url, "clen").toLongOrNull() ?: 0L else 0L
+            val clen = if (isVp) extractQueryParam(normalizedUrl, "clen").toLongOrNull() ?: 0L else 0L
             val resolvedLength = maxOf(contentLength, clen)
 
             val kind = when {
@@ -420,7 +488,7 @@ object UhMediaStreamDownloader {
                 UhStreamQualityVariant(
                     id = UUID.randomUUID().toString(),
                     label = label,
-                    url = url,
+                    url = normalizedUrl,
                     height = resolvedHeight,
                     kind = kind,
                     mime = when (kind) {
@@ -658,13 +726,15 @@ object UhMediaStreamDownloader {
         val req = buildHttpRequest(hls.url, hls.referer.ifBlank { pageUrl }, hdrs)
         probeClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
+            val finalUrl = resp.request.url.toString()
             val body = resp.body?.string().orEmpty()
+            cacheManifestText(hls.url, finalUrl, body)
             if (!body.contains("#EXT-X-STREAM-INF", ignoreCase = true) &&
                 !body.contains("#EXT-X-MEDIA:", ignoreCase = true)
             ) {
                 return emptyList()
             }
-            return parseHlsMasterPlaylistText(resp.request.url.toString(), body, hls.referer.ifBlank { pageUrl }, hdrs)
+            return parseHlsMasterPlaylistText(finalUrl, body, hls.referer.ifBlank { pageUrl }, hdrs)
         }
     }
 
@@ -673,9 +743,11 @@ object UhMediaStreamDownloader {
         val req = buildHttpRequest(dash.url, dash.referer.ifBlank { pageUrl }, hdrs)
         probeClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
+            val finalUrl = resp.request.url.toString()
             val body = resp.body?.string().orEmpty()
+            cacheManifestText(dash.url, finalUrl, body)
             if (!body.contains("<MPD", ignoreCase = true)) return emptyList()
-            return parseDashManifestText(resp.request.url.toString(), body, dash.referer.ifBlank { pageUrl }, hdrs)
+            return parseDashManifestText(finalUrl, body, dash.referer.ifBlank { pageUrl }, hdrs)
         }
     }
 

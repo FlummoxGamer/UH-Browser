@@ -19,7 +19,6 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -41,7 +40,7 @@ import okhttp3.Request
  */
 internal object UhStreamDownloadEngine {
 
-    private const val PARALLEL_WORKERS = 4
+    private const val PARALLEL_WORKERS = 6
     private const val MAX_SEGMENT_RETRIES = 3
 
     private val streamClient by lazy {
@@ -82,10 +81,11 @@ internal object UhStreamDownloadEngine {
         val referer = initialState.referrerUrl?.takeIf { it.isNotBlank() } ?: meta?.referer
         val userAgent = initialState.userAgent
 
-        val progressUpdate: (Long, Long, Int) -> Unit = { copied, estTotal, tick ->
+        val progressUpdate: (Long, Long, Int) -> Unit = { copied, knownTotal, tick ->
+            val safeTotal = knownTotal.takeIf { it > 0L && it >= copied }
             latestState = latestState.copy(
                 currentBytesCopied = copied,
-                contentLength = estTotal.coerceAtLeast(copied),
+                contentLength = safeTotal,
                 status = DownloadState.Status.DOWNLOADING,
             )
             onStateUpdate(latestState)
@@ -424,8 +424,8 @@ internal object UhStreamDownloadEngine {
                         outSeg.writeBytes(plainBytes)
                         val done = doneCount.incrementAndGet()
                         val copied = copiedBytes.addAndGet(plainBytes.size.toLong())
-                        val estTotal = ((copied.toDouble() / done.coerceAtLeast(1)) * totalSeg).roundToInt().toLong()
-                        onProgress(copied, estTotal, done)
+                        // Pass 0L (unknown total) so notifications never fluctuate or show 100% mid-download.
+                        onProgress(copied, 0L, done)
                     }
                 }
             }.awaitAll()
@@ -593,8 +593,7 @@ internal object UhStreamDownloadEngine {
                         File(segDir, String.format(Locale.US, "d_%06d.bin", idx)).writeBytes(bytes)
                         val done = doneCount.incrementAndGet()
                         val copied = copiedBytes.addAndGet(bytes.size.toLong())
-                        val estTotal = ((copied.toDouble() / done.coerceAtLeast(1)) * total).roundToInt().toLong()
-                        onProgress(copied, estTotal, done)
+                        onProgress(copied, 0L, done)
                     }
                 }
             }.awaitAll()
@@ -935,13 +934,16 @@ internal object UhStreamDownloadEngine {
         userAgent: String?,
         headers: Map<String, String>,
     ): Pair<String, String>? {
+        UhMediaStreamDownloader.cachedManifestTextFor(url)?.let { return it }
         val modes = listOf(false to false, true to false, false to true)
         for ((stripOrigin, minimal) in modes) {
             runCatching {
                 streamClient.newCall(buildRequest(url, referer, userAgent, headers, null, stripOrigin, minimal))
                     .execute().use { resp ->
                         if (resp.isSuccessful) {
-                            return resp.request.url.toString() to resp.body?.string().orEmpty()
+                            val pair = resp.request.url.toString() to resp.body?.string().orEmpty()
+                            UhMediaStreamDownloader.cacheManifestText(url, pair.first, pair.second)
+                            return pair
                         }
                     }
             }
@@ -1001,12 +1003,12 @@ internal object UhStreamDownloadEngine {
                             output.write(buf, 0, n)
                             copied += n
                             tick++
-                            if (tick % 12 == 0) onProgress(copied, totalLen.coerceAtLeast(copied), tick / 12)
+                            if (tick % 12 == 0) onProgress(copied, totalLen, tick / 12)
                         }
                         output.flush()
                     }
                 }
-                onProgress(copied, copied, 3)
+                onProgress(copied, totalLen, 3)
                 return
             }
         }
