@@ -11,7 +11,7 @@
     let pipSavedAncestors = [];
     let pipRebindObserver = null;
     let pipRebindTimer = 0;
-    let currentAspectMode = "fit"; // canonical: "fit" | "fill" | "stretch"
+    let currentAspectMode = "fit"; // canonical: "fit" | "fill"
     let currentBoostPercent = 100; // 100..200
     let audioOnlyMode = false;
     let isScrollingNow = false;
@@ -20,19 +20,10 @@
     let scrollSettleTimer = null;
     let rafRectPending = false;
     let mediaProgressInterval = 0;
+    let mediaAliveTimer = 0;
     let lastPerfScanAt = 0;
-    let aspectClippedContainer = null;
     let lastOverlayTouchSent = false;
-    let userSelectedSubIdx = null;
-    let userSelectedSubAtMs = 0;
-    let subReassertCount = 0;
-    let mediaPresenceObserver = null;
-    let mediaPresenceTimer = 0;
     let lastSentInactiveAt = 0;
-    let spaHooksInstalled = false;
-    let webSubObserver = null;
-    let webSubObserverTimer = 0;
-    const webSubInjectedRoots = new Set();
     const subTrackListeners = new WeakSet();
     const reportedPerfStreams = new Set();
     const audioBoostNodes = new WeakMap();
@@ -44,18 +35,6 @@
             const direct = document.querySelectorAll(tagName);
             for (let i = 0; i < direct.length && out.length < 24; i++) {
                 out.push(direct[i]);
-            }
-            if (out.length > 0) return out;
-            // Fallback shadow-root scan only when no light-DOM media element exists.
-            const all = document.querySelectorAll("*");
-            const maxScan = Math.min(all.length, 400);
-            for (let i = 0; i < maxScan && out.length < 16; i++) {
-                const sr = all[i].shadowRoot;
-                if (!sr) continue;
-                const inner = sr.querySelectorAll(tagName);
-                for (let j = 0; j < inner.length && out.length < 16; j++) {
-                    out.push(inner[j]);
-                }
             }
         } catch (_e) {}
         return out;
@@ -148,20 +127,8 @@
         if (!el || !el.textTracks || subTrackListeners.has(el.textTracks)) return;
         try {
             subTrackListeners.add(el.textTracks);
-            const onTrackChange = () => {
-                // Re-assert user's chosen track once if a player immediately flips it back to disabled.
-                if (userSelectedSubIdx !== null && el.textTracks && userSelectedSubIdx < el.textTracks.length) {
-                    const chosen = el.textTracks[userSelectedSubIdx];
-                    const sincePick = Date.now() - userSelectedSubAtMs;
-                    if (chosen && chosen.mode === "disabled" && sincePick < 2000 && subReassertCount < 2) {
-                        subReassertCount++;
-                        try { chosen.mode = "showing"; } catch (_e) {}
-                    }
-                }
-                scheduleMediaReport(40);
-            };
             if (typeof el.textTracks.addEventListener === "function") {
-                el.textTracks.addEventListener("change", onTrackChange);
+                el.textTracks.addEventListener("change", () => scheduleMediaReport(40));
                 el.textTracks.addEventListener("addtrack", () => scheduleMediaReport(60));
                 el.textTracks.addEventListener("removetrack", () => scheduleMediaReport(60));
             }
@@ -173,26 +140,17 @@
         if (!el || !el.textTracks) return tracks;
         attachTextTrackListeners(el);
         try {
-            let anyShowing = false;
-            for (let i = 0; i < el.textTracks.length; i++) {
-                const tr = el.textTracks[i];
-                if (tr && tr.mode === "showing") {
-                    anyShowing = true;
-                    break;
-                }
-            }
             for (let i = 0; i < el.textTracks.length && tracks.length < 64; i++) {
                 const t = el.textTracks[i];
                 if (!t) continue;
                 const kind = String(t.kind || "subtitles").toLowerCase();
                 if (kind === "metadata" || kind === "chapters") continue;
-                const isUserStickyHidden = !anyShowing && userSelectedSubIdx === i && t.mode === "hidden";
                 tracks.push({
                     index: i,
                     label: String(t.label || t.language || ("Track " + (i + 1))).trim(),
                     language: String(t.language || "").trim(),
                     kind: kind,
-                    active: t.mode === "showing" || isUserStickyHidden
+                    active: t.mode === "showing"
                 });
             }
         } catch (_e) {}
@@ -470,105 +428,30 @@
     ].join(", ");
 
     function clearAllWebSubtitleOverrides() {
-        const styleId = "__uh_web_sub_style";
-        const mainStyle = document.getElementById(styleId);
+        const mainStyle = document.getElementById("__uh_web_sub_style");
         if (mainStyle) mainStyle.remove();
-        webSubInjectedRoots.forEach((root) => {
-            try {
-                const st = root && root.getElementById ? root.getElementById(styleId) : (root && root.querySelector ? root.querySelector("#" + styleId) : null);
-                if (st) st.remove();
-            } catch (_e) {}
-        });
-        webSubInjectedRoots.clear();
-        if (webSubObserver) {
-            try { webSubObserver.disconnect(); } catch (_e) {}
-            webSubObserver = null;
-        }
-        if (webSubObserverTimer) {
-            clearTimeout(webSubObserverTimer);
-            webSubObserverTimer = 0;
-        }
-        try {
-            const styled = document.querySelectorAll("[data-uh-sub-styled='1']");
-            for (let i = 0; i < styled.length; i++) {
-                const el = styled[i];
-                el.removeAttribute("data-uh-sub-styled");
-                el.style.removeProperty("color");
-                el.style.removeProperty("font-size");
-                el.style.removeProperty("background-color");
-                el.style.removeProperty("text-shadow");
-                el.style.removeProperty("padding");
-                el.style.removeProperty("border-radius");
-            }
-        } catch (_e) {}
     }
 
-    function applyInlineSubtitleOverrideToRoot(root, styleSpec) {
-        if (!root || !root.querySelectorAll) return;
-        try {
-            const nodes = root.querySelectorAll(WEB_SUB_CUE_SELECTOR);
-            const limit = Math.min(nodes.length, 60);
-            for (let i = 0; i < limit; i++) {
-                const n = nodes[i];
-                if (!n || !n.style) continue;
-                n.setAttribute("data-uh-sub-styled", "1");
-                n.style.setProperty("color", styleSpec.colorHex, "important");
-                n.style.setProperty("font-size", "calc(1em * " + styleSpec.fontEm + ")", "important");
-                n.style.setProperty("background-color", styleSpec.cueBg, "important");
-                n.style.setProperty("text-shadow", styleSpec.cueShadow, "important");
-                if (styleSpec.padding) n.style.setProperty("padding", styleSpec.padding, "important");
-                if (styleSpec.radius) n.style.setProperty("border-radius", styleSpec.radius, "important");
-            }
-        } catch (_e) {}
-    }
-
-    function injectSubtitleStyleIntoRoot(root, styleId, css) {
-        if (!root) return;
-        try {
-            let st = (typeof root.getElementById === "function")
-                ? root.getElementById(styleId)
-                : (root.querySelector ? root.querySelector("#" + styleId) : null);
-            if (!st) {
-                st = document.createElement("style");
-                st.id = styleId;
-                const parent = root === document ? (document.head || document.documentElement) : root;
-                if (parent && parent.appendChild) parent.appendChild(st);
-            }
-            if (st.textContent !== css) st.textContent = css;
-            if (root !== document) webSubInjectedRoots.add(root);
-        } catch (_e) {}
-    }
-
-    function syncWebSubtitleShadowRoots(styleId, css, styleSpec) {
-        try {
-            const all = document.querySelectorAll("*");
-            const maxScan = Math.min(all.length, 400);
-            for (let i = 0; i < maxScan; i++) {
-                const sr = all[i].shadowRoot;
-                if (!sr) continue;
-                if (sr.querySelector && (sr.querySelector("video") || sr.querySelector(WEB_SUB_CUE_SELECTOR) || sr.querySelector(WEB_SUB_CONTAINER_SELECTOR))) {
-                    injectSubtitleStyleIntoRoot(sr, styleId, css);
-                    applyInlineSubtitleOverrideToRoot(sr, styleSpec);
-                }
-            }
-        } catch (_e) {}
+    function hostInCsvList(host, csv) {
+        if (!host || !csv) return false;
+        const target = host.toLowerCase();
+        return String(csv).split(",").some((h) => h.trim().toLowerCase() === target);
     }
 
     function applyWebSubtitleStyle(cfg) {
         lastWebSubConfig = cfg || null;
-        const styleId = "__uh_web_sub_style";
-        if (!cfg || cfg.enabled !== true) {
+        if (!cfg) {
             clearAllWebSubtitleOverrides();
             return;
         }
         const host = C.currentNormalizedHost();
-        const bypassRaw = String(cfg.bypassHosts || "");
-        if (host && bypassRaw) {
-            const bypassed = bypassRaw.split(",").some((h) => h.trim().toLowerCase() === host);
-            if (bypassed) {
-                clearAllWebSubtitleOverrides();
-                return;
-            }
+        const globalOn = cfg.enabled === true;
+        const bypassed = hostInCsvList(host, cfg.bypassHosts);
+        const optedIn = hostInCsvList(host, cfg.optInHosts);
+        const shouldApply = (globalOn && !bypassed) || optedIn;
+        if (!shouldApply) {
+            clearAllWebSubtitleOverrides();
+            return;
         }
         const fontScale = Math.max(70, Math.min(200, Math.round(Number(cfg.fontScale) || 100)));
         const colorKey = String(cfg.textColor || "white").toLowerCase();
@@ -578,8 +461,6 @@
                     : "#FFFFFF";
         const bgKey = String(cfg.bgStyle || "pill").toLowerCase();
         const bottomOffset = Math.max(0, Math.min(35, Math.round(Number(cfg.bottomOffset) || 8)));
-        const padding = bgKey === "solid" ? "2px 6px" : bgKey === "pill" ? "2px 8px" : "";
-        const radius = bgKey === "solid" ? "3px" : bgKey === "pill" ? "8px" : "";
         const cueBg = bgKey === "solid"
             ? "rgba(0, 0, 0, 0.92)"
             : bgKey === "pill"
@@ -610,35 +491,16 @@
             "  bottom: " + bottomOffset + "% !important;",
             "}"
         ].join("\n");
-        const styleSpec = { colorHex, fontEm, cueBg, cueShadow, padding, radius };
 
-        injectSubtitleStyleIntoRoot(document, styleId, css);
-        applyInlineSubtitleOverrideToRoot(document, styleSpec);
-        syncWebSubtitleShadowRoots(styleId, css, styleSpec);
-
-        // Throttled MutationObserver re-applies override when players overwrite inline cue styles per frame.
-        if (typeof MutationObserver === "function" && document.body) {
-            if (webSubObserver) {
-                try { webSubObserver.disconnect(); } catch (_e) {}
-            }
-            webSubObserver = new MutationObserver(() => {
-                if (webSubObserverTimer) return;
-                webSubObserverTimer = setTimeout(() => {
-                    webSubObserverTimer = 0;
-                    if (!lastWebSubConfig || lastWebSubConfig.enabled !== true) return;
-                    applyInlineSubtitleOverrideToRoot(document, styleSpec);
-                    webSubInjectedRoots.forEach((r) => applyInlineSubtitleOverrideToRoot(r, styleSpec));
-                }, 120);
-            });
-            try {
-                webSubObserver.observe(document.body, {
-                    childList: true,
-                    subtree: true,
-                    attributes: true,
-                    attributeFilter: ["style", "class"]
-                });
-            } catch (_e) {}
+        const styleId = "__uh_web_sub_style";
+        let st = document.getElementById(styleId);
+        if (!st) {
+            st = document.createElement("style");
+            st.id = styleId;
+            const parent = document.head || document.documentElement;
+            if (parent && parent.appendChild) parent.appendChild(st);
         }
+        if (st.textContent !== css) st.textContent = css;
     }
 
     try {
@@ -656,36 +518,25 @@
         return false;
     }
 
-    function stopMediaPresenceWatcher() {
-        if (mediaPresenceTimer) {
-            clearTimeout(mediaPresenceTimer);
-            mediaPresenceTimer = 0;
-        }
-        if (mediaPresenceObserver) {
-            try { mediaPresenceObserver.disconnect(); } catch (_e) {}
-            mediaPresenceObserver = null;
+    function stopMediaAliveTimer() {
+        if (mediaAliveTimer) {
+            clearInterval(mediaAliveTimer);
+            mediaAliveTimer = 0;
         }
     }
 
-    function ensureMediaPresenceWatcher() {
-        if (mediaPresenceObserver || typeof MutationObserver !== "function" || !document.body) return;
-        try {
-            mediaPresenceObserver = new MutationObserver(() => {
-                if (!activeMediaEl) {
-                    stopMediaPresenceWatcher();
-                    return;
-                }
-                if (isElementEffectivelyClosed(activeMediaEl)) {
-                    if (!mediaPresenceTimer) {
-                        mediaPresenceTimer = setTimeout(() => {
-                            mediaPresenceTimer = 0;
-                            reportMediaStateNow();
-                        }, 60);
-                    }
-                }
-            });
-            mediaPresenceObserver.observe(document.body, { childList: true, subtree: true });
-        } catch (_e) {}
+    function ensureMediaAliveTimer() {
+        if (mediaAliveTimer || !activeMediaEl) return;
+        mediaAliveTimer = setInterval(() => {
+            if (!activeMediaEl) {
+                stopMediaAliveTimer();
+                return;
+            }
+            if (isElementEffectivelyClosed(activeMediaEl)) {
+                activeMediaEl = null;
+                emitInactiveMediaState();
+            }
+        }, 500);
     }
 
     function emitInactiveMediaState() {
@@ -693,8 +544,7 @@
         if ((now - lastSentInactiveAt) < 120) return;
         lastSentInactiveAt = now;
         audioOnlyMode = false;
-        userSelectedSubIdx = null;
-        stopMediaPresenceWatcher();
+        stopMediaAliveTimer();
         if (mediaProgressInterval) {
             clearInterval(mediaProgressInterval);
             mediaProgressInterval = 0;
@@ -706,45 +556,23 @@
         }).catch(() => {});
     }
 
-    function installSpaNavigationHooks() {
-        if (spaHooksInstalled) return;
-        spaHooksInstalled = true;
-        const onNav = () => {
-            setTimeout(() => {
-                if (activeMediaEl && isElementEffectivelyClosed(activeMediaEl)) {
-                    activeMediaEl = null;
-                    emitInactiveMediaState();
-                } else {
-                    reportMediaStateNow();
-                }
-            }, 80);
-        };
-        window.addEventListener("popstate", onNav, { passive: true });
-        window.addEventListener("hashchange", onNav, { passive: true });
-        window.addEventListener("pagehide", () => {
-            activeMediaEl = null;
-            emitInactiveMediaState();
-        }, { passive: true });
-        try {
-            const origPush = history.pushState;
-            if (typeof origPush === "function") {
-                history.pushState = function () {
-                    const ret = origPush.apply(this, arguments);
-                    onNav();
-                    return ret;
-                };
+    // Passive navigation signals only (never monkey-patch history.pushState/replaceState).
+    const onPassiveNav = () => {
+        setTimeout(() => {
+            if (activeMediaEl && isElementEffectivelyClosed(activeMediaEl)) {
+                activeMediaEl = null;
+                emitInactiveMediaState();
+            } else if (activeMediaEl) {
+                reportMediaStateNow();
             }
-            const origReplace = history.replaceState;
-            if (typeof origReplace === "function") {
-                history.replaceState = function () {
-                    const ret = origReplace.apply(this, arguments);
-                    onNav();
-                    return ret;
-                };
-            }
-        } catch (_e) {}
-    }
-    installSpaNavigationHooks();
+        }, 80);
+    };
+    window.addEventListener("popstate", onPassiveNav, { passive: true });
+    window.addEventListener("hashchange", onPassiveNav, { passive: true });
+    window.addEventListener("pagehide", () => {
+        activeMediaEl = null;
+        emitInactiveMediaState();
+    }, { passive: true });
 
     function reportMediaStateNow() {
         const prev = activeMediaEl;
@@ -757,11 +585,7 @@
             if (prev) emitInactiveMediaState();
             return;
         }
-        if (prev && prev !== el) {
-            userSelectedSubIdx = null;
-            subReassertCount = 0;
-        }
-        ensureMediaPresenceWatcher();
+        ensureMediaAliveTimer();
         const isVideo = el.tagName === "VIDEO";
         const meta = extractCleanMediaMetadata(el);
         const dur = isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -1017,11 +841,9 @@
     function normalizeCanonicalAspect(mode) {
         const m = String(mode || "").toLowerCase();
         if (m === "fill" || m === "cover") return "fill";
-        if (m === "stretch") return "stretch";
         return "fit";
     }
 
-    let aspectScaledTarget = null;
     const origCueTimes = typeof WeakMap === "function" ? new WeakMap() : null;
     let currentSubtitleDelayMs = 0;
 
@@ -1051,110 +873,28 @@
         }
     }
 
-    function ensureAspectStyleSheet() {
-        const id = "__uh_video_aspect_style";
-        let st = document.getElementById(id);
-        if (!st) {
-            st = document.createElement("style");
-            st.id = id;
-            st.textContent = [
-                "[data-uh-aspect-clip='1'] { overflow: hidden !important; }",
-                "[data-uh-aspect-scale='1'] { will-change: transform; }"
-            ].join("\n");
-            (document.head || document.documentElement).appendChild(st);
-        }
+    function clearAspectTransform(el) {
+        if (!el) return;
+        try {
+            el.removeAttribute("data-uh-aspect");
+            el.style.removeProperty("object-fit");
+            el.style.removeProperty("object-position");
+        } catch (_e) {}
     }
 
-    function clearAspectTransform(el, forceRepaint) {
-        if (aspectScaledTarget) {
-            try {
-                aspectScaledTarget.removeAttribute("data-uh-aspect-scale");
-                aspectScaledTarget.style.removeProperty("transform");
-                aspectScaledTarget.style.removeProperty("transform-origin");
-            } catch (_e) {}
-            aspectScaledTarget = null;
-        }
-        if (aspectClippedContainer) {
-            try { aspectClippedContainer.removeAttribute("data-uh-aspect-clip"); } catch (_e) {}
-            aspectClippedContainer = null;
-        }
-        if (el) {
-            try {
-                el.removeAttribute("data-uh-aspect");
-                el.style.removeProperty("transform");
-                el.style.removeProperty("transform-origin");
-                el.style.removeProperty("clip-path");
-                if (forceRepaint) {
-                    // Kick GeckoView hardware compositor layer so Fit never leaves a frozen frame.
-                    const prevOpacity = el.style.opacity;
-                    el.style.opacity = "0.999";
-                    requestAnimationFrame(() => {
-                        try {
-                            if (prevOpacity) el.style.opacity = prevOpacity;
-                            else el.style.removeProperty("opacity");
-                            window.dispatchEvent(new Event("resize"));
-                        } catch (_e) {}
-                    });
-                }
-            } catch (_e) {}
-        }
-    }
-
-    // Always scale only the <video> element itself so site scrims/gradients/overlays are never scaled or darkened.
-    function resolveSafeAspectScaleTarget(el) {
-        const p = el.parentElement;
-        return {
-            target: el,
-            clip: (p && p !== document.body && p !== document.documentElement) ? p : null
-        };
-    }
-
+    // Safe CSS object-fit only: avoids transform/will-change/overflow layer drops in WebRender.
     function applyAspectMode(el, mode) {
         const canonical = normalizeCanonicalAspect(mode);
-        const wasNonFit = currentAspectMode !== "fit";
         currentAspectMode = canonical;
         if (!el || el.tagName !== "VIDEO") return;
         try {
             if (canonical === "fit" || pipActive) {
-                clearAspectTransform(el, wasNonFit && !pipActive);
+                clearAspectTransform(el);
                 return;
             }
-            ensureAspectStyleSheet();
-            const pair = resolveSafeAspectScaleTarget(el);
-            const target = pair.target;
-            const clip = (pair.clip && pair.clip !== document.body && pair.clip !== document.documentElement) ? pair.clip : null;
-            if (aspectScaledTarget && aspectScaledTarget !== target) {
-                clearAspectTransform(el, false);
-            }
-            if (clip) {
-                clip.setAttribute("data-uh-aspect-clip", "1");
-                aspectClippedContainer = clip;
-            }
-            const refEl = clip || el.parentElement || el;
-            const cRect = refEl.getBoundingClientRect();
-            const vRect = el.getBoundingClientRect();
-            const refW = cRect.width > 0 ? cRect.width : (window.innerWidth || 1);
-            const refH = cRect.height > 0 ? cRect.height : (window.innerHeight || 1);
-            const natW = el.videoWidth || vRect.width || refW;
-            const natH = el.videoHeight || vRect.height || refH;
-            const containerAR = refW / Math.max(1, refH);
-            const videoAR = natW / Math.max(1, natH);
-
-            el.setAttribute("data-uh-aspect", canonical);
-            target.setAttribute("data-uh-aspect-scale", "1");
-            target.style.setProperty("transform-origin", "center center", "important");
-            if (canonical === "fill") {
-                const scale = Math.max(containerAR / videoAR, videoAR / containerAR);
-                const clamped = Math.max(1, Math.min(2.8, isFinite(scale) ? scale : 1));
-                target.style.setProperty("transform", "scale(" + clamped.toFixed(4) + ") translateZ(0)", "important");
-            } else {
-                const sx = containerAR > videoAR ? (containerAR / videoAR) : 1;
-                const sy = videoAR > containerAR ? (videoAR / containerAR) : 1;
-                const csx = Math.max(1, Math.min(2.8, isFinite(sx) ? sx : 1));
-                const csy = Math.max(1, Math.min(2.8, isFinite(sy) ? sy : 1));
-                target.style.setProperty("transform", "scale(" + csx.toFixed(4) + ", " + csy.toFixed(4) + ") translateZ(0)", "important");
-            }
-            aspectScaledTarget = target;
+            el.setAttribute("data-uh-aspect", "fill");
+            el.style.setProperty("object-fit", "cover", "important");
+            el.style.setProperty("object-position", "center center", "important");
         } catch (_e) {}
     }
 
@@ -1162,10 +902,16 @@
         audioOnlyMode = Boolean(enable);
         if (!el || el.tagName !== "VIDEO") return;
         try {
-            // Do not darken or hide the video element via opacity; Compose renders the Audio Card Overlay cleanly.
-            el.style.removeProperty("opacity");
-            if (audioOnlyMode && el.paused) {
-                el.play().catch(() => {});
+            if (audioOnlyMode) {
+                // Stop compositing video frames cleanly while keeping audio decoding alive.
+                el.setAttribute("data-uh-audio-only", "1");
+                el.style.setProperty("visibility", "hidden", "important");
+                if (el.paused) {
+                    el.play().catch(() => {});
+                }
+            } else {
+                el.removeAttribute("data-uh-audio-only");
+                el.style.removeProperty("visibility");
             }
         } catch (_e) {}
     }
@@ -1312,9 +1058,7 @@
                     break;
                 case "SELECT_SUBTITLE": {
                     const idx = Number(msg.trackIndex);
-                    userSelectedSubIdx = (isFinite(idx) && idx >= 0) ? idx : null;
-                    userSelectedSubAtMs = Date.now();
-                    subReassertCount = 0;
+                    const targetIdx = (isFinite(idx) && idx >= 0) ? idx : -1;
                     let toggledNative = false;
                     if (el.textTracks && el.textTracks.length > 0) {
                         for (let i = 0; i < el.textTracks.length; i++) {
@@ -1322,7 +1066,7 @@
                             if (!t) continue;
                             const k = String(t.kind || "").toLowerCase();
                             if (k === "metadata" || k === "chapters") continue;
-                            t.mode = (userSelectedSubIdx !== null && i === userSelectedSubIdx) ? "showing" : "disabled";
+                            t.mode = (targetIdx >= 0 && i === targetIdx) ? "showing" : "disabled";
                             toggledNative = true;
                         }
                         if (currentSubtitleDelayMs !== 0) {
@@ -1336,7 +1080,7 @@
                         if (ccBtn && typeof ccBtn.click === "function") {
                             try {
                                 const pressed = ccBtn.getAttribute("aria-pressed");
-                                const wantOn = idx >= 0;
+                                const wantOn = targetIdx >= 0;
                                 if ((wantOn && pressed === "false") || (!wantOn && pressed === "true") || pressed === null) {
                                     ccBtn.click();
                                 }
@@ -1527,7 +1271,7 @@
             }
 
             document.documentElement.classList.add("__uh_pip_active");
-            clearAspectTransform(video, false);
+            clearAspectTransform(video);
             attachPipClassesToVideo(video);
             startPipRebindWatcher();
             requestAnimationFrame(() => {

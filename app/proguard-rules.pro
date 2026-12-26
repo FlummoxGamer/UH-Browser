@@ -75,6 +75,10 @@
 -keep class com.arthenica.ffmpegkit.** { *; }
 -dontwarn com.arthenica.ffmpegkit.**
 
+# Local Python-backed media extractor bindings
+-keep class com.yausername.youtubedl_android.** { *; }
+-dontwarn com.yausername.youtubedl_android.**
+
 # ML Kit on-device Latin OCR and Language ID (supplements AAR consumer rules)
 -keep class com.google.mlkit.vision.text.** { *; }
 -keep class com.google.mlkit.nl.languageid.** { *; }

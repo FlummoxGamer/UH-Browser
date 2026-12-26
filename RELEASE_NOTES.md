@@ -1,19 +1,21 @@
-## v3.1.10 (Build 281)
+## v3.1.11 (Build 282)
 
-### Smoother Video Controls & Background Audio
-- **Instant Video Toolbar Dismissal**: The floating video toolbar now goes away right away when you close or leave a video, while sticking around for 8 seconds after you pause so quick controls stay handy.
-- **New Background Audio Card**: Turning on background audio mode now shows a clean audio card with cover art, live progress, play/pause, skip 10 seconds back or forward, mute, and a quick **Video** button instead of dimming the player to black. Leaving the app in audio mode also keeps it playing as audio instead of popping open Picture-in-Picture.
-- **Better Fullscreen Gestures**: Brightness and volume edge swipes now use narrower strips on the left and right sides so swiping down in the middle of the video works smoothly with each site's built-in player controls. Switching between Fit, Fill, and Stretch also stops darkening the video overlay.
+### Faster Video Startup & Fewer Verification Prompts
+- **Instant Video Starts**: Removed heavy background page checks so videos start right away again without a 10+ second delay or extra stutter.
+- **Smoother Searches & Checks**: Aligned browser details inside background scripts so searches and verification pages stop asking you to prove you're human as often, while keeping your privacy protections turned on.
 
-### Theme-Matching Subtitles & Stronger Overrides
-- **Matches Your App Theme**: The web subtitle sheet now follows your Light, Dark, or AMOLED theme with clean **Tracks** and **Style & Sync** tabs.
-- **Easy Track Picking & Search**: Long caption lists stay compact in a scrollable list with a search box when there are more than 8 tracks. Your picked caption track now stays clearly selected instead of snapping back to Off.
-- **More Consistent Custom Styles**: Custom subtitle styles now apply inside embedded players and resist sites that keep resetting caption colors or sizing.
+### Redesigned Background Audio Mode
+- **Compact In-Place Audio Player**: Turning on audio-only mode now swaps the video player slot for a clean, compact audio player with cover art, title, seek bar, play/pause, 10-second skips, mute, and a one-tap **Video** button. Scrolling away or switching tabs docks it cleanly at the bottom, and audio keeps playing smoothly when you switch tabs or lock your screen without popping open Picture-in-Picture.
 
-### Faster, More Accurate Downloads & Fixed Playback
-- **Downloads Play Right Away**: Fixed the playback error when opening finished videos from a notification or the Downloads screen so they open cleanly inside UH Player.
-- **Honest Sizes & Progress**: Download progress now shows exact total sizes only when the site provides them (otherwise just bytes downloaded) so totals no longer jump up and down or show 100% too early.
-- **Faster Starts & More Parallel Speed**: Stream downloads now reuse already-loaded info and grab segments faster in parallel. Protected video sites that split or lock their streams now show a clear message instead of silently failing.
+### Adaptive Subtitles & Easier Timing Sync
+- **Fits Portrait & Landscape**: The web subtitle sheet now opens as a bottom sheet in portrait and a clean side panel in landscape, fully matching your Light, Dark, or AMOLED theme.
+- **Hold-to-Repeat Sync Bar**: Added a simpler timing delay bar with **-** and **+** buttons you can tap or hold, quick step sizes (50, 100, 250, 500 ms), live offset display, and one-tap **Reset**.
+- **Lighter Custom Styles**: Subtitle styling is now much lighter so pages stay fast, with a simple per-site switch to turn overrides on or off whenever a player behaves unexpectedly.
 
-### System Update Polish
-- **Clearer Auto-Install Icon & Launch Prompt**: Replaced the shield icon on **Auto-install updates** with a fitting install arrow icon, and made sure the update popup shows reliably when opening or returning to the app whenever auto-check is turned on.
+### Universal Video & Audio Downloads
+- **Built-In Quality Picker**: Tapping Download on the video toolbar now opens an adaptive quality picker with video resolutions, audio-only options, file format labels, size estimates, and a custom file name before queueing in the background.
+- **Full Videos & Audio on More Sites**: Rebuilt downloading around a smarter built-in extractor that supports full-length videos and merges separate video and audio tracks cleanly on more popular video sites, while keeping a direct stream fallback if a site needs it.
+- **Automatic Daily Updates**: Keeps its downloader rules fresh silently once a day in the background so downloads keep working when video sites change.
+
+### Cleaner Fullscreen Aspect Switching
+- **No More Darkening or Black Screens**: Simplified web fullscreen aspect switching to safe **Fit** and **Fill** modes and removed unstable **Stretch**, stopping the player screen from dimming or turning black when switching.

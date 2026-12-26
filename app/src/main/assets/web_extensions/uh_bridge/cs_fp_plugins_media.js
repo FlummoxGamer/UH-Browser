@@ -13,14 +13,10 @@
         const { fnv1a, shuffleList, cloak, defineProtoGetter, toPageVal } = utils;
 
         const STANDARD_PDF_NAMES = [
-            "PDF Viewer",
-            "Chrome PDF Viewer",
-            "Chromium PDF Viewer",
-            "Microsoft Edge PDF Viewer",
-            "WebKit built-in PDF"
+            "PDF Viewer"
         ];
 
-        // 1) Standard 5 HTML-Spec PDF Plugins (zero unique entropy, zero synthetic tampering artifacts)
+        // 1) Gecko-consistent PDF plugin entry (avoids advertising Chromium/Edge/WebKit plugin names on Firefox UA)
         try {
             const navProto = (typeof win.Navigator !== "undefined" && win.Navigator.prototype) ||
                 (win.navigator && Object.getPrototypeOf(win.navigator));

@@ -281,7 +281,7 @@ object UhDownloadPromptController {
         )
     }
 
-    private fun handlePostNameSelection(
+    internal fun handlePostNameSelection(
         appCtx: Context,
         state: DownloadState,
         isHttp: Boolean,

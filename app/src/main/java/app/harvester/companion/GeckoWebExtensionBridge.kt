@@ -461,6 +461,7 @@ object GeckoWebExtensionBridge {
         val bgStyle = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BG_STYLE, "pill")
         val bottomOffset = SettingsPrefs.getInt(targetCtx, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8).coerceIn(0, 35)
         val bypassHosts = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BYPASS_HOSTS, "")
+        val optInHosts = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_OPT_IN_HOSTS, "")
         val payload = JSONObject().apply {
             put("action", "APPLY_WEB_SUBTITLE_STYLE")
             put("enabled", enabled)
@@ -469,6 +470,7 @@ object GeckoWebExtensionBridge {
             put("bgStyle", bgStyle)
             put("bottomOffset", bottomOffset)
             put("bypassHosts", bypassHosts)
+            put("optInHosts", optInHosts)
         }
         mainHandler.post {
             try {

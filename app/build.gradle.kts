@@ -51,8 +51,8 @@ android {
     //      android-review-checklist, release-regression-guard, and verification-before-completion
     //      plus fresh JS/XML + out-of-tree /tmp/uh-* Kotlin compile verification on EVERY batch
     //      without waiting for the user to ask.
-    versionCode = 281
-    versionName = "3.1.10"
+    versionCode = 282
+    versionName = "3.1.11"
 
     buildConfigField("String", "AMO_BASE_URL", "\"https://addons.mozilla.org\"")
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")
@@ -118,7 +118,7 @@ android {
     packaging {
         jniLibs {
             pickFirsts += "**/libxul.so"
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
         resources {
             excludes += setOf(
@@ -272,6 +272,7 @@ dependencies {
     implementation("com.wgtunnel:hevtunnel:1.4.0")
     implementation("io.coil-kt:coil-video:2.6.0")
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")

@@ -36,8 +36,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,9 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -68,7 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.HomeActivity
 import app.harvester.companion.SettingsPrefs
-import app.harvester.companion.core.downloads.UhMediaStreamDownloader
+import app.harvester.companion.core.downloads.UhMediaDownloadSheet
 import app.harvester.companion.settings.video.VideoOptionsActivity
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
@@ -85,7 +83,7 @@ import kotlin.math.roundToInt
  * - Hides automatically while the page is scrolling and reappears smoothly when scroll settles.
  * - Follows the active video smoothly with spring animation AND supports free hold-and-drag
  *   repositioning anywhere within safe viewport bounds.
- * - 3-dot overflow exposes Playback Speed, Aspect Mode (Fit/Fill/Stretch), Audio Boost (up to 200%),
+ * - 3-dot overflow exposes Playback Speed, Aspect Mode (Fit/Fill), Audio Boost (up to 200%),
  *   Global Default memory, Mute/Unmute, Background Audio Only, Reset Position, Hide, and Video Options.
  */
 @Composable
@@ -107,6 +105,7 @@ fun UhWebVideoToolbar(
     var hiddenHostsVersion by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
+    var showDownloadSheet by remember { mutableStateOf(false) }
 
     val sessionKey = "${media.tabId}|${media.pageUrl}"
     var hasUserDragged by remember(sessionKey) { mutableStateOf(false) }
@@ -165,10 +164,10 @@ fun UhWebVideoToolbar(
         if (!shouldShow) menuExpanded = false
     }
 
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val pillBg = if (isDark) Color(0xB8121212) else Color(0xD9FFFFFF)
-    val pillFg = if (isDark) Color.White else Color(0xFF111111)
-    val pillBorder = if (isDark) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.14f)
+    val scheme = MaterialTheme.colorScheme
+    val pillBg = scheme.surfaceContainerHigh.copy(alpha = 0.90f)
+    val pillFg = scheme.onSurface
+    val pillBorder = scheme.outlineVariant.copy(alpha = 0.65f)
 
     val density = LocalDensity.current
 
@@ -269,13 +268,7 @@ fun UhWebVideoToolbar(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         IconButton(
-                            onClick = {
-                                UhMediaStreamDownloader.promptDownloadFromMedia(
-                                    context = context,
-                                    media = media,
-                                    pageUrl = tabUrl.ifBlank { media.pageUrl },
-                                )
-                            },
+                            onClick = { showDownloadSheet = true },
                             modifier = Modifier.size(40.dp),
                         ) {
                             Icon(
@@ -351,21 +344,45 @@ fun UhWebVideoToolbar(
             }
         }
 
-        AnimatedVisibility(
-            visible = showAudioCard,
-            enter = fadeIn() + scaleIn(initialScale = 0.96f),
-            exit = fadeOut() + scaleOut(targetScale = 0.96f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(horizontal = 14.dp)
-                .padding(bottom = if (isBarBottom) 76.dp else 16.dp),
-        ) {
-            UhBackgroundAudioCard(
-                media = media,
-                currentHost = currentHost,
-                onReturnToVideo = { UhMediaController.exitAudioOnly() },
-            )
+        // In-place Audio-Only Player Overlay replaces the video slot directly when visible;
+        // falls back to a compact bottom strip when the user scrolls away or switches tabs.
+        if (showAudioCard) {
+            val inlineSlot = vRect?.takeIf { videoVisibleInViewport && !media.isScrolling }
+            if (inlineSlot != null) {
+                val slotLeftPx = (inlineSlot.left * maxWidthPx).roundToInt()
+                val slotTopPx = (inlineSlot.top * maxHeightPx).roundToInt()
+                val slotW = with(density) { ((inlineSlot.right - inlineSlot.left) * maxWidthPx).toDp() }
+                val slotH = with(density) { ((inlineSlot.bottom - inlineSlot.top) * maxHeightPx).toDp() }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(slotLeftPx, slotTopPx) }
+                        .width(slotW.coerceAtLeast(180.dp))
+                        .height(slotH.coerceAtLeast(136.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    UhAudioOnlyPlayerOverlay(
+                        media = media,
+                        currentHost = currentHost,
+                        inPlace = true,
+                        onReturnToVideo = { UhMediaController.exitAudioOnly() },
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = if (isBarBottom) 76.dp else 14.dp),
+                ) {
+                    UhAudioOnlyPlayerOverlay(
+                        media = media,
+                        currentHost = currentHost,
+                        inPlace = false,
+                        onReturnToVideo = { UhMediaController.exitAudioOnly() },
+                    )
+                }
+            }
         }
 
         if (showSubtitleSheet) {
@@ -375,44 +392,62 @@ fun UhWebVideoToolbar(
                 onDismiss = { showSubtitleSheet = false },
             )
         }
+
+        if (showDownloadSheet) {
+            UhMediaDownloadSheet(
+                media = media,
+                pageUrl = tabUrl.ifBlank { media.pageUrl },
+                onDismiss = { showDownloadSheet = false },
+            )
+        }
     }
 }
 
-// --- Section: BackgroundAudioCardOverlay ---
+// --- Section: AudioOnlyPlayerOverlay ---
 
 @Composable
-private fun UhBackgroundAudioCard(
+private fun UhAudioOnlyPlayerOverlay(
     media: UhMediaSnapshot,
     currentHost: String,
+    inPlace: Boolean,
     onReturnToVideo: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val progress = if (media.durationMs > 0L) {
-        (media.positionMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+    val artwork = media.artworkBitmap?.takeIf { !it.isRecycled }
+    val subtitleText = media.artist.ifBlank { currentHost.ifBlank { "Audio mode" } }
+    val durationMs = media.durationMs
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubValue by remember { mutableFloatStateOf(0f) }
+    val liveProgress = if (durationMs > 0L) {
+        (media.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
-    val artwork = media.artworkBitmap?.takeIf { !it.isRecycled }
-    val subtitleText = media.artist.ifBlank { currentHost.ifBlank { "Background Audio" } }
+    val sliderValue = if (isScrubbing) scrubValue else liveProgress
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(if (inPlace) 0.dp else 16.dp),
+        color = if (inPlace) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
         contentColor = scheme.onSurface,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
-        shadowElevation = 8.dp,
-        modifier = Modifier.fillMaxWidth(),
+        border = if (inPlace) null else BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
+        shadowElevation = if (inPlace) 0.dp else 6.dp,
+        modifier = if (inPlace) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = if (inPlace) 10.dp else 8.dp),
+            verticalArrangement = if (inPlace) Arrangement.Center else Arrangement.spacedBy(4.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(if (inPlace) 48.dp else 40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(scheme.surfaceContainerHighest),
+                        .background(scheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (artwork != null) {
@@ -434,7 +469,7 @@ private fun UhBackgroundAudioCard(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = media.title.ifBlank { "Playing Audio" },
+                        text = media.title.ifBlank { "Audio playing" },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.onSurface,
@@ -442,75 +477,12 @@ private fun UhBackgroundAudioCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "$subtitleText • Audio mode",
+                        text = "$subtitleText • Audio only",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-                TextButton(onClick = onReturnToVideo) {
-                    Text(
-                        text = "Video",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
-            if (media.durationMs > 0L) {
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = scheme.primary,
-                    trackColor = scheme.surfaceVariant,
-                )
-            }
-
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = formatAudioTime(media.positionMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TextButton(onClick = { UhMediaController.seekRelative(-10L) }) {
-                        Text("-10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = scheme.primary,
-                        contentColor = scheme.onPrimary,
-                    ) {
-                        IconButton(
-                            onClick = { UhMediaController.togglePlayPause() },
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                painter = uhIconPainter(
-                                    if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
-                                ),
-                                contentDescription = if (media.isPlaying) "Pause" else "Play",
-                                tint = scheme.onPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    TextButton(onClick = { UhMediaController.seekRelative(10L) }) {
-                        Text("+10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
                 }
                 IconButton(
                     onClick = { UhMediaController.toggleMute() },
@@ -524,6 +496,81 @@ private fun UhBackgroundAudioCard(
                         tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+                TextButton(onClick = onReturnToVideo) {
+                    Text(
+                        text = "Video",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            if (durationMs > 0L) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = formatAudioTime(
+                            if (isScrubbing) (scrubValue * durationMs).toLong() else media.positionMs,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                    Slider(
+                        value = sliderValue,
+                        onValueChange = {
+                            isScrubbing = true
+                            scrubValue = it
+                        },
+                        onValueChangeFinished = {
+                            val targetMs = (scrubValue * durationMs).toLong()
+                            isScrubbing = false
+                            UhMediaController.seekTo(targetMs)
+                        },
+                        modifier = Modifier.weight(1f).height(26.dp),
+                    )
+                    Text(
+                        text = formatAudioTime(durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { UhMediaController.seekRelative(-10L) }) {
+                    Text("-10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = scheme.primary,
+                    contentColor = scheme.onPrimary,
+                ) {
+                    IconButton(
+                        onClick = { UhMediaController.togglePlayPause() },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            painter = uhIconPainter(
+                                if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
+                            ),
+                            contentDescription = if (media.isPlaying) "Pause" else "Play",
+                            tint = scheme.onPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = { UhMediaController.seekRelative(10L) }) {
+                    Text("+10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -591,7 +638,7 @@ private fun UhWebVideoOverflowMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("fit" to "Fit", "fill" to "Fill", "stretch" to "Stretch").forEach { (key, label) ->
+                listOf("fit" to "Fit", "fill" to "Fill").forEach { (key, label) ->
                     VideoOptionChip(
                         label = label,
                         selected = normalizedAspect == key,

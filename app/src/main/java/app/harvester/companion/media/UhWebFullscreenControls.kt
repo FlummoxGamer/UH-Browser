@@ -683,7 +683,7 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
         }
     }
 
-    val aspectOrder = remember { listOf("fit", "fill", "stretch") }
+    val aspectOrder = remember { listOf("fit", "fill") }
     val normalizedAspect = UhWebVideoPrefs.normalizeAspect(media.aspectMode)
     val density = LocalDensity.current
 
@@ -821,17 +821,13 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // 1. Aspect Mode (Fit -> Fill -> Stretch)
+                            // 1. Aspect Mode (Fit -> Fill)
                             IconButton(
                                 onClick = {
                                     val nextIdx = (aspectOrder.indexOf(normalizedAspect) + 1) % aspectOrder.size
                                     val nextMode = aspectOrder[nextIdx]
                                     UhMediaController.setAspectMode(nextMode)
-                                    val label = when (nextMode) {
-                                        "fill" -> "Fill"
-                                        "stretch" -> "Stretch"
-                                        else -> "Fit"
-                                    }
+                                    val label = if (nextMode == "fill") "Fill" else "Fit"
                                     UhWebFullscreenGestureController.showBadge("Aspect: $label")
                                     stripExpanded = false
                                     UhWebFullscreenGestureController.pokeQuickPill()

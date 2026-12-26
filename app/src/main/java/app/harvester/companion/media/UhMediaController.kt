@@ -155,12 +155,6 @@ object UhMediaController {
     @Volatile
     private var pipActiveFlag: Boolean = false
 
-    @Volatile
-    private var stickySubTrackIdx: Int? = null
-
-    @Volatile
-    private var stickySubUntilMs: Long = 0L
-
     private val _pipIsolationAckTick = MutableStateFlow(0L)
     val pipIsolationAckTick: StateFlow<Long> = _pipIsolationAckTick.asStateFlow()
 
@@ -424,19 +418,6 @@ object UhMediaController {
         }
         val incomingSubs = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles")
         val nowMs = System.currentTimeMillis()
-        val resolvedSubs = if (stickySubTrackIdx != null && nowMs < stickySubUntilMs && incomingSubs.none { it.active }) {
-            val targetIdx = stickySubTrackIdx
-            if (targetIdx != null && targetIdx >= 0 && incomingSubs.any { it.index == targetIdx }) {
-                incomingSubs.map { it.copy(active = it.index == targetIdx) }
-            } else {
-                incomingSubs
-            }
-        } else {
-            if (incomingSubs.any { it.active }) {
-                stickySubTrackIdx = null
-            }
-            incomingSubs
-        }
         webCache = WebMediaCache(
             title = json.optString("title", "").trim(),
             artist = json.optString("artist", "").trim(),
@@ -464,7 +445,7 @@ object UhMediaController {
             positionMs = if (posSec.isFinite() && posSec >= 0.0) (posSec * 1000.0).toLong() else 0L,
             videoWidth = json.optInt("videoWidth", 0).coerceAtLeast(0),
             videoHeight = json.optInt("videoHeight", 0).coerceAtLeast(0),
-            subtitles = resolvedSubs,
+            subtitles = incomingSubs,
             audioTracks = parseTrackArray(json.optJSONArray("audioTracks"), defaultKind = "audio"),
             lastUpdateMs = nowMs,
         )
@@ -658,8 +639,6 @@ object UhMediaController {
         if (nativeBridge == null) {
             activeTabId = ""
             webCache = WebMediaCache()
-            stickySubTrackIdx = null
-            stickySubUntilMs = 0L
             geckoArtworkBitmap = null
             geckoArtworkKey = ""
         }
@@ -875,14 +854,11 @@ object UhMediaController {
 
     private fun normalizeAspectMode(raw: String): String = when (raw.trim().lowercase()) {
         "fill", "cover" -> "fill"
-        "stretch" -> "stretch"
         else -> "fit"
     }
 
     fun selectSubtitleTrack(trackIndex: Int) {
         val now = System.currentTimeMillis()
-        stickySubTrackIdx = if (trackIndex >= 0) trackIndex else null
-        stickySubUntilMs = if (trackIndex >= 0) now + 3_000L else 0L
         val updatedSubs = _state.value.subtitles.map { it.copy(active = trackIndex >= 0 && it.index == trackIndex) }
         webCache = webCache.copy(subtitles = updatedSubs)
         GeckoWebExtensionBridge.sendMediaControlAction("SELECT_SUBTITLE", trackIndex = trackIndex)

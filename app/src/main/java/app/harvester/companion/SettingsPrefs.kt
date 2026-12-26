@@ -254,6 +254,12 @@ object SettingsPrefs {
         }
     }
 
+    fun getLong(ctx: Context, key: String, def: Long = 0L): Long = p(ctx).getLong(key, def)
+
+    fun setLong(ctx: Context, key: String, v: Long) {
+        p(ctx).edit().putLong(key, v).apply()
+    }
+
     fun getString(ctx: Context, key: String, def: String = ""): String =
         p(ctx).getString(key, def) ?: def
 
@@ -285,7 +291,7 @@ object SettingsPrefs {
     const val K_VIDEO_GESTURE_SWIPE_SEEK = "video_gesture_swipe_seek"
     const val K_VIDEO_GESTURE_SWIPE_BR_VOL = "video_gesture_swipe_br_vol"
     const val K_VIDEO_KEEP_AWAKE = "video_keep_screen_awake"
-    const val K_VIDEO_DEFAULT_ASPECT = "video_default_aspect_mode" // "fit" | "fill" | "stretch"
+    const val K_VIDEO_DEFAULT_ASPECT = "video_default_aspect_mode" // "fit" | "fill"
     const val K_VIDEO_SEEK_STEP_SEC = "video_seek_step_sec" // 5 | 10 | 15 | 30
     const val K_VIDEO_HOLD_BOOST_SPEED = "video_hold_boost_speed" // "1.5" | "2.0" | "2.5" | "3.0"
     const val K_VIDEO_HUD_TIMEOUT_MS = "video_hud_timeout_ms" // 0 (Never) | 2000 | 3000 | 4000 | 5000
@@ -309,7 +315,9 @@ object SettingsPrefs {
     const val K_WEB_SUB_BG_STYLE = "web_sub_bg_style" // "none" | "shadow" | "pill" | "solid"
     const val K_WEB_SUB_BOTTOM_OFFSET = "web_sub_bottom_offset" // 0..35 (%)
     const val K_WEB_SUB_BYPASS_HOSTS = "web_sub_bypass_hosts" // hosts using site default
+    const val K_WEB_SUB_OPT_IN_HOSTS = "web_sub_opt_in_hosts" // hosts opted in when global override is off
     const val K_WEB_SUB_DELAY_MS = "web_sub_delay_ms" // -5000..5000 (ms)
+    const val K_EXTRACTOR_LAST_UPDATE_MS = "media_extractor_last_update_ms"
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
     const val K_TEXT_SCALE = "text_scale"

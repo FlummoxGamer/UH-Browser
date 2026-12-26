@@ -473,7 +473,10 @@ object UhWebVideoPrefs {
     private val privateAspects = HashMap<String, String>()
     private val privateSpeeds = HashMap<String, Float>()
 
-    fun normalizeAspect(raw: String?): String = UhNativePlayerPrefs.normalizeAspect(raw)
+    fun normalizeAspect(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "fill", "cover" -> "fill"
+        else -> "fit"
+    }
 
     fun normalizeHost(rawUrlOrHost: String): String {
         val trimmed = rawUrlOrHost.trim()
@@ -489,11 +492,11 @@ object UhWebVideoPrefs {
     fun getGlobalAspect(context: Context): String {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val fallback = SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_DEFAULT_ASPECT, "fit")
-        return UhNativePlayerPrefs.normalizeAspect(sp.getString(K_GLOBAL_ASPECT, fallback))
+        return normalizeAspect(sp.getString(K_GLOBAL_ASPECT, fallback))
     }
 
     fun setGlobalAspect(context: Context, mode: String) {
-        val safe = UhNativePlayerPrefs.normalizeAspect(mode)
+        val safe = normalizeAspect(mode)
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(K_GLOBAL_ASPECT, safe).apply()
     }
@@ -513,9 +516,9 @@ object UhWebVideoPrefs {
         val host = normalizeHost(rawUrlOrHost)
         if (host.isNotBlank()) {
             if (isPrivate) {
-                synchronized(lock) { privateAspects[host] }?.let { return it }
+                synchronized(lock) { privateAspects[host] }?.let { return normalizeAspect(it) }
             } else {
-                readStringMap(context, K_SITE_ASPECT_JSON)[host]?.let { return UhNativePlayerPrefs.normalizeAspect(it) }
+                readStringMap(context, K_SITE_ASPECT_JSON)[host]?.let { return normalizeAspect(it) }
             }
         }
         return getGlobalAspect(context)
@@ -535,7 +538,7 @@ object UhWebVideoPrefs {
 
     fun setSiteAspect(context: Context, rawUrlOrHost: String, mode: String, isPrivate: Boolean) {
         val host = normalizeHost(rawUrlOrHost)
-        val safe = UhNativePlayerPrefs.normalizeAspect(mode)
+        val safe = normalizeAspect(mode)
         if (host.isBlank()) {
             if (!isPrivate) setGlobalAspect(context, safe)
             return

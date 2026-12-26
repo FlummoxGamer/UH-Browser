@@ -33,6 +33,10 @@
 
         const cfg = bootCfg || {};
         const isChallenge = isCaptchaFrame();
+        // Exempt verification/CAPTCHA frames before wrapping Function.prototype.toString or Error.prototype.stack.
+        if (isChallenge) {
+            return;
+        }
 
         const utils = createPageUtils(window, false);
 
@@ -80,16 +84,12 @@
                 if (targetS.fpHardened) return;
                 targetS.fpHardened = true;
                 const targetUtils = targetWin === window ? utils : createPageUtils(targetWin, false);
-                if (!isChallenge) {
-                    installGraphicsGuard(fpState, targetUtils, selectWebGlProfile);
-                }
+                installGraphicsGuard(fpState, targetUtils, selectWebGlProfile);
                 installSensorsGuard(fpState, targetUtils);
                 installWorkersGuard(fpState, targetUtils, selectWebGlProfile);
                 installSurfaceGuard(fpState, targetUtils);
-                if (!isChallenge) {
-                    installAudioAndFontGuard(fpState, targetUtils);
-                    installFontsGuard(fpState, targetUtils);
-                }
+                installAudioAndFontGuard(fpState, targetUtils);
+                installFontsGuard(fpState, targetUtils);
                 installPluginsMediaGuard(fpState, targetUtils);
                 installIntlLocaleGuard(fpState, targetUtils);
                 installWebRtcGeoGuard(fpState, targetUtils);
@@ -179,13 +179,20 @@
             let S = pageWin[API_KEY];
             if (S && (S.syncArmed || S.fpHardened)) return;
 
+            const isChallenge = typeof ns.isCaptchaFrame === "function" && ns.isCaptchaFrame();
+            if (isChallenge) {
+                if (S) {
+                    try { S.syncArmed = true; } catch (_e) {}
+                }
+                return;
+            }
+
             const utils = ns.createPageUtils(pageWin, true);
             xrayUtilsRef = utils;
             S = pageWin[API_KEY];
             if (S) {
                 try { S.syncArmed = true; } catch (_e) {}
             }
-            const isChallenge = typeof ns.isCaptchaFrame === "function" && ns.isCaptchaFrame();
 
             const resolveTopBase = () => {
                 if (cfg && cfg.topOriginBase) return String(cfg.topOriginBase).toLowerCase();
@@ -218,15 +225,11 @@
                 if (S) {
                     try { S.fpHardened = true; } catch (_e) {}
                 }
-                if (!isChallenge) {
-                    ns.installGraphicsGuard(xrayStateRef, utils, ns.selectWebGlProfile);
-                }
+                ns.installGraphicsGuard(xrayStateRef, utils, ns.selectWebGlProfile);
                 ns.installSensorsGuard(xrayStateRef, utils);
                 ns.installSurfaceGuard(xrayStateRef, utils);
-                if (!isChallenge) {
-                    ns.installAudioAndFontGuard(xrayStateRef, utils);
-                    ns.installFontsGuard(xrayStateRef, utils);
-                }
+                ns.installAudioAndFontGuard(xrayStateRef, utils);
+                ns.installFontsGuard(xrayStateRef, utils);
                 if (typeof ns.installPluginsMediaGuard === "function") ns.installPluginsMediaGuard(xrayStateRef, utils);
                 if (typeof ns.installIntlLocaleGuard === "function") ns.installIntlLocaleGuard(xrayStateRef, utils);
                 if (typeof ns.installWebRtcGeoGuard === "function") ns.installWebRtcGeoGuard(xrayStateRef, utils);

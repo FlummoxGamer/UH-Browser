@@ -136,6 +136,46 @@ internal class UhByteRangeDownloadWorker(
             store.dispatch(DownloadAction.UpdateDownloadAction(latestState))
             onPostNotification(latestState, true)
 
+            if (UhMediaExtractorEngine.isExtractorTask(initial.url, initial.contentType)) {
+                try {
+                    UhMediaExtractorEngine.executeDownload(
+                        context = context,
+                        initialState = latestState,
+                        shouldUseScopedStorage = shouldScoped,
+                        uhWriter = uhWriter,
+                        isCancelledOrPaused = {
+                            val st = store.state.downloads[downloadId]?.status
+                            !isActive || downloadId in userStoppedIds || st == DownloadState.Status.PAUSED || st == DownloadState.Status.CANCELLED
+                        },
+                        onStateUpdate = { updated ->
+                            latestState = updated
+                            store.dispatch(DownloadAction.UpdateDownloadAction(updated))
+                        },
+                        onPostNotification = onPostNotification,
+                        onCompleted = { finalState, finalBytes ->
+                            completeDownload(downloadId, finalState, finalBytes, finalBytes, shouldScoped)
+                        },
+                    )
+                } catch (ce: CancellationException) {
+                    val latest = store.state.downloads[downloadId] ?: latestState
+                    if (latest.status == DownloadState.Status.DOWNLOADING) {
+                        val paused = latest.copy(status = DownloadState.Status.PAUSED)
+                        store.dispatch(DownloadAction.UpdateDownloadAction(paused))
+                        onPostNotification(paused, false)
+                    }
+                    onDetachForeground()
+                } catch (e: Exception) {
+                    UHLog.throwable("download_error", "Media extractor download failed for ${initial.fileName}", e)
+                    val failed = latestState.copy(status = DownloadState.Status.FAILED)
+                    store.dispatch(DownloadAction.UpdateDownloadAction(failed))
+                    onPostNotification(failed, false)
+                    onDetachForeground()
+                } finally {
+                    activeJobs.remove(downloadId)
+                }
+                return@launch
+            }
+
             if (UhMediaStreamDownloader.requiresRemuxDownload(initial.url, initial.contentType)) {
                 try {
                     UhMediaStreamDownloader.executeStreamDownload(
