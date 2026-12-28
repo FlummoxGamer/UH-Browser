@@ -78,6 +78,8 @@
 # Local Python-backed media extractor bindings (yt-dlp-android 2.0.2)
 -keep class dev.ffmpegkit_maintained.ytdlp.** { *; }
 -dontwarn dev.ffmpegkit_maintained.ytdlp.**
+-keep class com.chaquo.python.** { *; }
+-dontwarn com.chaquo.python.**
 
 # NewPipeExtractor & Rhino JS interpreter
 -keep class org.schabi.newpipe.extractor.** { *; }

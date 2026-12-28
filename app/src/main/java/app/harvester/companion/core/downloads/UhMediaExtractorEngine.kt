@@ -10,6 +10,7 @@ import dev.ffmpegkit_maintained.ytdlp.YtDlpException
 import dev.ffmpegkit_maintained.ytdlp.YtDlpRequest
 import java.io.File
 import java.io.OutputStream
+import java.lang.reflect.InvocationTargetException
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
@@ -316,18 +317,13 @@ internal object UhMediaExtractorEngine {
         val tempDir = File(appCtx.cacheDir, "uh_probe_${UUID.randomUUID().toString().take(8)}")
         var cookieFile: File? = null
         return try {
-            val req = YtDlpRequest(pageUrl).apply {
-                addOption("-J")
-                addOption("--no-playlist")
-                addOption("--skip-download")
-                addOption("--no-warnings")
-                if (isPrivate) addOption("--no-cache-dir")
-                if (isYouTubeUrl(pageUrl)) {
-                    addOption("--extractor-args", "youtube:player_client=android_vr,ios,tv,mweb")
-                }
-                cookieFile = applyHeadersAndCookies(this, tempDir, pageUrl, headers)
-            }
-            val rawOut = YtDlp.execute(req).out.orEmpty().trim()
+            cookieFile = writeCookieFile(tempDir, pageUrl, headers)
+            val rawOut = probeYtDlpJsonViaReflection(
+                pageUrl = pageUrl,
+                isPrivate = isPrivate,
+                headers = headers,
+                cookiePath = cookieFile?.absolutePath,
+            ).trim()
             val jsonStart = rawOut.indexOf('{')
             if (jsonStart < 0) return Result.failure(IllegalStateException("No downloadable formats found"))
             val parsed = parseYtDlpJson(JSONObject(rawOut.substring(jsonStart)), pageUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec)
@@ -338,6 +334,10 @@ internal object UhMediaExtractorEngine {
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (ite: InvocationTargetException) {
+            val cause = ite.targetException ?: ite
+            if (!isPrivate) UHLog.w("media_dl", "yt-dlp probe failed: ${cause.message?.take(140)}")
+            Result.failure(cause)
         } catch (ye: YtDlpException) {
             if (!isPrivate) UHLog.w("media_dl", "yt-dlp probe failed: ${ye.message?.take(140)}")
             Result.failure(ye)
@@ -348,6 +348,69 @@ internal object UhMediaExtractorEngine {
             runCatching { cookieFile?.delete() }
             runCatching { tempDir.deleteRecursively() }
         }
+    }
+
+    /**
+     * Probes full format/audio metadata using the bundled Chaquopy Python `yt_dlp` module via reflection.
+     * Required because yt-dlp-android 2.0.2's `YtDlp.execute(...)` always returns empty stdout and
+     * ignores `-J` / `--skip-download`.
+     */
+    private fun probeYtDlpJsonViaReflection(
+        pageUrl: String,
+        isPrivate: Boolean,
+        headers: Map<String, String>,
+        cookiePath: String?,
+    ): String {
+        val pythonClass = Class.forName("com.chaquo.python.Python")
+        val pyObjClass = Class.forName("com.chaquo.python.PyObject")
+        val pyInstance = pythonClass.getMethod("getInstance").invoke(null)
+            ?: throw IllegalStateException("Python runtime not started")
+        val getModule = pythonClass.getMethod("getModule", String::class.java)
+        val callAttr = pyObjClass.getMethod("callAttr", String::class.java, Array<Any?>::class.java)
+
+        val builtins = getModule.invoke(pyInstance, "builtins")
+            ?: throw IllegalStateException("Python builtins unavailable")
+        val pyGlobals = callAttr.invoke(builtins, "dict", emptyArray<Any?>())
+            ?: throw IllegalStateException("Could not allocate Python globals")
+
+        val safeHeaders = JSONObject()
+        headers.forEach { (k, v) ->
+            if (v.isNotBlank() && !k.equals("Cookie", true)) {
+                safeHeaders.put(k, v)
+            }
+        }
+        val headersJson = if (safeHeaders.length() > 0) safeHeaders.toString() else ""
+
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_url", pageUrl))
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_private", isPrivate))
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_is_yt", isYouTubeUrl(pageUrl)))
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_cookie", cookiePath.orEmpty()))
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_headers", headersJson))
+
+        val script = """
+import json, yt_dlp
+_opts = {
+    "quiet": True,
+    "no_warnings": True,
+    "noplaylist": True,
+    "skip_download": True,
+}
+if _uh_private:
+    _opts["cachedir"] = False
+if _uh_cookie:
+    _opts["cookiefile"] = _uh_cookie
+if _uh_headers:
+    _opts["http_headers"] = json.loads(_uh_headers)
+if _uh_is_yt:
+    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "ios", "tv", "mweb"]}}
+with yt_dlp.YoutubeDL(_opts) as _ydl:
+    _info = _ydl.extract_info(_uh_url, download=False)
+_uh_json = json.dumps(_info or {}, default=str)
+""".trimIndent()
+
+        callAttr.invoke(builtins, "exec", arrayOf<Any?>(script, pyGlobals))
+        val jsonObj = callAttr.invoke(pyGlobals, "get", arrayOf<Any?>("_uh_json"))
+        return jsonObj?.toString().orEmpty()
     }
 
     private fun parseYtDlpJson(
@@ -593,17 +656,15 @@ internal object UhMediaExtractorEngine {
         var cookieFile: File? = null
         try {
             val req = YtDlpRequest(meta.pageUrl).apply {
+                setOutputTemplate(outTemplate.absolutePath)
                 addOption("-f", formatSelector)
                 addOption("--no-playlist")
-                addOption("--no-warnings")
-                if (meta.isPrivate) addOption("--no-cache-dir")
-                addOption("-o", outTemplate.absolutePath)
-                if (isYouTubeUrl(meta.pageUrl)) {
-                    addOption("--extractor-args", "youtube:player_client=android_vr,ios,tv,mweb")
-                }
-                cookieFile = applyHeadersAndCookies(this, workDir, meta.pageUrl, meta.headers)
+                cookieFile = applyYtDlpDownloadHeaders(this, workDir, meta.pageUrl, meta.headers)
             }
-            YtDlp.execute(req)
+            val resp = YtDlp.execute(req, null)
+            if (!resp.isSuccess) {
+                throw IllegalStateException("Media track download failed (code ${resp.exitCode})")
+            }
         } finally {
             runCatching { cookieFile?.delete() }
         }
@@ -680,7 +741,7 @@ internal object UhMediaExtractorEngine {
         else -> ""
     }
 
-    private fun applyHeadersAndCookies(
+    private fun applyYtDlpDownloadHeaders(
         req: YtDlpRequest,
         tempDir: File,
         url: String,
@@ -689,7 +750,19 @@ internal object UhMediaExtractorEngine {
         headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
             ?.takeIf { it.isNotBlank() }?.let { req.addOption("--user-agent", it) }
         headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value
-            ?.takeIf { it.isNotBlank() }?.let { req.addOption("--referer", it) }
+            ?.takeIf { it.isNotBlank() }?.let { req.addOption("--add-header", "Referer:$it") }
+        val cookieFile = writeCookieFile(tempDir, url, headers)
+        if (cookieFile != null) {
+            req.addOption("--cookies", cookieFile.absolutePath)
+        }
+        return cookieFile
+    }
+
+    private fun writeCookieFile(
+        tempDir: File,
+        url: String,
+        headers: Map<String, String>,
+    ): File? {
         val cookieHeader = headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
         if (cookieHeader.isNullOrBlank()) return null
         val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
@@ -706,7 +779,6 @@ internal object UhMediaExtractorEngine {
             }
         }
         cookieFile.writeText(sb.toString())
-        req.addOption("--cookies", cookieFile.absolutePath)
         return cookieFile
     }
 
