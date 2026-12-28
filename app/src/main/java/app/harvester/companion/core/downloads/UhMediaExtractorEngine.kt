@@ -131,6 +131,9 @@ internal object UhMediaExtractorEngine {
         url.startsWith(TASK_URL_PREFIX) || contentType.equals(MIME_EXTRACTOR_TASK, ignoreCase = true)
 
     fun registerTask(taskId: String, meta: UhExtractorTaskMeta): String {
+        if (taskMetaCache.size >= 32) {
+            taskMetaCache.clear()
+        }
         val url = "$TASK_URL_PREFIX$taskId"
         taskMetaCache[url] = meta
         return url
@@ -627,7 +630,7 @@ _uh_json = json.dumps(_info or {}, default=str)
         onPostNotification: (DownloadState, Boolean) -> Unit,
         onCompleted: (DownloadState, Long) -> Unit,
     ) {
-        val meta = taskMetaCache.remove(initialState.url)
+        val meta = taskMetaCache[initialState.url]
             ?: throw IllegalStateException("Download task expired; please reopen the video")
         val appCtx = context.applicationContext
         val workDir = File(appCtx.cacheDir, "uh_ext_${initialState.id.take(10)}_${System.currentTimeMillis() % 10000}").apply { mkdirs() }
@@ -746,6 +749,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                 }
                 outStream.flush()
             }
+            taskMetaCache.remove(initialState.url)
             onCompleted(latestState, finalSize)
         } finally {
             runCatching { workDir.deleteRecursively() }

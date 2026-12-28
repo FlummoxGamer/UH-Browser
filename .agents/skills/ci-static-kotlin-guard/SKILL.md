@@ -17,7 +17,8 @@ description: Zero-local-APK CI parity and strict static Kotlin/Compose/JS/XML ve
 - **Unbounded retry / hot loops**: Never write `while (true)`/`while (isActive)` reconnect/polling loops without `delay(...)` or backoff; avoid `.retry()` with no bound.
 - **SQL & Room safety**: Avoid `NOT IN (SELECT ...)` without `NOT NULL`, unescaped `LIKE '%$var%'`, and string-interpolated `execSQL(...)`.
 - **Coroutines & jobs**: Cancel any stored `var xJob: Job?` before relaunching; never use `runBlocking` on UI/main threads; always rethrow `CancellationException` inside `suspend` catches.
-- **Exact signatures & overrides**: Grep every modified caller/override across `app/src/main/java/` to confirm parameter names, defaults, visibility (`internal`/`private`), and nullability (`String` vs `String?`).
+- **Exact signatures, external types & nullability**: Grep callers/overrides across `app/src/main/java/` AND audit every external SDK/library property and method used in changed lines (`DownloadState.fileName`, `DownloadState.contentType`, `Intent.action`, `Response.body`, `DisplayCutout`, third-party extractors). Watch out for `String?.equals(...)`, which accepts a nullable receiver and fools reviewers into calling non-null `.endsWith()`, `.startsWith()`, `.contains()`, `.trim()`, or `.substring()` on the next expression without `?.` or `.orEmpty()`.
+- **Anti-compaction full-diff re-audit**: When `kotlinc` is absent in the sandbox, NEVER rely on a compaction summary for earlier waves. Inspect EVERY changed file from all waves directly for receiver nullability, unresolved imports, Compose parameter names, and runtime protocol routing before claiming CI readiness.
 
 ## 3. Compose, Manifest & Non-Kotlin Checks
 - **Compose scope checks**: Verify `.clip(shape)` precedes `.clickable()`, `pointerInput(Unit)` does not capture stale changing lambdas/state, `WindowInsets(0)` is only used when a parent actually consumed insets, and `DropdownMenu` children use `fillMaxWidth()` (never `fillMaxSize()`).
@@ -29,5 +30,6 @@ description: Zero-local-APK CI parity and strict static Kotlin/Compose/JS/XML ve
 - [ ] Confirm zero build artifacts exist inside the repository root or `app/`.
 - [ ] Confirm zero local `val` names shadow package prefixes on qualified expressions.
 - [ ] Confirm every referenced import, `UhIconId`, `SettingsPrefs` key, and `R.*` resource exists.
+- [ ] Confirm zero non-safe calls on nullable internal or external (`DownloadState.*`, `Intent.*`, `Response.body`, `FFmpegSession.*`) receivers across ALL waves (not just the last wave).
 - [ ] Confirm every modified `.js` passes `node --check` and every `.xml` parses cleanly.
-- [ ] Confirm `versionCode`/`versionName` and release notes are updated consistently when shipping a batch.
+- [ ] Confirm `versionCode`/`versionName` and release notes are updated consistently when shipping a batch (never bump on fix-only turns unless requested).

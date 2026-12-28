@@ -66,7 +66,7 @@ internal object UhStreamDownloadEngine {
     ) {
         val meta = UhMediaStreamDownloader.taskMetaFor(initialState.url)
         val isOpusAudio = initialState.contentType.equals("audio/x-uh-extract-opus", ignoreCase = true) ||
-            initialState.fileName.endsWith(".opus", ignoreCase = true)
+            initialState.fileName.orEmpty().endsWith(".opus", ignoreCase = true)
         val isAudioOnly = initialState.contentType.equals("audio/x-uh-extract-m4a", ignoreCase = true) ||
             isOpusAudio ||
             meta?.kind == "audio_extract"

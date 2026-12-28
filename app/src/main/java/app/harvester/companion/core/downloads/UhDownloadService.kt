@@ -99,7 +99,7 @@ class UhDownloadService : AbstractFetchDownloadService() {
                     return START_NOT_STICKY
                 }
                 ACTION_RESUME, ACTION_TRY_AGAIN -> {
-                    if (download != null && isHttpUrl(download.url)) {
+                    if (download != null && isHandledDownload(download)) {
                         if (byteRangeWorker.isActive(downloadId)) {
                             return START_STICKY
                         }
@@ -112,7 +112,7 @@ class UhDownloadService : AbstractFetchDownloadService() {
                     }
                 }
                 null -> {
-                    if (download != null && isHttpUrl(download.url)) {
+                    if (download != null && isHandledDownload(download)) {
                         if (byteRangeWorker.isActive(downloadId)) {
                             return START_STICKY
                         }
@@ -154,6 +154,9 @@ class UhDownloadService : AbstractFetchDownloadService() {
 
     private fun isHttpUrl(url: String): Boolean =
         url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    private fun isHandledDownload(download: DownloadState): Boolean =
+        isHttpUrl(download.url) || UhMediaExtractorEngine.isExtractorTask(download.url, download.contentType)
 
     private fun detachForegroundSafely() {
         try {
