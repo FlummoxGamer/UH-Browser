@@ -286,7 +286,7 @@ object UhWebFullscreenGestureController {
             }
         }
 
-        // Two-finger pinch toggles Fit <-> Fill cleanly without breaking webpage touch tracking.
+        // Two-finger pinch toggles Fit <-> Fill cleanly without letting webpage swipe/zoom/exit handlers fire.
         when (ev.actionMasked) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (ev.pointerCount == 2) {
@@ -301,7 +301,8 @@ object UhWebFullscreenGestureController {
                     isPinching = true
                     pinchHandled = false
                     pinchStartSpan = pointerSpan(ev)
-                    return false
+                    emitCancelOnce(ev)
+                    return true
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -309,30 +310,27 @@ object UhWebFullscreenGestureController {
                     val span = pointerSpan(ev)
                     if (!pinchHandled && pinchStartSpan > 24f * density) {
                         val ratio = span / pinchStartSpan
-                        if (ratio >= 1.18f) {
+                        if (ratio >= 1.15f) {
                             pinchHandled = true
                             emitCancelOnce(ev)
                             UhMediaController.setAspectMode("fill")
                             showTransientBadge("Fill")
-                            return true
-                        } else if (ratio <= 0.85f) {
+                        } else if (ratio <= 0.87f) {
                             pinchHandled = true
                             emitCancelOnce(ev)
                             UhMediaController.setAspectMode("fit")
                             showTransientBadge("Fit")
-                            return true
                         }
                     }
-                    return pinchHandled
+                    return true
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 if (isPinching && ev.pointerCount <= 2) {
-                    val consumed = pinchHandled
                     isPinching = false
                     pinchStartSpan = 0f
                     pinchHandled = false
-                    return consumed
+                    return true
                 }
             }
         }
@@ -453,9 +451,14 @@ object UhWebFullscreenGestureController {
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 cancelHoldTimer()
+                val wasCancelled = cancelledUnderlying
+                cancelledUnderlying = false
                 isPinching = false
                 pinchStartSpan = 0f
                 pinchHandled = false
+                if (wasCancelled && !isHoldBoosting && !activeVerticalDrag && !activeHorizontalDrag) {
+                    return true
+                }
                 if (isHoldBoosting) {
                     isHoldBoosting = false
                     emitCancelOnce(ev)

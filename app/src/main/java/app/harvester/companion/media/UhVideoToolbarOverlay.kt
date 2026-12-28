@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,10 +35,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,9 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -412,178 +407,143 @@ private fun UhAudioOnlyPlayerOverlay(
     inPlace: Boolean,
     onReturnToVideo: () -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val artwork = media.artworkBitmap?.takeIf { !it.isRecycled }
-    val subtitleText = media.artist.ifBlank { currentHost.ifBlank { "Audio mode" } }
-    val durationMs = media.durationMs
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubValue by remember { mutableFloatStateOf(0f) }
-    val liveProgress = if (durationMs > 0L) {
-        (media.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val sliderValue = if (isScrubbing) scrubValue else liveProgress
+    val scrimColor = Color.Black.copy(alpha = if (inPlace) 0.90f else 0.92f)
+    val contentColor = Color.White
+    val subtleColor = Color.White.copy(alpha = 0.72f)
+    val titleText = media.title.ifBlank { currentHost.ifBlank { "Audio only" } }
 
-    Surface(
-        shape = RoundedCornerShape(if (inPlace) 0.dp else 16.dp),
-        color = if (inPlace) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
-        contentColor = scheme.onSurface,
-        border = if (inPlace) null else BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
-        shadowElevation = if (inPlace) 0.dp else 6.dp,
-        modifier = if (inPlace) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-    ) {
-        Column(
+    if (inPlace) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = if (inPlace) 10.dp else 8.dp),
-            verticalArrangement = if (inPlace) Arrangement.Center else Arrangement.spacedBy(4.dp),
+                .fillMaxSize()
+                .background(scrimColor)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(if (inPlace) 48.dp else 40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(scheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center,
+                Icon(
+                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(28.dp),
+                )
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (artwork != null) {
-                        Image(
-                            bitmap = artwork.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Icon(
-                            painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
-                            contentDescription = null,
-                            tint = scheme.primary,
-                            modifier = Modifier.size(22.dp),
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        contentColor = contentColor,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        IconButton(
+                            onClick = { UhMediaController.togglePlayPause() },
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                painter = uhIconPainter(
+                                    if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
+                                ),
+                                contentDescription = if (media.isPlaying) "Pause" else "Play",
+                                tint = contentColor,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.White.copy(alpha = 0.14f),
+                        contentColor = contentColor,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onReturnToVideo),
+                    ) {
+                        Text(
+                            text = "Switch to Video",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = media.title.ifBlank { "Audio playing" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = scheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "$subtitleText • Audio only",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = scrimColor,
+            contentColor = contentColor,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
+                    contentDescription = null,
+                    tint = subtleColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 IconButton(
-                    onClick = { UhMediaController.toggleMute() },
+                    onClick = { UhMediaController.togglePlayPause() },
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         painter = uhIconPainter(
-                            if (media.isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24,
+                            if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
                         ),
-                        contentDescription = if (media.isMuted) "Unmute" else "Mute",
-                        tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        contentDescription = if (media.isPlaying) "Pause" else "Play",
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
-                TextButton(onClick = onReturnToVideo) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable(onClick = onReturnToVideo),
+                ) {
                     Text(
                         text = "Video",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
-                }
-            }
-
-            if (durationMs > 0L) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = formatAudioTime(
-                            if (isScrubbing) (scrubValue * durationMs).toLong() else media.positionMs,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = {
-                            isScrubbing = true
-                            scrubValue = it
-                        },
-                        onValueChangeFinished = {
-                            val targetMs = (scrubValue * durationMs).toLong()
-                            isScrubbing = false
-                            UhMediaController.seekTo(targetMs)
-                        },
-                        modifier = Modifier.weight(1f).height(26.dp),
-                    )
-                    Text(
-                        text = formatAudioTime(durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { UhMediaController.seekRelative(-10L) }) {
-                    Text("-10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = scheme.primary,
-                    contentColor = scheme.onPrimary,
-                ) {
-                    IconButton(
-                        onClick = { UhMediaController.togglePlayPause() },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            painter = uhIconPainter(
-                                if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
-                            ),
-                            contentDescription = if (media.isPlaying) "Pause" else "Play",
-                            tint = scheme.onPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { UhMediaController.seekRelative(10L) }) {
-                    Text("+10s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
     }
-}
-
-private fun formatAudioTime(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    val h = totalSec / 3600L
-    val m = (totalSec % 3600L) / 60L
-    val s = totalSec % 60L
-    return if (h > 0L) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
-    else String.format(java.util.Locale.US, "%d:%02d", m, s)
 }
 
 // --- Section: FloatingToolbarOverflowMenu ---

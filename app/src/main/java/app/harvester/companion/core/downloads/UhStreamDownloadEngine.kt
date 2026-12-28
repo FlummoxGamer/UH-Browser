@@ -67,8 +67,21 @@ internal object UhStreamDownloadEngine {
         val meta = UhMediaStreamDownloader.taskMetaFor(initialState.url)
         val isAudioOnly = initialState.contentType.equals("audio/x-uh-extract-m4a", ignoreCase = true) ||
             meta?.kind == "audio_extract"
-        val outMime = if (isAudioOnly) "audio/mp4" else "video/mp4"
-        val outExt = if (isAudioOnly) "m4a" else "mp4"
+        val isMultiAudioMkv = !isAudioOnly && (
+            initialState.contentType.equals("video/x-matroska", ignoreCase = true) ||
+                (meta?.allAudioUrls?.size ?: 0) > 1 ||
+                (meta?.allAudioDashRepIds?.size ?: 0) > 1
+            )
+        val outMime = when {
+            isAudioOnly -> "audio/mp4"
+            isMultiAudioMkv -> "video/x-matroska"
+            else -> "video/mp4"
+        }
+        val outExt = when {
+            isAudioOnly -> "m4a"
+            isMultiAudioMkv -> "mkv"
+            else -> "mp4"
+        }
         val workDir = File(context.cacheDir, "uh_stream_${initialState.id.take(12)}_${System.currentTimeMillis() % 10000}")
         workDir.mkdirs()
 
@@ -102,9 +115,11 @@ internal object UhStreamDownloadEngine {
                     executeHlsLocalPipeline(
                         url = initialState.url,
                         pairedAudioUrl = meta?.pairedAudioUrl.orEmpty(),
+                        allAudioUrls = meta?.allAudioUrls.orEmpty(),
                         isAudioOnly = isAudioOnly,
                         workDir = workDir,
                         outputFile = outputFile,
+                        outExt = outExt,
                         referer = referer,
                         userAgent = userAgent,
                         headers = capturedHdrs,
@@ -117,9 +132,11 @@ internal object UhStreamDownloadEngine {
                         manifestUrl = initialState.url,
                         videoRepId = meta?.dashVideoRepId.orEmpty(),
                         audioRepId = meta?.dashAudioRepId.orEmpty(),
+                        allAudioDashRepIds = meta?.allAudioDashRepIds.orEmpty(),
                         isAudioOnly = isAudioOnly,
                         workDir = workDir,
                         outputFile = outputFile,
+                        outExt = outExt,
                         referer = referer,
                         userAgent = userAgent,
                         headers = capturedHdrs,
@@ -195,9 +212,11 @@ internal object UhStreamDownloadEngine {
     private suspend fun executeHlsLocalPipeline(
         url: String,
         pairedAudioUrl: String,
+        allAudioUrls: List<Pair<String, String>>,
         isAudioOnly: Boolean,
         workDir: File,
         outputFile: File,
+        outExt: String,
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
@@ -238,8 +257,9 @@ internal object UhStreamDownloadEngine {
             )
             remuxLocalFilesWithFfmpeg(
                 primaryInput = localAudio.file,
-                secondaryAudioInput = null,
+                secondaryAudioInputs = emptyList(),
                 outputFile = outputFile,
+                outExt = outExt,
                 isAudioOnly = true,
                 primaryIsTs = localAudio.isMpegTs,
             )
@@ -258,32 +278,40 @@ internal object UhStreamDownloadEngine {
             onProgress = onProgress,
         )
 
-        var localAudio: LocalTrackArtifact? = null
-        if (effectiveAudioUrl.isNotBlank() && effectiveAudioUrl != resolvedPrimaryUrl) {
+        val audioTargets = if (allAudioUrls.size > 1) {
+            allAudioUrls
+        } else if (effectiveAudioUrl.isNotBlank() && effectiveAudioUrl != resolvedPrimaryUrl) {
+            listOf(effectiveAudioUrl to "")
+        } else {
+            emptyList()
+        }
+        val audioArtifacts = ArrayList<Pair<File, String>>()
+        audioTargets.forEachIndexed { idx, (aUrl, tag) ->
+            if (aUrl.isBlank() || aUrl == resolvedPrimaryUrl) return@forEachIndexed
             val audioRes = runCatching {
-                resolveHlsMediaPlaylist(effectiveAudioUrl, referer, userAgent, headers, preferAudioOnly = true)
+                resolveHlsMediaPlaylist(aUrl, referer, userAgent, headers, preferAudioOnly = true)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return@forEachIndexed
+            val artifact = runCatching {
+                downloadHlsPlaylistToSingleLocalFile(
+                    playlistUrl = audioRes.first,
+                    playlistText = audioRes.second,
+                    prefix = "hls_audio_$idx",
+                    workDir = workDir,
+                    referer = referer,
+                    userAgent = userAgent,
+                    headers = headers,
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    onProgress = { _, _, _ -> },
+                )
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-            if (audioRes != null) {
-                localAudio = runCatching {
-                    downloadHlsPlaylistToSingleLocalFile(
-                        playlistUrl = audioRes.first,
-                        playlistText = audioRes.second,
-                        prefix = "hls_audio",
-                        workDir = workDir,
-                        referer = referer,
-                        userAgent = userAgent,
-                        headers = headers,
-                        isCancelledOrPaused = isCancelledOrPaused,
-                        onProgress = { _, _, _ -> },
-                    )
-                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-            }
+            if (artifact != null) audioArtifacts.add(artifact.file to tag)
         }
 
         remuxLocalFilesWithFfmpeg(
             primaryInput = localVideo.file,
-            secondaryAudioInput = localAudio?.file,
+            secondaryAudioInputs = audioArtifacts,
             outputFile = outputFile,
+            outExt = outExt,
             isAudioOnly = false,
             primaryIsTs = localVideo.isMpegTs,
         )
@@ -465,9 +493,11 @@ internal object UhStreamDownloadEngine {
         manifestUrl: String,
         videoRepId: String,
         audioRepId: String,
+        allAudioDashRepIds: List<Pair<String, String>>,
         isAudioOnly: Boolean,
         workDir: File,
         outputFile: File,
+        outExt: String,
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
@@ -502,8 +532,9 @@ internal object UhStreamDownloadEngine {
             )
             remuxLocalFilesWithFfmpeg(
                 primaryInput = localAudio,
-                secondaryAudioInput = null,
+                secondaryAudioInputs = emptyList(),
                 outputFile = outputFile,
+                outExt = outExt,
                 isAudioOnly = true,
                 primaryIsTs = false,
             )
@@ -525,11 +556,20 @@ internal object UhStreamDownloadEngine {
             onProgress = onProgress,
         )
 
-        val localAudio = if (chosenAudio != null) {
-            runCatching {
+        val audioTargets: List<Pair<DashTrackSpec, String>> = if (allAudioDashRepIds.size > 1) {
+            allAudioDashRepIds.mapNotNull { (repId, tag) ->
+                audioTracks.firstOrNull { it.id == repId }?.let { it to tag }
+            }
+        } else {
+            chosenAudio?.let { listOf(it to "") }.orEmpty()
+        }
+
+        val audioArtifacts = ArrayList<Pair<File, String>>()
+        audioTargets.forEachIndexed { idx, (spec, tag) ->
+            val af = runCatching {
                 downloadDashTrackToFile(
-                    track = chosenAudio,
-                    outFile = File(workDir, "dash_audio.bin"),
+                    track = spec,
+                    outFile = File(workDir, "dash_audio_$idx.bin"),
                     workDir = workDir,
                     referer = referer,
                     userAgent = userAgent,
@@ -538,14 +578,14 @@ internal object UhStreamDownloadEngine {
                     onProgress = { _, _, _ -> },
                 )
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-        } else {
-            null
+            if (af != null) audioArtifacts.add(af to tag)
         }
 
         remuxLocalFilesWithFfmpeg(
             primaryInput = localVideo,
-            secondaryAudioInput = localAudio,
+            secondaryAudioInputs = audioArtifacts,
             outputFile = outputFile,
+            outExt = outExt,
             isAudioOnly = false,
             primaryIsTs = false,
         )
@@ -643,9 +683,12 @@ internal object UhStreamDownloadEngine {
                 val repMime = xmlAttr(repAttrs, "mimeType").orEmpty().ifBlank { adaptMime }
                 val bw = xmlAttr(repAttrs, "bandwidth")?.toLongOrNull() ?: 0L
                 val h = xmlAttr(repAttrs, "height")?.toIntOrNull() ?: 0
+                val adaptCodecs = xmlAttr(adaptAttrs, "codecs").orEmpty()
+                val repCodecs = xmlAttr(repAttrs, "codecs").orEmpty().ifBlank { adaptCodecs }
                 val isAudio = repMime.startsWith("audio/", true) ||
                     adaptContentType.equals("audio", true) ||
-                    (h == 0 && bw in 1L..320_000L && !repMime.startsWith("video/", true))
+                    (h == 0 && !repMime.startsWith("video/", true) &&
+                        Regex("""^(mp4a|opus|vorbis|ec-3|ac-3|flac|aac).*""", RegexOption.IGNORE_CASE).matches(repCodecs.trim()))
 
                 val repBase = extractFirstTagText(repBody, "BaseURL")
                     ?.let { resolveRelativeUrl(adaptBase, unescapeXml(it)) }
@@ -801,8 +844,9 @@ internal object UhStreamDownloadEngine {
         )
         remuxLocalFilesWithFfmpeg(
             primaryInput = localInput,
-            secondaryAudioInput = null,
+            secondaryAudioInputs = emptyList(),
             outputFile = outputFile,
+            outExt = "m4a",
             isAudioOnly = true,
             primaryIsTs = false,
         )
@@ -810,13 +854,25 @@ internal object UhStreamDownloadEngine {
 
     private fun remuxLocalFilesWithFfmpeg(
         primaryInput: File,
-        secondaryAudioInput: File?,
+        secondaryAudioInputs: List<Pair<File, String>>,
         outputFile: File,
+        outExt: String,
         isAudioOnly: Boolean,
         primaryIsTs: Boolean,
     ) {
+        val useFastStart = outExt.equals("mp4", true) || outExt.equals("m4a", true)
         val attempts = buildList<Array<String>> {
             if (isAudioOnly) {
+                if (primaryIsTs) {
+                    add(
+                        arrayOf(
+                            "-y", "-protocol_whitelist", "file",
+                            "-i", primaryInput.absolutePath,
+                            "-vn", "-c:a", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart",
+                            outputFile.absolutePath,
+                        ),
+                    )
+                }
                 add(
                     arrayOf(
                         "-y", "-protocol_whitelist", "file",
@@ -833,54 +889,60 @@ internal object UhStreamDownloadEngine {
                         outputFile.absolutePath,
                     ),
                 )
-            } else if (secondaryAudioInput != null) {
-                add(
-                    arrayOf(
-                        "-y", "-protocol_whitelist", "file",
-                        "-i", primaryInput.absolutePath,
-                        "-i", secondaryAudioInput.absolutePath,
-                        "-map", "0:v:0", "-map", "1:a:0",
-                        "-c", "copy", "-shortest", "-movflags", "+faststart",
-                        outputFile.absolutePath,
-                    ),
-                )
-                add(
-                    arrayOf(
-                        "-y", "-protocol_whitelist", "file",
-                        "-i", primaryInput.absolutePath,
-                        "-i", secondaryAudioInput.absolutePath,
-                        "-map", "0:v:0", "-map", "1:a:0",
-                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                        "-shortest", "-movflags", "+faststart",
-                        outputFile.absolutePath,
-                    ),
-                )
+            } else if (secondaryAudioInputs.isNotEmpty()) {
+                val base = ArrayList<String>().apply {
+                    add("-y"); add("-protocol_whitelist"); add("file")
+                    add("-i"); add(primaryInput.absolutePath)
+                    secondaryAudioInputs.forEach { (f, _) -> add("-i"); add(f.absolutePath) }
+                    add("-map"); add("0:v:0")
+                    secondaryAudioInputs.forEachIndexed { idx, _ -> add("-map"); add("${idx + 1}:a:0") }
+                    secondaryAudioInputs.forEachIndexed { idx, (_, tag) ->
+                        val parts = tag.split('|', limit = 2)
+                        val lang = if (parts.size == 2) parts[0].trim() else ""
+                        val title = (if (parts.size == 2) parts[1] else parts[0]).trim()
+                        if (lang.isNotBlank()) { add("-metadata:s:a:$idx"); add("language=$lang") }
+                        if (title.isNotBlank()) { add("-metadata:s:a:$idx"); add("title=$title") }
+                    }
+                }
+                val copyCmd = (base + listOf("-c", "copy", "-shortest")).toMutableList().apply {
+                    if (useFastStart) { add("-movflags"); add("+faststart") }
+                    add(outputFile.absolutePath)
+                }.toTypedArray()
+                val transcodeCmd = (base + listOf("-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest")).toMutableList().apply {
+                    if (useFastStart) { add("-movflags"); add("+faststart") }
+                    add(outputFile.absolutePath)
+                }.toTypedArray()
+                add(copyCmd)
+                add(transcodeCmd)
             } else {
                 if (primaryIsTs) {
                     add(
-                        arrayOf(
-                            "-y", "-protocol_whitelist", "file",
-                            "-i", primaryInput.absolutePath,
-                            "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart",
-                            outputFile.absolutePath,
-                        ),
+                        buildList {
+                            add("-y"); add("-protocol_whitelist"); add("file")
+                            add("-i"); add(primaryInput.absolutePath)
+                            add("-c"); add("copy"); add("-bsf:a"); add("aac_adtstoasc")
+                            if (useFastStart) { add("-movflags"); add("+faststart") }
+                            add(outputFile.absolutePath)
+                        }.toTypedArray(),
                     )
                 }
                 add(
-                    arrayOf(
-                        "-y", "-protocol_whitelist", "file",
-                        "-i", primaryInput.absolutePath,
-                        "-c", "copy", "-movflags", "+faststart",
-                        outputFile.absolutePath,
-                    ),
+                    buildList {
+                        add("-y"); add("-protocol_whitelist"); add("file")
+                        add("-i"); add(primaryInput.absolutePath)
+                        add("-c"); add("copy")
+                        if (useFastStart) { add("-movflags"); add("+faststart") }
+                        add(outputFile.absolutePath)
+                    }.toTypedArray(),
                 )
                 add(
-                    arrayOf(
-                        "-y", "-protocol_whitelist", "file",
-                        "-i", primaryInput.absolutePath,
-                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                        outputFile.absolutePath,
-                    ),
+                    buildList {
+                        add("-y"); add("-protocol_whitelist"); add("file")
+                        add("-i"); add(primaryInput.absolutePath)
+                        add("-c:v"); add("copy"); add("-c:a"); add("aac"); add("-b:a"); add("192k")
+                        if (useFastStart) { add("-movflags"); add("+faststart") }
+                        add(outputFile.absolutePath)
+                    }.toTypedArray(),
                 )
             }
         }

@@ -137,7 +137,6 @@ class UHApp : Application(), coil.ImageLoaderFactory, Configuration.Provider {
                 runCatching { MlKitLazyInit.ensureInitialized(this@UHApp) }
                 delay(5_000L)
                 runCatching { UserscriptUpdater.autoUpdateIfDue(this@UHApp) }
-                runCatching { app.harvester.companion.core.downloads.UhMediaExtractorEngine.autoUpdateIfDue(this@UHApp) }
             }
         } catch (t: Throwable) {
             deferredPostInitStarted.set(false)

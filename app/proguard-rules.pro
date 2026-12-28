@@ -75,9 +75,16 @@
 -keep class com.arthenica.ffmpegkit.** { *; }
 -dontwarn com.arthenica.ffmpegkit.**
 
-# Local Python-backed media extractor bindings
--keep class com.yausername.youtubedl_android.** { *; }
--dontwarn com.yausername.youtubedl_android.**
+# Local Python-backed media extractor bindings (yt-dlp-android 2.0.2)
+-keep class dev.ffmpegkit_maintained.ytdlp.** { *; }
+-dontwarn dev.ffmpegkit_maintained.ytdlp.**
+
+# NewPipeExtractor & Rhino JS interpreter
+-keep class org.schabi.newpipe.extractor.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn org.schabi.newpipe.extractor.**
 
 # ML Kit on-device Latin OCR and Language ID (supplements AAR consumer rules)
 -keep class com.google.mlkit.vision.text.** { *; }

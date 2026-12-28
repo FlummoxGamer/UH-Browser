@@ -51,8 +51,8 @@ android {
     //      android-review-checklist, release-regression-guard, and verification-before-completion
     //      plus fresh JS/XML + out-of-tree /tmp/uh-* Kotlin compile verification on EVERY batch
     //      without waiting for the user to ask.
-    versionCode = 282
-    versionName = "3.1.11"
+    versionCode = 283
+    versionName = "3.1.12"
 
     buildConfigField("String", "AMO_BASE_URL", "\"https://addons.mozilla.org\"")
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")
@@ -96,6 +96,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -271,8 +272,10 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("com.wgtunnel:hevtunnel:1.4.0")
     implementation("io.coil-kt:coil-video:2.6.0")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
-    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("dev.ffmpegkit-maintained:yt-dlp-android:2.0.2")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")
     implementation("androidx.camera:camera-lifecycle:1.4.2")

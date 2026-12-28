@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -108,18 +109,21 @@ internal fun UhWebSubtitleStyleSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(scheme.scrim.copy(alpha = 0.42f))
+                    .safeDrawingPadding()
+                    .padding(16.dp)
                     .clickable(onClick = onDismiss),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                    shape = RoundedCornerShape(24.dp),
                     color = scheme.surfaceContainerHigh,
                     contentColor = scheme.onSurface,
+                    border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f)),
                     tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .width(368.dp)
-                        .safeDrawingPadding()
+                        .fillMaxHeight(0.92f)
+                        .widthIn(min = 320.dp, max = 388.dp)
                         .clickable(enabled = false) {},
                 ) {
                     WebSubtitleSheetContent(

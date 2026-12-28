@@ -1,21 +1,18 @@
-## v3.1.11 (Build 282)
+## v3.1.12 (Build 283)
 
-### Faster Video Startup & Fewer Verification Prompts
-- **Instant Video Starts**: Removed heavy background page checks so videos start right away again without a 10+ second delay or extra stutter.
-- **Smoother Searches & Checks**: Aligned browser details inside background scripts so searches and verification pages stop asking you to prove you're human as often, while keeping your privacy protections turned on.
+### More Reliable Video & Audio Downloads
+- **Upgraded 3-Tier Downloader**: Replaced the old broken video downloader with a modern layered setup that handles popular video sites smoothly without extra heavy helper tools, falls back automatically to a second extractor across hundreds of other sites, and switches to direct stream downloads automatically after a 12-second limit so downloads never get stuck spinning forever.
+- **All Audio Languages Saved by Default**: When a video has multiple audio languages, downloads now save every language track together inside one MKV file by default so you can switch languages offline anytime. You can also pick just one language or save an audio-only file whenever you want.
+- **Accurate File Sizes Before You Download**: The download picker now shows real file sizes when known and bitrate-based estimates (`~MB`) for streaming videos before you start.
+- **Fixed Audio-Only & Stream Downloads**: Audio-only downloads now save clean audio files instead of low-resolution video, and low-quality video streams are no longer mislabeled as audio.
 
-### Redesigned Background Audio Mode
-- **Compact In-Place Audio Player**: Turning on audio-only mode now swaps the video player slot for a clean, compact audio player with cover art, title, seek bar, play/pause, 10-second skips, mute, and a one-tap **Video** button. Scrolling away or switching tabs docks it cleanly at the bottom, and audio keeps playing smoothly when you switch tabs or lock your screen without popping open Picture-in-Picture.
+### Better Fullscreen Fit/Fill & Pinch Controls
+- **Fill Now Works on Fixed-Size Players**: Fixed fullscreen **Fill** staying stuck on **Fit** on video sites that lock the video box to fixed pixel dimensions.
+- **No More Accidental Exits or Stuck Dark Screens**: Two-finger pinch gestures are now caught right as the second finger touches down so pinching between **Fit** and **Fill** stops exiting fullscreen or dimming the video behind stuck overlays.
 
-### Adaptive Subtitles & Easier Timing Sync
-- **Fits Portrait & Landscape**: The web subtitle sheet now opens as a bottom sheet in portrait and a clean side panel in landscape, fully matching your Light, Dark, or AMOLED theme.
-- **Hold-to-Repeat Sync Bar**: Added a simpler timing delay bar with **-** and **+** buttons you can tap or hold, quick step sizes (50, 100, 250, 500 ms), live offset display, and one-tap **Reset**.
-- **Lighter Custom Styles**: Subtitle styling is now much lighter so pages stay fast, with a simple per-site switch to turn overrides on or off whenever a player behaves unexpectedly.
+### Minimalist Dark-Scrim Audio Mode
+- **Cleaner Audio-Only Overlay**: Redesigned Background Audio Mode with a clean dark overlay directly over the video slot showing just an audio icon, the title, **Play/Pause**, and **Switch to Video**. It hides video frame rendering, keeps audio playing across tabs and screen lock, pauses auto-PiP, and asks supported players for lower video quality while listening to help save data.
 
-### Universal Video & Audio Downloads
-- **Built-In Quality Picker**: Tapping Download on the video toolbar now opens an adaptive quality picker with video resolutions, audio-only options, file format labels, size estimates, and a custom file name before queueing in the background.
-- **Full Videos & Audio on More Sites**: Rebuilt downloading around a smarter built-in extractor that supports full-length videos and merges separate video and audio tracks cleanly on more popular video sites, while keeping a direct stream fallback if a site needs it.
-- **Automatic Daily Updates**: Keeps its downloader rules fresh silently once a day in the background so downloads keep working when video sites change.
-
-### Cleaner Fullscreen Aspect Switching
-- **No More Darkening or Black Screens**: Simplified web fullscreen aspect switching to safe **Fit** and **Fill** modes and removed unstable **Stretch**, stopping the player screen from dimming or turning black when switching.
+### Floating Landscape Subtitles & Smarter Track Lists
+- **Clean Rounded Card in Landscape**: The subtitle popup in landscape now floats slightly off the right edge with margins so all four rounded corners appear cleanly instead of looking cropped against the screen edge.
+- **Real Caption Tracks on More Sites**: Expanded subtitle detection beyond basic HTML5 tracks so caption languages load and switch reliably across more popular video players, along with lighter styling support for additional custom caption overlays.
