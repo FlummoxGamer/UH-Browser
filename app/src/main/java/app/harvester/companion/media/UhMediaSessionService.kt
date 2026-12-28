@@ -10,11 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
@@ -75,21 +74,7 @@ class UhMediaSessionService : Service() {
     private var lastStatePosMs: Long = 0L
     private var lastStateRate: Float = 1f
     private var lastStateElapsedMs: Long = 0L
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasWebAudioFocus: Boolean = false
-
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            -> {
-                hasWebAudioFocus = false
-                if (!UhMediaController.state.value.isNativePlayer && UhMediaController.state.value.isPlaying) {
-                    UhMediaController.pause()
-                }
-            }
-        }
-    }
+    private var playbackWakeLock: PowerManager.WakeLock? = null
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -138,6 +123,7 @@ class UhMediaSessionService : Service() {
                 val eligible = snapshot.isActive && (
                     snapshot.isPlaying ||
                         snapshot.hasUserStartedPlayback ||
+                        snapshot.audioOnly ||
                         snapshot.isNativePlayer ||
                         snapshot.isInPipMode
                     )
@@ -194,7 +180,7 @@ class UhMediaSessionService : Service() {
     override fun onDestroy() {
         isRunning = false
         serviceScope.cancel()
-        abandonWebAudioFocus()
+        releasePlaybackWakeLock()
         if (noisyReceiverRegistered) {
             try { unregisterReceiver(becomingNoisyReceiver) } catch (_: Exception) {}
             noisyReceiverRegistered = false
@@ -206,66 +192,44 @@ class UhMediaSessionService : Service() {
         super.onDestroy()
     }
 
-    private fun syncWebAudioFocus(snapshot: UhMediaSnapshot) {
-        if (snapshot.isActive && snapshot.isPlaying && !snapshot.isNativePlayer) {
-            requestWebAudioFocus()
+    private fun syncPlaybackWakeLock(snapshot: UhMediaSnapshot) {
+        val shouldHold = snapshot.isActive &&
+            (snapshot.isPlaying || snapshot.isBuffering || snapshot.audioOnly)
+        if (shouldHold) {
+            acquirePlaybackWakeLock()
         } else {
-            abandonWebAudioFocus()
+            releasePlaybackWakeLock()
         }
     }
 
-    private fun requestWebAudioFocus() {
-        if (hasWebAudioFocus) return
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build(),
-            )
-            .setOnAudioFocusChangeListener(audioFocusListener)
-            .build()
-            .also { audioFocusRequest = it }
-        runCatching {
-            val res = am.requestAudioFocus(req)
-            hasWebAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        }
+    private fun acquirePlaybackWakeLock() {
+        try {
+            val wl = playbackWakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "UHBrowser:MediaPlayback")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { playbackWakeLock = it }
+            if (wl != null && !wl.isHeld) {
+                wl.acquire(4 * 60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {}
     }
 
-    private fun abandonWebAudioFocus() {
-        val req = audioFocusRequest ?: return
-        if (!hasWebAudioFocus) return
-        hasWebAudioFocus = false
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching { am.abandonAudioFocusRequest(req) }
+    private fun releasePlaybackWakeLock() {
+        try {
+            playbackWakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {}
     }
 
     private var lastPlaybackStateCode: Int = PlaybackStateCompat.STATE_NONE
-    private var lastPausedAtMs: Long = 0L
 
     private fun renderSnapshot(snapshot: UhMediaSnapshot) {
-        syncWebAudioFocus(snapshot)
+        // Never request competing AudioFocus for Web playback — GeckoView manages its own
+        // OS audio focus and competing requests on the same UID cause OS/Gecko pause on minimize.
+        syncPlaybackWakeLock(snapshot)
         updateMediaSession(snapshot)
-        val nowMs = System.currentTimeMillis()
-        if (snapshot.isPlaying || snapshot.isBuffering || snapshot.isInPipMode) {
-            lastPausedAtMs = 0L
-        } else if (lastPausedAtMs == 0L) {
-            lastPausedAtMs = nowMs
-        }
-        val bgPlayEnabled = app.harvester.companion.SettingsPrefs.getBool(
-            this,
-            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
-            true,
-        )
-        val inShortPauseGrace = snapshot.hasUserStartedPlayback &&
-            snapshot.errorMessage.isBlank() &&
-            lastPausedAtMs > 0L &&
-            (nowMs - lastPausedAtMs) < 25_000L
         val keepForeground = snapshot.isPlaying ||
             snapshot.isBuffering ||
-            snapshot.isInPipMode ||
-            (bgPlayEnabled && inShortPauseGrace)
+            snapshot.isInPipMode
         val artHash = if (!snapshot.isPrivate && snapshot.artworkBitmap != null) System.identityHashCode(snapshot.artworkBitmap) else 0
         val notifKey = "${snapshot.title}|${snapshot.artist}|${snapshot.isPlaying}|${snapshot.isBuffering}|${snapshot.errorMessage}|${snapshot.isInPipMode}|${snapshot.isPrivate}|${snapshot.isNativePlayer}|$artHash"
         val fgMismatch = (keepForeground && !isForeground) || (!keepForeground && isForeground)
@@ -314,13 +278,12 @@ class UhMediaSessionService : Service() {
     }
 
     private fun teardownNotificationAndStop() {
-        abandonWebAudioFocus()
+        releasePlaybackWakeLock()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         lastMetadataKey = ""
         lastNotificationKey = ""
         lastStatePlaying = null
         lastPlaybackStateCode = PlaybackStateCompat.STATE_NONE
-        lastPausedAtMs = 0L
         try {
             if (isForeground) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

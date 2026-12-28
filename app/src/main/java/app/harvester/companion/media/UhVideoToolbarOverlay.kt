@@ -22,13 +22,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -167,9 +166,7 @@ fun UhWebVideoToolbar(
     val density = LocalDensity.current
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
+        modifier = Modifier.fillMaxSize(),
     ) {
         val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(240f)
         val maxHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(240f)
@@ -339,20 +336,31 @@ fun UhWebVideoToolbar(
             }
         }
 
-        // In-place Audio-Only Player Overlay replaces the video slot directly when visible;
+        // In-place Audio-Only Player Overlay matches the exact video bounds directly when visible;
         // falls back to a compact bottom strip when the user scrolls away or switches tabs.
         if (showAudioCard) {
-            val inlineSlot = vRect?.takeIf { videoVisibleInViewport && !media.isScrolling }
+            val inlineSlot = vRect?.takeIf {
+                it.bottom > 0.04f &&
+                    it.top < 0.96f &&
+                    (it.right - it.left) > 0.10f &&
+                    (it.bottom - it.top) > 0.06f &&
+                    !media.isScrolling
+            }
             if (inlineSlot != null) {
-                val slotLeftPx = (inlineSlot.left * maxWidthPx).roundToInt()
-                val slotTopPx = (inlineSlot.top * maxHeightPx).roundToInt()
-                val slotW = with(density) { ((inlineSlot.right - inlineSlot.left) * maxWidthPx).toDp() }
-                val slotH = with(density) { ((inlineSlot.bottom - inlineSlot.top) * maxHeightPx).toDp() }
+                val clampedL = inlineSlot.left.coerceIn(0f, 1f)
+                val clampedT = inlineSlot.top.coerceIn(0f, 1f)
+                val clampedR = inlineSlot.right.coerceIn(clampedL, 1f)
+                val clampedB = inlineSlot.bottom.coerceIn(clampedT, 1f)
+                val slotLeftPx = (clampedL * maxWidthPx).roundToInt()
+                val slotTopPx = (clampedT * maxHeightPx).roundToInt()
+                val slotW = with(density) { ((clampedR - clampedL) * maxWidthPx).toDp() }
+                val slotH = with(density) { ((clampedB - clampedT) * maxHeightPx).toDp() }
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(slotLeftPx, slotTopPx) }
-                        .width(slotW.coerceAtLeast(180.dp))
-                        .height(slotH.coerceAtLeast(136.dp)),
+                        .width(slotW)
+                        .height(slotH)
+                        .clipToBounds(),
                     contentAlignment = Alignment.Center,
                 ) {
                     UhAudioOnlyPlayerOverlay(
@@ -366,7 +374,6 @@ fun UhWebVideoToolbar(
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
                         .padding(horizontal = 12.dp)
                         .padding(bottom = if (isBarBottom) 76.dp else 14.dp),
                 ) {
@@ -407,40 +414,27 @@ private fun UhAudioOnlyPlayerOverlay(
     inPlace: Boolean,
     onReturnToVideo: () -> Unit,
 ) {
-    val scrimColor = Color.Black.copy(alpha = if (inPlace) 0.90f else 0.92f)
+    val scrimColor = Color(0xFF0A0B0E)
     val contentColor = Color.White
     val subtleColor = Color.White.copy(alpha = 0.72f)
     val titleText = media.title.ifBlank { currentHost.ifBlank { "Audio only" } }
 
     if (inPlace) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(scrimColor)
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .background(scrimColor),
             contentAlignment = Alignment.Center,
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(28.dp),
-                )
-                Text(
-                    text = titleText,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val compactRow = maxHeight < 116.dp || maxWidth < 210.dp
+            val compactColumn = !compactRow && maxHeight < 168.dp
+            if (compactRow) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -450,7 +444,7 @@ private fun UhAudioOnlyPlayerOverlay(
                     ) {
                         IconButton(
                             onClick = { UhMediaController.togglePlayPause() },
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(34.dp),
                         ) {
                             Icon(
                                 painter = uhIconPainter(
@@ -458,26 +452,102 @@ private fun UhAudioOnlyPlayerOverlay(
                                 ),
                                 contentDescription = if (media.isPlaying) "Pause" else "Play",
                                 tint = contentColor,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = Color.White.copy(alpha = 0.14f),
-                        contentColor = contentColor,
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable(onClick = onReturnToVideo),
                     ) {
                         Text(
-                            text = "Switch to Video",
-                            fontSize = 12.sp,
+                            text = "Video",
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = contentColor,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp,
+                        vertical = if (compactColumn) 8.dp else 12.dp,
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compactColumn) 8.dp else 11.dp),
+                ) {
+                    if (!compactColumn) {
+                        Icon(
+                            painter = uhIconPainter(UhIconId.UH_IC_VIDEO_AUDIO_24),
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            contentColor = contentColor,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                        ) {
+                            IconButton(
+                                onClick = { UhMediaController.togglePlayPause() },
+                                modifier = Modifier.size(if (compactColumn) 38.dp else 44.dp),
+                            ) {
+                                Icon(
+                                    painter = uhIconPainter(
+                                        if (media.isPlaying) UhIconId.UH_IC_PAUSE_24 else UhIconId.UH_IC_PLAY_24,
+                                    ),
+                                    contentDescription = if (media.isPlaying) "Pause" else "Play",
+                                    tint = contentColor,
+                                    modifier = Modifier.size(if (compactColumn) 19.dp else 22.dp),
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.14f),
+                            contentColor = contentColor,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onReturnToVideo),
+                        ) {
+                            Text(
+                                text = "Video",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = contentColor,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            )
+                        }
                     }
                 }
             }

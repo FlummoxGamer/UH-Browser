@@ -1,18 +1,20 @@
-## v3.1.12 (Build 283)
+## v3.1.13 (Build 284)
 
-### More Reliable Video & Audio Downloads
-- **Upgraded 3-Tier Downloader**: Replaced the old broken video downloader with a modern layered setup that handles popular video sites smoothly without extra heavy helper tools, falls back automatically to a second extractor across hundreds of other sites, and switches to direct stream downloads automatically after a 12-second limit so downloads never get stuck spinning forever.
-- **All Audio Languages Saved by Default**: When a video has multiple audio languages, downloads now save every language track together inside one MKV file by default so you can switch languages offline anytime. You can also pick just one language or save an audio-only file whenever you want.
-- **Accurate File Sizes Before You Download**: The download picker now shows real file sizes when known and bitrate-based estimates (`~MB`) for streaming videos before you start.
-- **Fixed Audio-Only & Stream Downloads**: Audio-only downloads now save clean audio files instead of low-resolution video, and low-quality video streams are no longer mislabeled as audio.
+### Reliable Built-in Media Engine & Unified Downloads
+- **Self-Updating Media Engine**: Upgraded our built-in media downloader so popular video sites download cleanly after stream detection instead of failing when started, and show real language and format details instead of generic "Audio 1 / Audio 2" labels. A new **Media Engine** section in Download Settings lets it update automatically or on demand without waiting for a full app update.
+- **One Smooth Download Sheet Everywhere**: Sites using embedded or streaming players now switch automatically into the same unified download sheet without extra manual switch prompts.
+- **Real Audio-Only Downloads**: Saving audio only from streaming and embedded sites now saves clean **M4A** or **Opus** audio files instead of low-quality video.
 
-### Better Fullscreen Fit/Fill & Pinch Controls
-- **Fill Now Works on Fixed-Size Players**: Fixed fullscreen **Fill** staying stuck on **Fit** on video sites that lock the video box to fixed pixel dimensions.
-- **No More Accidental Exits or Stuck Dark Screens**: Two-finger pinch gestures are now caught right as the second finger touches down so pinching between **Fit** and **Fill** stops exiting fullscreen or dimming the video behind stuck overlays.
+### Fixed Background Audio Mode & Swipeable Paused Notification
+- **Exact Overlay Fit & Clean Player Hiding**: Fixed the Background Audio dark overlay so it matches the exact video frame size and cleanly hides site player buttons inside the frame instead of spilling outside.
+- **Keeps Playing When Minimized**: Leaving the app or switching tabs during Background Audio Mode no longer pauses your audio or clears your media notification, and requesting lower video quality while listening now works smoothly to save data.
+- **Instant Notification Dismiss on Pause**: Pausing playback now lets you swipe the media notification away right away instead of keeping it stuck.
 
-### Minimalist Dark-Scrim Audio Mode
-- **Cleaner Audio-Only Overlay**: Redesigned Background Audio Mode with a clean dark overlay directly over the video slot showing just an audio icon, the title, **Play/Pause**, and **Switch to Video**. It hides video frame rendering, keeps audio playing across tabs and screen lock, pauses auto-PiP, and asks supported players for lower video quality while listening to help save data.
+### Notch-Aware Fullscreen Quick Strip & Wide Subtitle Panel
+- **Auto-Flip Around Camera Notches**: When the camera cutout sits on the right side in fullscreen landscape, the Quick Strip handle, bar, and unlock button now move cleanly to the left side so nothing floats next to the notch.
+- **Natural Site Hold Gestures**: Removed the extra webpage hold-for-2x-speed gesture so each site's own hold gesture works normally, while keeping speed controls right in the Quick Strip (hold-for-2x remains available in UH Native Player).
+- **Spacious Two-Column Landscape Subtitles**: Redesigned the fullscreen landscape subtitle popup into a wide side-by-side panel with **Tracks** on the left and **Style** or **Timing Sync** on the right so controls fit comfortably with minimal scrolling.
+- **Accurate Subtitle Tracks & Wider Custom Styling**: Fixed subtitle menus that only showed on/off or snapped back after selecting a track, and expanded custom caption styling so it applies cleanly across more embedded players.
 
-### Floating Landscape Subtitles & Smarter Track Lists
-- **Clean Rounded Card in Landscape**: The subtitle popup in landscape now floats slightly off the right edge with margins so all four rounded corners appear cleanly instead of looking cropped against the screen edge.
-- **Real Caption Tracks on More Sites**: Expanded subtitle detection beyond basic HTML5 tracks so caption languages load and switch reliably across more popular video players, along with lighter styling support for additional custom caption overlays.
+### Reliable Update Prompt After Splash
+- **Always Prompts Once When Ready**: Fixed cases where the update bottom sheet stayed hidden even when an update badge was showing—now it reliably appears once per launch right after the splash screen closes.

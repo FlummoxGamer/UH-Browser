@@ -141,8 +141,11 @@ internal object UpdateRepository {
     }
 
     fun onWarmForegroundResume() {
-        // Allow warm-resume checks to show the update sheet whenever a newer unskipped build exists.
-        if (!_showLaunchSheet.value) {
+        // Re-prompt on long-lived warm resume (> 6 hours) without re-nagging after brief app switches.
+        if (!_showLaunchSheet.value &&
+            lastLaunchSheetShownMs > 0L &&
+            (System.currentTimeMillis() - lastLaunchSheetShownMs) > 6L * 60L * 60L * 1000L
+        ) {
             launchSheetPromptedCode = 0
         }
     }
@@ -156,12 +159,62 @@ internal object UpdateRepository {
             return
         }
         launchSheetPromptedCode = 0
-        val channel = UpdatePrefs.getChannel(appCtx)
-        val existing = _manifest.value
-        if (existing != null && existing.channel == channel && existing.versionCode > BuildConfig.VERSION_CODE) {
-            maybeShowLaunchSheetOnce(appCtx, existing, channel, userInitiated = false)
-        }
+        ensureLaunchSheetPromptedIfEligible(appCtx)
         checkForUpdates(appCtx, userInitiated = false)
+    }
+
+    fun ensureLaunchSheetPromptedIfEligible(context: Context) {
+        val appCtx = context.applicationContext
+        if (!UpdatePrefs.isAutoCheckEnabled(appCtx)) {
+            _showLaunchSheet.value = false
+            return
+        }
+        val channel = UpdatePrefs.getChannel(appCtx)
+        val ready = _downloadState.value as? UpdateDownloadState.ReadyToInstall
+        val existingManifest = _manifest.value?.takeIf {
+            it.versionCode > BuildConfig.VERSION_CODE &&
+                (it.channel == channel || (ready != null && ready.versionCode == it.versionCode))
+        }
+        val cachedManifest = existingManifest ?: UpdatePrefs.loadCachedManifest(appCtx)?.takeIf {
+            it.versionCode > BuildConfig.VERSION_CODE &&
+                (it.channel == channel || (ready != null && ready.versionCode == it.versionCode))
+        }
+        val candidate = cachedManifest ?: if (ready != null && ready.versionCode > BuildConfig.VERSION_CODE) {
+            val hist = _releaseHistory.value.firstOrNull { it.versionCode == ready.versionCode }
+            val readyChannel = if (hist != null) {
+                if (hist.isPrerelease) UpdateChannel.DEV else UpdateChannel.STABLE
+            } else {
+                channel
+            }
+            val apkSize = runCatching { File(ready.apkPath).takeIf { it.exists() }?.length() ?: 0L }.getOrDefault(0L)
+            val resolvedHistUrl = hist?.let {
+                UpdateMirrorResolver.selectAbiApkUrl(it.apkUrlArm64, it.apkUrlArm32, it.apkUrlUniversal)
+            }.orEmpty().ifBlank { UpdatePrefs.activeUrl(appCtx) }
+            UpdateManifestInfo(
+                versionCode = ready.versionCode,
+                versionName = ready.versionName.ifBlank { hist?.versionName.orEmpty().ifBlank { ready.versionCode.toString() } },
+                apkUrlArm64 = hist?.apkUrlArm64.orEmpty(),
+                apkUrlArm32 = hist?.apkUrlArm32.orEmpty(),
+                apkUrl = resolvedHistUrl,
+                selectedApkUrl = resolvedHistUrl,
+                sha256 = ready.sha256Digest.ifBlank { hist?.sha256.orEmpty().ifBlank { UpdatePrefs.activeSha256(appCtx) } },
+                changelog = hist?.notes.orEmpty().ifBlank {
+                    "Update v${ready.versionName} is downloaded, verified, and ready to install."
+                },
+                builtAt = hist?.publishedAt.orEmpty(),
+                apkSizeBytes = apkSize.takeIf { it > 0L } ?: (hist?.apkSizeBytes ?: 0L),
+                channel = readyChannel,
+            )
+        } else {
+            null
+        }
+        if (candidate != null) {
+            if (_manifest.value == null || _manifest.value?.versionCode != candidate.versionCode) {
+                _manifest.value = candidate
+            }
+            recomputeBadge(appCtx, candidate)
+            maybeShowLaunchSheetOnce(appCtx, candidate, candidate.channel, userInitiated = false)
+        }
     }
 
     fun checkForUpdatesOnLaunch(context: Context) {
@@ -172,21 +225,7 @@ internal object UpdateRepository {
                 _showLaunchSheet.value = false
                 return@launch
             }
-            val channel = UpdatePrefs.getChannel(appCtx)
-            val cached = _manifest.value
-            if (cached != null && cached.channel == channel && cached.versionCode > BuildConfig.VERSION_CODE) {
-                maybeShowLaunchSheetOnce(appCtx, cached, channel, userInitiated = false)
-            } else {
-                // Surface sheet immediately if a verified ReadyToInstall APK exists on disk
-                val ready = _downloadState.value as? UpdateDownloadState.ReadyToInstall
-                if (ready != null && ready.versionCode > BuildConfig.VERSION_CODE) {
-                    val synth = cached ?: UpdatePrefs.loadCachedManifest(appCtx)
-                    if (synth != null && synth.versionCode == ready.versionCode && synth.channel == channel) {
-                        _manifest.value = synth
-                        maybeShowLaunchSheetOnce(appCtx, synth, channel, userInitiated = false)
-                    }
-                }
-            }
+            ensureLaunchSheetPromptedIfEligible(appCtx)
             checkForUpdates(appCtx, userInitiated = false)
         }
     }
@@ -202,11 +241,7 @@ internal object UpdateRepository {
         }
         if (!checkInFlight.compareAndSet(false, true)) {
             if (!userInitiated && UpdatePrefs.isAutoCheckEnabled(appCtx)) {
-                val channel = channelOverride ?: UpdatePrefs.getChannel(appCtx)
-                val existing = _manifest.value
-                if (existing != null && existing.channel == channel && existing.versionCode > BuildConfig.VERSION_CODE) {
-                    maybeShowLaunchSheetOnce(appCtx, existing, channel, userInitiated = false)
-                }
+                ensureLaunchSheetPromptedIfEligible(appCtx)
             }
             return
         }
@@ -466,6 +501,9 @@ internal object UpdateRepository {
                     message = "Could not reach the update server. Check your connection and retry.",
                     canRetry = true,
                 )
+            }
+            if (!userInitiated) {
+                ensureLaunchSheetPromptedIfEligible(context)
             }
             return
         }
@@ -799,7 +837,10 @@ internal object UpdateRepository {
         if (state.versionCode <= BuildConfig.VERSION_CODE) return
         _downloadState.value = state
         _updateBadgeVisible.value = true
-        (appContext ?: PackageInstallerStager.currentForegroundActivity())?.let { refreshCacheSize(it) }
+        (appContext ?: PackageInstallerStager.currentForegroundActivity())?.let { ctx ->
+            refreshCacheSize(ctx)
+            ensureLaunchSheetPromptedIfEligible(ctx)
+        }
     }
 
     fun onInstallError(context: Context, message: String) {

@@ -152,7 +152,7 @@ class VideoOptionsActivity : AppCompatActivity() {
                         UhSettingsDivider()
                         SettingsSwitchRow(
                             title = "Show Fullscreen Quick Strip",
-                            subtitle = "Collapsible right-edge strip with Aspect, Lock, Speed, Subtitles, PiP & Rotate",
+                            subtitle = "Collapsible edge strip with Aspect, Lock, Speed, Subtitles, PiP & Rotate (auto-flips away from camera notches)",
                             key = SettingsPrefs.K_VIDEO_FS_QUICK_STRIP,
                             default = true,
                             iconRes = UhIconId.UH_IC_VIDEO_ASPECT_24,
@@ -220,15 +220,6 @@ class VideoOptionsActivity : AppCompatActivity() {
                             onClick = { activeModal = VideoOptionModal.DOUBLE_TAP_SKIP },
                         )
                         UhSettingsDivider()
-                        SettingsRow(
-                            title = "Hold to Boost Speed",
-                            subtitle = if (customConfig.holdBoostEnabled) "On • ${holdBoostSpeed}x speed while holding" else "Off",
-                            iconRes = UhIconId.UH_IC_VIDEO_SPEED_24,
-                            showChevron = true,
-                            insideCard = true,
-                            onClick = { activeModal = VideoOptionModal.HOLD_SPEED },
-                        )
-                        UhSettingsDivider()
                         SettingsSwitchRow(
                             title = "Horizontal Swipe to Seek",
                             subtitle = "Drag horizontally across fullscreen videos to scrub",
@@ -250,6 +241,15 @@ class VideoOptionsActivity : AppCompatActivity() {
                             showChevron = true,
                             insideCard = true,
                             onClick = { activeModal = VideoOptionModal.PLAYER_CUSTOMIZE },
+                        )
+                        UhSettingsDivider()
+                        SettingsRow(
+                            title = "Hold to Boost Speed",
+                            subtitle = if (customConfig.holdBoostEnabled) "On • ${holdBoostSpeed}x speed while holding in UH Native Player" else "Off",
+                            iconRes = UhIconId.UH_IC_VIDEO_SPEED_24,
+                            showChevron = true,
+                            insideCard = true,
+                            onClick = { activeModal = VideoOptionModal.HOLD_SPEED },
                         )
                         UhSettingsDivider()
                         SettingsRow(

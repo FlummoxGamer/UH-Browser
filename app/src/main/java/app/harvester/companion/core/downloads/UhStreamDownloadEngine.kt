@@ -65,7 +65,10 @@ internal object UhStreamDownloadEngine {
         onCompleted: (DownloadState, Long) -> Unit,
     ) {
         val meta = UhMediaStreamDownloader.taskMetaFor(initialState.url)
+        val isOpusAudio = initialState.contentType.equals("audio/x-uh-extract-opus", ignoreCase = true) ||
+            initialState.fileName.endsWith(".opus", ignoreCase = true)
         val isAudioOnly = initialState.contentType.equals("audio/x-uh-extract-m4a", ignoreCase = true) ||
+            isOpusAudio ||
             meta?.kind == "audio_extract"
         val isMultiAudioMkv = !isAudioOnly && (
             initialState.contentType.equals("video/x-matroska", ignoreCase = true) ||
@@ -73,11 +76,13 @@ internal object UhStreamDownloadEngine {
                 (meta?.allAudioDashRepIds?.size ?: 0) > 1
             )
         val outMime = when {
+            isOpusAudio -> "audio/ogg"
             isAudioOnly -> "audio/mp4"
             isMultiAudioMkv -> "video/x-matroska"
             else -> "video/mp4"
         }
         val outExt = when {
+            isOpusAudio -> "opus"
             isAudioOnly -> "m4a"
             isMultiAudioMkv -> "mkv"
             else -> "mp4"
@@ -149,6 +154,7 @@ internal object UhStreamDownloadEngine {
                         url = initialState.url,
                         workDir = workDir,
                         outputFile = outputFile,
+                        outExt = outExt,
                         referer = referer,
                         userAgent = userAgent,
                         headers = capturedHdrs,
@@ -826,6 +832,7 @@ internal object UhStreamDownloadEngine {
         url: String,
         workDir: File,
         outputFile: File,
+        outExt: String,
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
@@ -846,7 +853,7 @@ internal object UhStreamDownloadEngine {
             primaryInput = localInput,
             secondaryAudioInputs = emptyList(),
             outputFile = outputFile,
-            outExt = "m4a",
+            outExt = outExt,
             isAudioOnly = true,
             primaryIsTs = false,
         )
@@ -861,34 +868,46 @@ internal object UhStreamDownloadEngine {
         primaryIsTs: Boolean,
     ) {
         val useFastStart = outExt.equals("mp4", true) || outExt.equals("m4a", true)
+        val wantOpus = outExt.equals("opus", true)
         val attempts = buildList<Array<String>> {
             if (isAudioOnly) {
-                if (primaryIsTs) {
+                if (wantOpus) {
                     add(
                         arrayOf(
                             "-y", "-protocol_whitelist", "file",
                             "-i", primaryInput.absolutePath,
-                            "-vn", "-c:a", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart",
+                            "-vn", "-c:a", "libopus", "-b:a", "160k",
+                            outputFile.absolutePath,
+                        ),
+                    )
+                } else {
+                    if (primaryIsTs) {
+                        add(
+                            arrayOf(
+                                "-y", "-protocol_whitelist", "file",
+                                "-i", primaryInput.absolutePath,
+                                "-vn", "-c:a", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart",
+                                outputFile.absolutePath,
+                            ),
+                        )
+                    }
+                    add(
+                        arrayOf(
+                            "-y", "-protocol_whitelist", "file",
+                            "-i", primaryInput.absolutePath,
+                            "-vn", "-c:a", "copy", "-movflags", "+faststart",
+                            outputFile.absolutePath,
+                        ),
+                    )
+                    add(
+                        arrayOf(
+                            "-y", "-protocol_whitelist", "file",
+                            "-i", primaryInput.absolutePath,
+                            "-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
                             outputFile.absolutePath,
                         ),
                     )
                 }
-                add(
-                    arrayOf(
-                        "-y", "-protocol_whitelist", "file",
-                        "-i", primaryInput.absolutePath,
-                        "-vn", "-c:a", "copy", "-movflags", "+faststart",
-                        outputFile.absolutePath,
-                    ),
-                )
-                add(
-                    arrayOf(
-                        "-y", "-protocol_whitelist", "file",
-                        "-i", primaryInput.absolutePath,
-                        "-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                        outputFile.absolutePath,
-                    ),
-                )
             } else if (secondaryAudioInputs.isNotEmpty()) {
                 val base = ArrayList<String>().apply {
                     add("-y"); add("-protocol_whitelist"); add("file")

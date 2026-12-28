@@ -318,6 +318,8 @@ object SettingsPrefs {
     const val K_WEB_SUB_OPT_IN_HOSTS = "web_sub_opt_in_hosts" // hosts opted in when global override is off
     const val K_WEB_SUB_DELAY_MS = "web_sub_delay_ms" // -5000..5000 (ms)
     const val K_EXTRACTOR_LAST_UPDATE_MS = "media_extractor_last_update_ms"
+    const val K_EXTRACTOR_AUTO_UPDATE = "media_extractor_auto_update"
+    const val K_EXTRACTOR_VERSION = "media_extractor_version"
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
     const val K_TEXT_SCALE = "text_scale"

@@ -2,6 +2,7 @@ package app.harvester.companion.media
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,6 +61,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -79,7 +84,6 @@ import kotlin.math.roundToInt
 
 internal data class WebFsGestureHudState(
     val badgeText: String? = null,
-    val holdBoostLabel: String? = null,
     val gaugeMode: GaugeMode = GaugeMode.NONE,
     val gaugePercent: Int = 50,
     val gaugeMaxPercent: Int = 100,
@@ -95,7 +99,7 @@ internal data class WebFsGestureHudState(
  * Non-invasive touch and hardware-key gesture controller for webpage HTML5 fullscreen videos.
  * Supports two-finger pinch (Fit <-> Fill), smooth continuous left/right vertical swipes for real
  * brightness (0..100%) and unified volume + speaker-safe boost (0..200%), hardware Volume Up/Down
- * boost stepping past system max, outer-edge double-tap skip, hold-to-boost, and horizontal seek.
+ * boost stepping past system max, outer-edge double-tap skip, and horizontal seek.
  */
 object UhWebFullscreenGestureController {
 
@@ -105,7 +109,6 @@ object UhWebFullscreenGestureController {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var clearBadgeRunnable: Runnable? = null
     private var clearGaugeRunnable: Runnable? = null
-    private var holdBoostRunnable: Runnable? = null
 
     private var downX = 0f
     private var downY = 0f
@@ -116,12 +119,10 @@ object UhWebFullscreenGestureController {
 
     private var activeVerticalDrag = false
     private var activeHorizontalDrag = false
-    private var isHoldBoosting = false
     private var isPinching = false
     private var pinchStartSpan = 0f
     private var pinchHandled = false
     private var cancelledUnderlying = false
-    private var preBoostRate = 1f
     private var dragSideBrightness = false
     private var dragStartY = 0f
     private var dragStartPercent = 50
@@ -137,27 +138,27 @@ object UhWebFullscreenGestureController {
 
     fun setWebOverlayTouchActive(active: Boolean) {
         webOverlayTouchActive = active
-        if (active && (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching)) {
-            resetGestureState(restoreBoost = true, clearLock = false)
+        if (active && (activeVerticalDrag || activeHorizontalDrag || isPinching)) {
+            resetGestureState(clearLock = false)
         }
     }
 
     fun setComposeFsOverlayActive(active: Boolean) {
         composeFsOverlayActive = active
-        if (active && (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching)) {
-            resetGestureState(restoreBoost = true, clearLock = false)
+        if (active && (activeVerticalDrag || activeHorizontalDrag || isPinching)) {
+            resetGestureState(clearLock = false)
         }
     }
 
     fun onFullscreenExited() {
         webOverlayTouchActive = false
         composeFsOverlayActive = false
-        resetGestureState(restoreBoost = true, clearLock = true)
+        resetGestureState(clearLock = true)
     }
 
     fun setTouchLocked(locked: Boolean) {
         if (locked) {
-            resetGestureState(restoreBoost = true, clearLock = false)
+            resetGestureState(clearLock = false)
         }
         _hudState.value = _hudState.value.copy(
             isTouchLocked = locked,
@@ -238,8 +239,8 @@ object UhWebFullscreenGestureController {
         onCancelUnderlyingTouch: ((MotionEvent) -> Unit)? = null,
     ): Boolean {
         if (!isHtml5Fullscreen || isInPipMode) {
-            if (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching || _hudState.value.isTouchLocked) {
-                resetGestureState(restoreBoost = true, clearLock = true)
+            if (activeVerticalDrag || activeHorizontalDrag || isPinching || _hudState.value.isTouchLocked) {
+                resetGestureState(clearLock = true)
             }
             return false
         }
@@ -249,14 +250,14 @@ object UhWebFullscreenGestureController {
             return false
         }
 
-        // Strict overlay priority: never trigger brightness/volume/seek/pinch/hold gestures
+        // Strict overlay priority: never trigger brightness/volume/seek/pinch gestures
         // when any Compose sheet/dialog/menu, expanded fullscreen strip, or webpage DOM popup is active.
         val overlayActive = BrowserOverlayTracker.hasBlockingOverlay.value ||
             composeFsOverlayActive ||
             webOverlayTouchActive
         if (overlayActive) {
-            if (isHoldBoosting || activeVerticalDrag || activeHorizontalDrag || isPinching) {
-                resetGestureState(restoreBoost = true, clearLock = false)
+            if (activeVerticalDrag || activeHorizontalDrag || isPinching) {
+                resetGestureState(clearLock = false)
             }
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
                 webOverlayTouchActive = false
@@ -265,7 +266,6 @@ object UhWebFullscreenGestureController {
         }
 
         val doubleTapOn = SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_GESTURE_DOUBLE_TAP, true)
-        val holdBoostOn = SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_GESTURE_HOLD_BOOST, true)
         val swipeBrVolOn = SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_BR_VOL, true)
         val swipeSeekOn = SettingsPrefs.getBool(activity, SettingsPrefs.K_VIDEO_GESTURE_SWIPE_SEEK, false)
 
@@ -290,12 +290,6 @@ object UhWebFullscreenGestureController {
         when (ev.actionMasked) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (ev.pointerCount == 2) {
-                    cancelHoldTimer()
-                    if (isHoldBoosting) {
-                        isHoldBoosting = false
-                        UhMediaController.setPlaybackRate(preBoostRate, persistPreference = false)
-                        _hudState.value = _hudState.value.copy(holdBoostLabel = null)
-                    }
                     activeVerticalDrag = false
                     activeHorizontalDrag = false
                     isPinching = true
@@ -341,7 +335,6 @@ object UhWebFullscreenGestureController {
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                cancelHoldTimer()
                 pokeQuickPill()
                 downX = ev.rawX
                 downY = ev.rawY
@@ -349,35 +342,12 @@ object UhWebFullscreenGestureController {
                 activeVerticalDrag = false
                 activeHorizontalDrag = false
                 cancelledUnderlying = false
-
-                if (holdBoostOn && downY > screenH * 0.18f && downY < screenH * 0.80f) {
-                    val boostSpeed = SettingsPrefs.getString(activity, SettingsPrefs.K_VIDEO_HOLD_BOOST_SPEED, "2.0")
-                        .toFloatOrNull()?.coerceIn(1.25f, 3.0f) ?: 2.0f
-                    val task = Runnable {
-                        val snap = UhMediaController.state.value
-                        if (snap.isPlaying && !activeVerticalDrag && !activeHorizontalDrag && !isPinching) {
-                            preBoostRate = snap.playbackRate.coerceIn(0.25f, 3.0f)
-                            isHoldBoosting = true
-                            UhMediaController.setPlaybackRate(boostSpeed, persistPreference = false)
-                            _hudState.value = _hudState.value.copy(holdBoostLabel = "${boostSpeed}x Speed")
-                        }
-                    }
-                    holdBoostRunnable = task
-                    mainHandler.postDelayed(task, 460L)
-                }
                 return false
             }
 
             MotionEvent.ACTION_MOVE -> {
                 val dx = ev.rawX - downX
                 val dy = ev.rawY - downY
-                if (hypot(dx.toDouble(), dy.toDouble()) > slopPx) {
-                    cancelHoldTimer()
-                }
-                if (isHoldBoosting) {
-                    emitCancelOnce(ev)
-                    return true
-                }
 
                 if (!activeVerticalDrag && !activeHorizontalDrag) {
                     val inTopOrBottomControlBand = downY < screenH * 0.18f || downY > screenH * 0.82f
@@ -450,20 +420,12 @@ object UhWebFullscreenGestureController {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                cancelHoldTimer()
                 val wasCancelled = cancelledUnderlying
                 cancelledUnderlying = false
                 isPinching = false
                 pinchStartSpan = 0f
                 pinchHandled = false
-                if (wasCancelled && !isHoldBoosting && !activeVerticalDrag && !activeHorizontalDrag) {
-                    return true
-                }
-                if (isHoldBoosting) {
-                    isHoldBoosting = false
-                    emitCancelOnce(ev)
-                    UhMediaController.setPlaybackRate(preBoostRate, persistPreference = false)
-                    _hudState.value = _hudState.value.copy(holdBoostLabel = null)
+                if (wasCancelled && !activeVerticalDrag && !activeHorizontalDrag) {
                     return true
                 }
                 if (activeVerticalDrag) {
@@ -546,19 +508,9 @@ object UhWebFullscreenGestureController {
         mainHandler.postDelayed(r, 950L)
     }
 
-    private fun cancelHoldTimer() {
-        holdBoostRunnable?.let { mainHandler.removeCallbacks(it) }
-        holdBoostRunnable = null
-    }
-
-    private fun resetGestureState(restoreBoost: Boolean, clearLock: Boolean) {
-        cancelHoldTimer()
+    private fun resetGestureState(clearLock: Boolean) {
         clearGaugeRunnable?.let { mainHandler.removeCallbacks(it) }
         clearBadgeRunnable?.let { mainHandler.removeCallbacks(it) }
-        if (restoreBoost && isHoldBoosting) {
-            UhMediaController.setPlaybackRate(preBoostRate, persistPreference = false)
-        }
-        isHoldBoosting = false
         activeVerticalDrag = false
         activeHorizontalDrag = false
         isPinching = false
@@ -689,11 +641,20 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
     val aspectOrder = remember { listOf("fit", "fill") }
     val normalizedAspect = UhWebVideoPrefs.normalizeAspect(media.aspectMode)
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val view = LocalView.current
+    val composeRightCutout = WindowInsets.displayCutout.getRight(density, layoutDirection)
+    val composeLeftCutout = WindowInsets.displayCutout.getLeft(density, layoutDirection)
+    val viewCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) view.rootWindowInsets?.displayCutout else null
+    val rightCutoutPx = maxOf(composeRightCutout, viewCutout?.safeInsetRight ?: 0)
+    val leftCutoutPx = maxOf(composeLeftCutout, viewCutout?.safeInsetLeft ?: 0)
+    // Auto-flip Quick Strip to the notch-free left edge when the camera cutout sits on the right side.
+    val dockLeft = rightCutoutPx > 0 && rightCutoutPx >= leftCutoutPx
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val totalHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(240f)
 
-        // Touch Lock shield consumes all taps, swipes, and pinches except the top-right Unlock pill.
+        // Touch Lock shield consumes all taps, swipes, and pinches except the notch-safe Unlock pill.
         if (hud.isTouchLocked) {
             Box(
                 modifier = Modifier
@@ -716,10 +677,14 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                 enter = fadeIn() + scaleIn(initialScale = 0.92f),
                 exit = fadeOut() + scaleOut(targetScale = 0.92f),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(if (dockLeft) Alignment.TopStart else Alignment.TopEnd)
                     .statusBarsPadding()
                     .displayCutoutPadding()
-                    .padding(top = 12.dp, end = 12.dp),
+                    .padding(
+                        top = 12.dp,
+                        start = if (dockLeft) 12.dp else 0.dp,
+                        end = if (dockLeft) 0.dp else 12.dp,
+                    ),
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -763,14 +728,19 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                 enter = fadeIn() + scaleIn(initialScale = 0.94f),
                 exit = fadeOut() + scaleOut(targetScale = 0.94f),
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .displayCutoutPadding()
+                    .align(if (dockLeft) Alignment.TopStart else Alignment.TopEnd)
+                    .then(if (!dockLeft) Modifier.displayCutoutPadding() else Modifier)
                     .offset { IntOffset(0, offsetY) },
             ) {
                 if (!stripExpanded) {
-                    // Collapsed sleek draggable right-edge grip handle
+                    val handleShape = if (dockLeft) {
+                        RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
+                    } else {
+                        RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+                    }
+                    // Collapsed sleek draggable edge grip handle
                     Surface(
-                        shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+                        shape = handleShape,
                         color = Color(0xC20D0D0D),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.26f)),
                         shadowElevation = 6.dp,
@@ -811,13 +781,16 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                         }
                     }
                 } else {
-                    // Expanded mid-right vertical strip: Aspect, Lock, Speed/Boost, Subtitles, PiP, Rotate
+                    // Expanded vertical strip: Aspect, Lock, Speed/Boost, Subtitles, PiP, Rotate
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = Color(0xD90E0E0E),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                         shadowElevation = 8.dp,
-                        modifier = Modifier.padding(end = 10.dp),
+                        modifier = Modifier.padding(
+                            start = if (dockLeft) 10.dp else 0.dp,
+                            end = if (dockLeft) 0.dp else 10.dp,
+                        ),
                     ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
@@ -942,33 +915,6 @@ fun UhWebFullscreenGestureHud(isHtml5Fullscreen: Boolean) {
                             }
                         }
                     }
-                }
-            }
-        }
-
-        // Hold-boost indicator
-        hud.holdBoostLabel?.let { lbl ->
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xDC000000),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.34f)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 18.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        painter = uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(lbl, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

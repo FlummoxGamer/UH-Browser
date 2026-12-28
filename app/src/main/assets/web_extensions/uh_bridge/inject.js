@@ -222,7 +222,264 @@
     }
 
     // -------------------------------------------------------------------------
-    // 3. Message Router
+    // 3. Page-World Subtitle Bridge (Xray-free access to YouTube / VJS / JW / Plyr)
+    // -------------------------------------------------------------------------
+    function resolveYtPagePlayer() {
+        try {
+            const p = document.getElementById("movie_player") ||
+                document.querySelector(".html5-video-player");
+            if (p && (typeof p.getOption === "function" || typeof p.setOption === "function" || typeof p.loadModule === "function")) {
+                return p;
+            }
+        } catch (_e) {}
+        return null;
+    }
+
+    function readYtCaptionState() {
+        const p = resolveYtPagePlayer();
+        if (!p) return null;
+        try {
+            if (typeof p.getOption === "function") {
+                let list = p.getOption("captions", "tracklist");
+                if (!Array.isArray(list) || list.length === 0) {
+                    const pr = typeof p.getPlayerResponse === "function"
+                        ? p.getPlayerResponse()
+                        : (window.ytInitialPlayerResponse || null);
+                    const cap = pr && pr.captions && pr.captions.playerCaptionsTracklistRenderer;
+                    if (cap && Array.isArray(cap.captionTracks) && cap.captionTracks.length > 0) {
+                        list = cap.captionTracks.map((t) => ({
+                            languageCode: t.languageCode || "",
+                            displayName: (t.name && (t.name.simpleText || (t.name.runs && t.name.runs[0] && t.name.runs[0].text))) || t.languageCode || "",
+                            kind: t.kind || "",
+                            vssId: t.vssId || ""
+                        }));
+                    }
+                }
+                if (!Array.isArray(list) || list.length === 0) return null;
+                const active = p.getOption("captions", "track") || {};
+                const activeCode = String(active.languageCode || "").trim();
+                const activeKind = String(active.kind || "").trim();
+                const activeVss = String(active.vssId || "").trim();
+                const sameCodeCount = activeCode ? list.filter((x) => x && String(x.languageCode || "").trim() === activeCode).length : 0;
+                const tracks = [];
+                for (let i = 0; i < list.length && tracks.length < 64; i++) {
+                    const item = list[i];
+                    if (!item) continue;
+                    const code = String(item.languageCode || "").trim();
+                    const rawKind = String(item.kind || "").trim();
+                    const vss = String(item.vssId || "").trim();
+                    const name = String(
+                        item.displayName ||
+                        (item.name && (item.name.simpleText || item.name)) ||
+                        code ||
+                        ("Track " + (i + 1))
+                    ).trim();
+                    const isActive = Boolean(
+                        (activeVss && vss && activeVss === vss) ||
+                        (activeCode && activeCode === code && (activeKind === rawKind || (!activeKind && rawKind !== "asr"))) ||
+                        (activeCode && activeCode === code && sameCodeCount === 1)
+                    );
+                    const lowKind = rawKind.toLowerCase();
+                    tracks.push({
+                        index: i,
+                        label: lowKind === "asr" ? (name + " (Auto)") : name,
+                        language: code,
+                        kind: lowKind === "asr" ? "captions" : (lowKind || "subtitles"),
+                        active: isActive,
+                        _ytRaw: { languageCode: code, kind: rawKind, vssId: vss, name: item.name || name, displayName: item.displayName || name }
+                    });
+                }
+                if (tracks.length > 0) {
+                    return { source: "yt", tracks: tracks, player: p };
+                }
+            }
+        } catch (_e) {}
+        return null;
+    }
+
+    function readPageSubtitleState() {
+        const ytState = readYtCaptionState();
+        if (ytState) {
+            return {
+                source: "yt",
+                tracks: ytState.tracks.map((t) => ({
+                    index: t.index,
+                    label: t.label,
+                    language: t.language,
+                    kind: t.kind,
+                    active: t.active
+                }))
+            };
+        }
+        try {
+            const v = document.querySelector("video");
+            const vjsContainer = (v && v.closest && v.closest(".video-js")) || document.querySelector(".video-js");
+            const vjsPlayer = (v && v.player) ||
+                (vjsContainer && vjsContainer.player) ||
+                (typeof window.videojs === "function" && vjsContainer && vjsContainer.id && window.videojs.getPlayer && window.videojs.getPlayer(vjsContainer.id)) ||
+                null;
+            if (vjsPlayer && typeof vjsPlayer.textTracks === "function") {
+                const list = vjsPlayer.textTracks();
+                const tracks = [];
+                for (let i = 0; i < (list ? list.length : 0) && tracks.length < 64; i++) {
+                    const t = list[i];
+                    if (!t) continue;
+                    const kind = String(t.kind || "subtitles").toLowerCase();
+                    if (kind === "metadata" || kind === "chapters") continue;
+                    tracks.push({
+                        index: i,
+                        label: String(t.label || t.language || ("Track " + (tracks.length + 1))).trim(),
+                        language: String(t.language || "").trim(),
+                        kind: kind,
+                        active: t.mode === "showing"
+                    });
+                }
+                if (tracks.length > 0) return { source: "vjs", tracks: tracks };
+            }
+        } catch (_e) {}
+        try {
+            if (typeof window.jwplayer === "function") {
+                const jwHost = document.querySelector(".jwplayer");
+                const jw = (jwHost && jwHost.id) ? window.jwplayer(jwHost.id) : window.jwplayer();
+                if (jw && typeof jw.getCaptionsList === "function") {
+                    const list = jw.getCaptionsList();
+                    const curIdx = typeof jw.getCurrentCaptions === "function" ? Number(jw.getCurrentCaptions()) : 0;
+                    if (Array.isArray(list) && list.length > 1) {
+                        const tracks = [];
+                        for (let i = 1; i < list.length && tracks.length < 64; i++) {
+                            const item = list[i];
+                            if (!item) continue;
+                            tracks.push({
+                                index: i,
+                                label: String(item.label || item.name || ("Track " + i)).trim(),
+                                language: String(item.language || "").trim(),
+                                kind: "subtitles",
+                                active: curIdx === i
+                            });
+                        }
+                        if (tracks.length > 0) return { source: "jw", tracks: tracks };
+                    }
+                }
+            }
+        } catch (_e) {}
+        try {
+            const plyrHost = document.querySelector(".plyr");
+            const plyr = (plyrHost && plyrHost.plyr) || null;
+            if (plyr && plyr.captions && Array.isArray(plyr.elements && plyr.media && plyr.media.textTracks ? Array.from(plyr.media.textTracks) : null)) {
+                const rawList = Array.from(plyr.media.textTracks);
+                const tracks = [];
+                for (let i = 0; i < rawList.length && tracks.length < 64; i++) {
+                    const t = rawList[i];
+                    if (!t) continue;
+                    const kind = String(t.kind || "subtitles").toLowerCase();
+                    if (kind === "metadata" || kind === "chapters") continue;
+                    tracks.push({
+                        index: i,
+                        label: String(t.label || t.language || ("Track " + (i + 1))).trim(),
+                        language: String(t.language || "").trim(),
+                        kind: kind,
+                        active: t.mode === "showing"
+                    });
+                }
+                if (tracks.length > 0) return { source: "plyr", tracks: tracks };
+            }
+        } catch (_e) {}
+        return { source: "none", tracks: [] };
+    }
+
+    function selectPageSubtitleTrack(targetIdx) {
+        try {
+            const ytState = readYtCaptionState();
+            if (ytState && ytState.player) {
+                const p = ytState.player;
+                try { if (typeof p.loadModule === "function") p.loadModule("captions"); } catch (_e) {}
+                if (targetIdx < 0) {
+                    if (typeof p.setOption === "function") p.setOption("captions", "track", {});
+                    const btn = document.querySelector(".ytp-subtitles-button[aria-pressed='true'], .ytm-caption-button[aria-pressed='true']");
+                    if (btn && typeof btn.click === "function") {
+                        try {
+                            const cur = typeof p.getOption === "function" ? p.getOption("captions", "track") : null;
+                            if (cur && cur.languageCode) btn.click();
+                        } catch (_e) {}
+                    }
+                } else {
+                    const match = ytState.tracks.find((t) => t.index === targetIdx);
+                    const rawTrack = match ? match._ytRaw : null;
+                    if (rawTrack && typeof p.setOption === "function") {
+                        p.setOption("captions", "track", rawTrack);
+                    }
+                    const btn = document.querySelector(".ytp-subtitles-button[aria-pressed='false'], .ytm-caption-button[aria-pressed='false']");
+                    if (btn && typeof btn.click === "function") {
+                        try {
+                            const cur = typeof p.getOption === "function" ? p.getOption("captions", "track") : null;
+                            if (!cur || !cur.languageCode) btn.click();
+                        } catch (_e) {}
+                    }
+                }
+                return true;
+            }
+        } catch (_e) {}
+        try {
+            const v = document.querySelector("video");
+            const vjsContainer = (v && v.closest && v.closest(".video-js")) || document.querySelector(".video-js");
+            const vjsPlayer = (v && v.player) ||
+                (vjsContainer && vjsContainer.player) ||
+                (typeof window.videojs === "function" && vjsContainer && vjsContainer.id && window.videojs.getPlayer && window.videojs.getPlayer(vjsContainer.id)) ||
+                null;
+            if (vjsPlayer && typeof vjsPlayer.textTracks === "function") {
+                const list = vjsPlayer.textTracks();
+                let handled = false;
+                for (let i = 0; i < (list ? list.length : 0); i++) {
+                    const t = list[i];
+                    if (!t) continue;
+                    const kind = String(t.kind || "").toLowerCase();
+                    if (kind === "metadata" || kind === "chapters") continue;
+                    t.mode = (targetIdx >= 0 && i === targetIdx) ? "showing" : "disabled";
+                    handled = true;
+                }
+                if (handled) return true;
+            }
+        } catch (_e) {}
+        try {
+            if (typeof window.jwplayer === "function") {
+                const jwHost = document.querySelector(".jwplayer");
+                const jw = (jwHost && jwHost.id) ? window.jwplayer(jwHost.id) : window.jwplayer();
+                if (jw && typeof jw.setCurrentCaptions === "function") {
+                    jw.setCurrentCaptions(targetIdx < 0 ? 0 : targetIdx);
+                    return true;
+                }
+            }
+        } catch (_e) {}
+        try {
+            const plyrHost = document.querySelector(".plyr");
+            const plyr = (plyrHost && plyrHost.plyr) || null;
+            if (plyr && plyr.media && plyr.media.textTracks) {
+                const rawList = plyr.media.textTracks;
+                let mappedIdx = -1;
+                let logicalIdx = 0;
+                for (let i = 0; i < rawList.length; i++) {
+                    const t = rawList[i];
+                    if (!t) continue;
+                    const kind = String(t.kind || "").toLowerCase();
+                    if (kind === "metadata" || kind === "chapters") continue;
+                    if (i === targetIdx) mappedIdx = logicalIdx;
+                    t.mode = (targetIdx >= 0 && i === targetIdx) ? "showing" : "disabled";
+                    logicalIdx++;
+                }
+                if (typeof plyr.currentTrack === "number" || "currentTrack" in plyr) {
+                    plyr.currentTrack = targetIdx < 0 ? -1 : mappedIdx;
+                }
+                if (typeof plyr.toggleCaptions === "function") {
+                    plyr.toggleCaptions(targetIdx >= 0);
+                }
+                return true;
+            }
+        } catch (_e) {}
+        return false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Message Router
     // -------------------------------------------------------------------------
     window.addEventListener("message", (event) => {
         if (!event || event.source !== window || !event.data) return;
@@ -240,6 +497,22 @@
             }
         } else if (d.type === "UH_APPLY_GLOBAL_ZOOM") {
             applyGlobalZoom(d.percent);
+        } else if (d.type === "UH_SUB_BRIDGE_LIST") {
+            const state = readPageSubtitleState();
+            window.postMessage({
+                type: "UH_SUB_BRIDGE_STATE",
+                source: state.source,
+                tracks: state.tracks
+            }, "*");
+        } else if (d.type === "UH_SUB_BRIDGE_SELECT") {
+            const handled = selectPageSubtitleTrack(Number(d.trackIndex));
+            const state = readPageSubtitleState();
+            window.postMessage({
+                type: "UH_SUB_BRIDGE_STATE",
+                source: state.source,
+                tracks: state.tracks,
+                handled: handled
+            }, "*");
         }
     });
 

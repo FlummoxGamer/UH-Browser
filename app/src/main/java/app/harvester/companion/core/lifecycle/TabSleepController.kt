@@ -12,6 +12,7 @@ import app.harvester.companion.browser.tabs.TabHistoryStore
 import app.harvester.companion.browser.tabs.TabMetaStore
 import app.harvester.companion.browser.tabs.TabPreviewCache
 import app.harvester.companion.components.Components
+import app.harvester.companion.media.UhMediaController
 import coil.Coil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -160,7 +161,7 @@ internal class TabSleepController(
             scope.launch(Dispatchers.Main) {
                 val state = components.store.state
                 state.tabs.forEach { tab ->
-                    if (tab.id == pipId) {
+                    if (tab.id == pipId || UhMediaController.isTabProtectedFromSleep(tab.id, app)) {
                         setGeckoSessionActive(tab.engineState.engineSession, true)
                     } else if (tab.engineState.engineSession != null) {
                         setGeckoSessionActive(tab.engineState.engineSession, false)
@@ -181,7 +182,10 @@ internal class TabSleepController(
                 val selectedId = state.selectedTabId
                 val pinnedIds = TabMetaStore.pinnedIdsFlow.value
                 state.tabs.forEach { tab ->
-                    if (tab.id != selectedId && tab.id !in pinnedIds && tab.engineState.engineSession != null) {
+                    val protectedMedia = UhMediaController.isTabProtectedFromSleep(tab.id, app)
+                    if (protectedMedia) {
+                        setGeckoSessionActive(tab.engineState.engineSession, true)
+                    } else if (tab.id != selectedId && tab.id !in pinnedIds && tab.engineState.engineSession != null) {
                         setGeckoSessionActive(tab.engineState.engineSession, false)
                         components.store.dispatch(EngineAction.SuspendEngineSessionAction(tab.id))
                     }
@@ -281,6 +285,7 @@ internal class TabSleepController(
                     tab.id != selectedId &&
                         tab.id != pipId &&
                         tab.id !in pinnedIds &&
+                        !UhMediaController.isTabProtectedFromSleep(tab.id, app) &&
                         tab.engineState.engineSession != null
                 }
                 .sortedBy { tab -> lastAccessed[tab.id] ?: tab.createdAt }

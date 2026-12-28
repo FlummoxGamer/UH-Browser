@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import mozilla.components.browser.state.state.content.DownloadState
 import okhttp3.Request
 
@@ -162,7 +164,7 @@ object UhMediaStreamDownloader {
 
     fun requiresRemuxDownload(url: String, contentType: String? = null): Boolean {
         val mime = contentType.orEmpty().lowercase(Locale.ROOT)
-        if (mime == "audio/x-uh-extract-m4a") return true
+        if (mime == "audio/x-uh-extract-m4a" || mime == "audio/x-uh-extract-opus") return true
         val metaKind = selectedTaskMetaCache[url]?.kind
         if (metaKind == "hls" || metaKind == "dash" || metaKind == "audio_extract") return true
         return isHlsStream(url, contentType) || isDashStream(url, contentType)
@@ -284,11 +286,203 @@ object UhMediaStreamDownloader {
         }
     }
 
+    internal suspend fun resolveNativeMediaForSheet(
+        media: UhMediaSnapshot,
+        pageUrl: String,
+    ): UhExtractedMedia? = withContext(Dispatchers.IO) {
+        val rawCandidates = collectStreamCandidates(media, pageUrl)
+        if (rawCandidates.isEmpty()) return@withContext null
+
+        val durationSec = (media.durationMs / 1000L).coerceAtLeast(0L)
+        val immediate = ArrayList<UhStreamQualityVariant>()
+        val uncachedManifests = ArrayList<UhStreamQualityVariant>()
+        val now = System.currentTimeMillis()
+        for (c in rawCandidates) {
+            if (c.kind == "hls" || c.kind == "dash") {
+                val cached = prefetchedVariantsCache[c.url]
+                if (cached != null && (now - cached.fetchedAtMs) < PREFETCH_TTL_MS) {
+                    if (cached.variants.isNotEmpty()) {
+                        immediate.addAll(cached.variants.map { withEstimatedSize(it, durationSec) })
+                    } else {
+                        immediate.add(withEstimatedSize(c, durationSec))
+                    }
+                } else {
+                    uncachedManifests.add(c)
+                }
+            } else {
+                immediate.add(withEstimatedSize(c, durationSec))
+            }
+        }
+
+        val expanded = ArrayList<UhStreamQualityVariant>()
+        if (uncachedManifests.isNotEmpty()) {
+            withTimeoutOrNull(8_000L) {
+                for (manifest in uncachedManifests.take(3)) {
+                    val parsed = when (manifest.kind) {
+                        "hls" -> runCatching { fetchAndParseHlsVariants(manifest, pageUrl, durationSec) }.getOrDefault(emptyList())
+                        "dash" -> runCatching { fetchAndParseDashVariants(manifest, pageUrl, durationSec) }.getOrDefault(emptyList())
+                        else -> emptyList()
+                    }
+                    prefetchedVariantsCache[manifest.url] = CachedPrefetch(parsed, System.currentTimeMillis())
+                    if (parsed.isNotEmpty()) {
+                        expanded.addAll(parsed.map { withEstimatedSize(it, durationSec) })
+                    } else {
+                        expanded.add(withEstimatedSize(manifest, durationSec))
+                    }
+                }
+            } ?: run {
+                expanded.addAll(uncachedManifests.map { withEstimatedSize(it, durationSec) })
+            }
+        }
+
+        val allVariants = (immediate + expanded)
+            .distinctBy { "${it.kind}|${it.url}|${it.height}|${it.dashVideoRepId}|${it.dashAudioRepId}|${it.label}" }
+
+        val videoFormats = allVariants
+            .filter { !it.isAudioTrack }
+            .sortedWith(
+                compareByDescending<UhStreamQualityVariant> { it.height }
+                    .thenByDescending { it.bandwidthBps }
+                    .thenByDescending { it.contentLength },
+            )
+            .map { v ->
+                val ext = if (v.mime.equals("video/x-matroska", true) || v.formatBadge.equals("MKV", true)) {
+                    "mkv"
+                } else if (v.url.contains(".webm", true) || v.mime.contains("webm", true)) {
+                    "webm"
+                } else {
+                    "mp4"
+                }
+                val isBestEstimated = v.isEstimatedSize || v.kind == "hls" || v.kind == "dash"
+                UhExtractedFormat(
+                    id = "nat_v_${v.id}",
+                    label = v.label,
+                    directUrl = v.url,
+                    ext = ext,
+                    mime = if (v.allAudioUrls.size > 1 || v.allAudioDashRepIds.size > 1) "video/x-matroska" else if (ext == "webm") "video/webm" else "video/mp4",
+                    height = v.height,
+                    vcodecBadge = v.formatBadge,
+                    bitrateBps = v.bandwidthBps,
+                    sizeBytes = v.contentLength,
+                    isEstimatedSize = isBestEstimated && v.contentLength > 0L,
+                    isAudioOnly = false,
+                    isVideoOnly = false,
+                    sourceEngine = "native",
+                    httpHeaders = v.headers,
+                    nativeVariant = v,
+                )
+            }
+
+        val rawAudioVariants = allVariants.filter { it.isAudioTrack }.toMutableList()
+        val primarySource = allVariants.firstOrNull { !it.isAudioTrack } ?: allVariants.firstOrNull()
+        val audioTracks = ArrayList<UhExtractedAudioTrack>()
+        rawAudioVariants.forEachIndexed { idx, a ->
+            val bps = a.bandwidthBps.takeIf { it > 0L } ?: 160_000L
+            val estBytes = a.contentLength.takeIf { it > 0L } ?: estimateBytes(bps, durationSec)
+            val isOpus = a.formatBadge.equals("OPUS", true) || a.formatBadge.equals("WEBM", true) || a.mime.contains("opus", true)
+            val targetExt = if (isOpus) "opus" else "m4a"
+            val extractVariant = a.copy(
+                kind = "audio_extract",
+                mime = if (targetExt == "opus") "audio/x-uh-extract-opus" else "audio/x-uh-extract-m4a",
+                formatBadge = targetExt.uppercase(Locale.ROOT),
+            )
+            audioTracks.add(
+                UhExtractedAudioTrack(
+                    id = "nat_a_${idx}_${a.id}",
+                    label = a.label.ifBlank { "Original • ${targetExt.uppercase(Locale.ROOT)}" },
+                    langCode = a.langCode,
+                    directUrl = a.url,
+                    ext = targetExt,
+                    mime = extractVariant.mime,
+                    bitrateBps = bps,
+                    sizeBytes = estBytes,
+                    isEstimatedSize = estBytes > 0L,
+                    isDefault = idx == 0,
+                    httpHeaders = a.headers,
+                    sourceEngine = "native",
+                    nativeVariant = extractVariant,
+                ),
+            )
+        }
+
+        if (audioTracks.isEmpty() && primarySource != null) {
+            val m4aEst = estimateBytes(192_000L, durationSec)
+            val opusEst = estimateBytes(160_000L, durationSec)
+            val m4aVar = UhStreamQualityVariant(
+                id = UUID.randomUUID().toString(),
+                label = "Original Audio • M4A (192 kbps)",
+                url = primarySource.pairedAudioUrl.ifBlank { primarySource.url },
+                bandwidthBps = 192_000L,
+                kind = "audio_extract",
+                mime = "audio/x-uh-extract-m4a",
+                referer = primarySource.referer,
+                headers = primarySource.headers,
+                dashAudioRepId = primarySource.dashAudioRepId,
+                contentLength = m4aEst,
+                isEstimatedSize = m4aEst > 0L,
+                formatBadge = "M4A",
+            )
+            val opusVar = m4aVar.copy(
+                id = UUID.randomUUID().toString(),
+                label = "Original Audio • Opus (160 kbps)",
+                bandwidthBps = 160_000L,
+                mime = "audio/x-uh-extract-opus",
+                contentLength = opusEst,
+                isEstimatedSize = opusEst > 0L,
+                formatBadge = "Opus",
+            )
+            audioTracks.add(
+                UhExtractedAudioTrack(
+                    id = "nat_a_m4a",
+                    label = m4aVar.label,
+                    directUrl = m4aVar.url,
+                    ext = "m4a",
+                    mime = m4aVar.mime,
+                    bitrateBps = 192_000L,
+                    sizeBytes = m4aEst,
+                    isEstimatedSize = m4aEst > 0L,
+                    isDefault = true,
+                    httpHeaders = m4aVar.headers,
+                    sourceEngine = "native",
+                    nativeVariant = m4aVar,
+                ),
+            )
+            audioTracks.add(
+                UhExtractedAudioTrack(
+                    id = "nat_a_opus",
+                    label = opusVar.label,
+                    directUrl = opusVar.url,
+                    ext = "opus",
+                    mime = opusVar.mime,
+                    bitrateBps = 160_000L,
+                    sizeBytes = opusEst,
+                    isEstimatedSize = opusEst > 0L,
+                    isDefault = false,
+                    httpHeaders = opusVar.headers,
+                    sourceEngine = "native",
+                    nativeVariant = opusVar,
+                ),
+            )
+        }
+
+        if (videoFormats.isEmpty() && audioTracks.isEmpty()) return@withContext null
+        UhExtractedMedia(
+            pageUrl = pageUrl,
+            title = media.title.ifBlank { "Video" },
+            uploader = "",
+            thumbnailUrl = media.artworkUrl,
+            durationSec = durationSec,
+            sourceEngine = "native",
+            videoFormats = videoFormats,
+            audioTracks = audioTracks,
+        )
+    }
+
     internal fun extensionForVariant(v: UhStreamQualityVariant): String = when {
-        v.kind == "audio_extract" -> "m4a"
+        v.kind == "audio_extract" -> if (v.mime.equals("audio/x-uh-extract-opus", true) || v.formatBadge.equals("Opus", true)) "opus" else "m4a"
         v.kind == "audio" -> when {
             v.url.contains(".mp3", true) || v.mime.contains("mpeg", true) -> "mp3"
-            v.url.contains(".ogg", true) || v.url.contains(".opus", true) -> "ogg"
+            v.url.contains(".ogg", true) || v.url.contains(".opus", true) -> "opus"
             v.url.contains(".webm", true) -> "webm"
             else -> "m4a"
         }

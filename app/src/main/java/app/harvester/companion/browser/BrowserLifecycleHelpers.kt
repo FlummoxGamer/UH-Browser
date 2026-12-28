@@ -201,7 +201,11 @@ internal class BrowserSurfaceLifecycleHelper(
         if (!visible) {
             cancelPendingAction()
             compositor?.clearCover(engineView)
-            compositor?.setSessionActive(engineSession, false)
+            val keepMediaActive = app.harvester.companion.media.UhMediaController
+                .shouldKeepSessionActiveInBackground(evView.context)
+            if (!keepMediaActive) {
+                compositor?.setSessionActive(engineSession, false)
+            }
             if (evView.visibility != View.INVISIBLE) {
                 evView.visibility = View.INVISIBLE
             }

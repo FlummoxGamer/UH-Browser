@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.downloads.DownloadLocationResolver
+import app.harvester.companion.core.downloads.UhExtractorUpdater
 import app.harvester.companion.data.downloads.UhDownloadUIState
 import app.harvester.companion.data.downloads.UhDownloadUIStore
 import app.harvester.companion.data.downloads.UhFileItem
@@ -49,6 +50,7 @@ import app.harvester.companion.settings.downloads.DefaultDownloadLocationFormatt
 import app.harvester.companion.settings.downloads.MissingUriPermission
 import app.harvester.companion.theme.UhIconId
 import mozilla.components.support.utils.DefaultDownloadFileUtils
+import androidx.compose.runtime.LaunchedEffect
 
 // --- Section: UhDownloadsRouteScreen ---
 
@@ -221,6 +223,36 @@ fun UhDownloadSettingsScreen(onBack: () -> Unit) {
                 deleteBehavior = "ask"
                 SettingsPrefs.setString(context, SettingsPrefs.K_DELETE_BEHAVIOR, "ask")
             }
+        }
+
+        val engineState by UhExtractorUpdater.state.collectAsState()
+        LaunchedEffect(Unit) {
+            UhExtractorUpdater.initState(context)
+        }
+        SettingsCategory("Media Engine")
+        UhSettingsCardGroup {
+            SettingsSwitchRow(
+                title = "Auto-update media engine",
+                subtitle = "Keep built-in video and audio extraction compatible automatically",
+                key = SettingsPrefs.K_EXTRACTOR_AUTO_UPDATE,
+                default = true,
+                iconRes = UhIconId.UH_IC_VIDEO_24,
+                insideCard = true,
+                onChanged = { enabled -> UhExtractorUpdater.setAutoUpdateEnabled(context, enabled) },
+            )
+            UhSettingsDivider()
+            SettingsRow(
+                title = "Built-in Media Engine",
+                subtitle = engineState.statusText,
+                iconRes = UhIconId.UH_IC_UPDATE_24,
+                showChevron = !engineState.checking && !engineState.updating,
+                insideCard = true,
+                onClick = {
+                    if (!engineState.checking && !engineState.updating) {
+                        UhExtractorUpdater.checkNowAsync(context, force = true)
+                    }
+                },
+            )
         }
         Spacer(modifier = Modifier.height(24.dp))
     }

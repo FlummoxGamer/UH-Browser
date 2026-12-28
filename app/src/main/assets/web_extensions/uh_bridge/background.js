@@ -179,6 +179,7 @@
                 pageUrl: message.pageUrl || "",
                 streamUrl: message.streamUrl || "",
                 playing: message.playing === true,
+                buffering: message.buffering === true,
                 hasUserStartedPlayback: message.hasUserStartedPlayback === true,
                 muted: message.muted === true,
                 audioOnly: message.audioOnly === true,
@@ -217,7 +218,10 @@
             return Promise.resolve(true);
         }
         if (message.type === "UH_GET_WEB_SUBTITLE_STYLE") {
-            return Promise.resolve(B.webSubtitleStyleConfig || null);
+            if (!B.webSubtitleStyleConfig) return Promise.resolve(null);
+            const senderTabUrl = (sender && sender.tab && sender.tab.url) ? String(sender.tab.url) : "";
+            const topHost = B.normalizeHost(senderTabUrl) || B.activeMainHost || "";
+            return Promise.resolve(Object.assign({}, B.webSubtitleStyleConfig, { topHost: topHost }));
         }
         if (message.type === "UH_MEDIA_STREAM_FOUND" && message.url) {
             const url = String(message.url || "").trim();

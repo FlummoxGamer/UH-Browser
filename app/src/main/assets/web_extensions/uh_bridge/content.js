@@ -27,6 +27,7 @@
         injectScriptLoaded = true;
         return loadPageScript("inject.js");
     }
+    C.ensureInjectScript = ensureInjectScript;
 
     async function ensureAndToggleDevTools(darkTheme) {
         if (!isTopFrame) return;

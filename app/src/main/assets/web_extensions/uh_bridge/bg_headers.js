@@ -131,7 +131,10 @@
                         (details.type === "media" ||
                             VIDEO_MEDIA_EXT_RE.test(reqUrlStr) ||
                             VIDEO_EMBED_PATH_RE.test(reqUrlStr) ||
-                            ((details.type === "xmlhttprequest" || details.type === "fetch") && /(m3u8|mpd|video|audio|stream|hls|dash|media)/i.test(reqUrlStr)))
+                            hasMediaLikeRequestHeader(rawHeaders) ||
+                            ((details.type === "xmlhttprequest" || details.type === "fetch") &&
+                                (/(m3u8|mpd|video|audio|stream|hls|dash|media|master|playlist)/i.test(reqUrlStr) ||
+                                    (typeof details.frameId === "number" && details.frameId > 0))))
                     ) {
                         recordMediaRequestHeaders(reqUrlStr, rawHeaders);
                     }

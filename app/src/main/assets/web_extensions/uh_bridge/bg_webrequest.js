@@ -402,7 +402,7 @@
     function classifyMediaHint(url, type, mime) {
         const lower = String(url || "").toLowerCase();
         const m = String(mime || "").toLowerCase();
-        if (m.includes("mpegurl") || m.includes("x-mpegurl") || /\.m3u8(\?|#|$)/i.test(lower)) return "hls";
+        if (m.includes("mpegurl") || m.includes("x-mpegurl") || /\.m3u8(\?|#|$)/i.test(lower) || /\/m3u8(\/|\?|#|$)/i.test(lower)) return "hls";
         if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower)) return "dash";
         if (/\.vtt(\?|#|$)|\.srt(\?|#|$)|\.ttml(\?|#|$)|\.ass(\?|#|$)/i.test(lower) || m.startsWith("text/vtt")) return "subtitle";
         if (/\.(ts|m4s|cmf[av]|key)(\?|#|$)/i.test(lower)) return "";
@@ -484,7 +484,7 @@
                 tabId: tabId,
                 url: details.url,
                 pageUrl: pageUrl || details.documentUrl || details.originUrl || "",
-                referer: details.documentUrl || pageUrl || "",
+                referer: details.documentUrl || details.originUrl || pageUrl || "",
                 mime: contentType || vpMime || "",
                 itag: itag,
                 contentLength: contentLength || 0,

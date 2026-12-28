@@ -30,10 +30,62 @@
     const startedMediaSet = new WeakSet();
     const savedParentOverflow = new WeakMap();
     let savedYtQuality = null;
-    let lastCaptionSource = "none"; // "native" | "yt" | "jw" | "vjs" | "none"
+    let lastCaptionSource = "none"; // "native" | "yt" | "jw" | "vjs" | "plyr" | "none"
     let lastYtTrackList = [];
     let lastVjsTracks = [];
     let lastJwInstance = null;
+    let lastBridgeSubState = null; // { source, tracks, url, atMs }
+    let lastBridgeSubPollAtMs = 0;
+    let pendingSubSelection = null; // { index, atMs }
+    let audioOnlyContainerEl = null;
+    let userOrBridgePausedAtMs = 0;
+    let lastPlayControlTapAtMs = 0;
+    let audioOnlyBgResumeAtMs = 0;
+    let webSubDomObserver = null;
+    let webSubDomTimer = 0;
+
+    function unwrapObj(obj) {
+        try {
+            return (obj && obj.wrappedJSObject) ? obj.wrappedJSObject : obj;
+        } catch (_e) {
+            return obj;
+        }
+    }
+
+    function normalizeHostLocal(raw) {
+        return String(raw || "").trim().toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+    }
+
+    window.addEventListener("message", (event) => {
+        try {
+            if (!event || event.source !== window || !event.data) return;
+            const d = event.data;
+            if (d.type === "UH_SUB_BRIDGE_STATE") {
+                lastBridgeSubState = {
+                    source: String(d.source || "none"),
+                    tracks: Array.isArray(d.tracks) ? d.tracks : [],
+                    url: window.location.href,
+                    atMs: Date.now()
+                };
+                scheduleMediaReport(25);
+            }
+        } catch (_e) {}
+    });
+
+    function requestPageSubBridgeList(force) {
+        const now = Date.now();
+        if (!force && (now - lastBridgeSubPollAtMs) < 1100) return;
+        lastBridgeSubPollAtMs = now;
+        try {
+            if (typeof C.ensureInjectScript === "function") {
+                C.ensureInjectScript().then(() => {
+                    try { window.postMessage({ type: "UH_SUB_BRIDGE_LIST" }, "*"); } catch (_e) {}
+                }).catch(() => {});
+            } else {
+                window.postMessage({ type: "UH_SUB_BRIDGE_LIST" }, "*");
+            }
+        } catch (_e) {}
+    }
 
     function collectMediaElementsFast(tagName) {
         const out = [];
@@ -146,8 +198,9 @@
             const p = (el && el.closest && el.closest("#movie_player, .html5-video-player")) ||
                 document.getElementById("movie_player") ||
                 document.querySelector(".html5-video-player");
-            if (p && (typeof p.getOption === "function" || typeof p.getPlaybackQuality === "function")) {
-                return p;
+            const raw = unwrapObj(p);
+            if (raw && (typeof raw.getOption === "function" || typeof raw.getPlaybackQuality === "function" || typeof raw.setPlaybackQualityRange === "function")) {
+                return raw;
             }
         } catch (_e) {}
         return null;
@@ -155,9 +208,10 @@
 
     function getJwPlayer(el) {
         try {
-            if (typeof window.jwplayer !== "function") return null;
+            const w = unwrapObj(window);
+            if (!w || typeof w.jwplayer !== "function") return null;
             const host = el && el.closest && el.closest(".jwplayer");
-            const p = (host && host.id) ? window.jwplayer(host.id) : window.jwplayer();
+            const p = unwrapObj((host && host.id) ? w.jwplayer(host.id) : w.jwplayer());
             if (p && typeof p.getCaptionsList === "function") return p;
         } catch (_e) {}
         return null;
@@ -165,13 +219,40 @@
 
     function getVideoJsTracks(el) {
         try {
-            const p = (el && el.player) ||
-                (el && el.closest && el.closest(".video-js") && el.closest(".video-js").player) ||
-                (typeof window.videojs === "function" && el && el.id && window.videojs.getPlayer && window.videojs.getPlayer(el.id)) ||
-                null;
-            if (p && typeof p.textTracks === "function") return p.textTracks();
+            const w = unwrapObj(window);
+            const rawEl = unwrapObj(el);
+            const vjsContainer = el && el.closest && el.closest(".video-js");
+            const rawContainer = unwrapObj(vjsContainer);
+            const p = unwrapObj(
+                (rawEl && rawEl.player) ||
+                (rawContainer && rawContainer.player) ||
+                (w && typeof w.videojs === "function" && el && el.id && w.videojs.getPlayer && w.videojs.getPlayer(el.id)) ||
+                null
+            );
+            if (p && typeof p.textTracks === "function") return unwrapObj(p.textTracks());
         } catch (_e) {}
         return null;
+    }
+
+    function applyPendingSubtitleOptimism(tracks) {
+        if (!Array.isArray(tracks) || tracks.length === 0) return tracks;
+        if (!pendingSubSelection) return tracks;
+        const age = Date.now() - pendingSubSelection.atMs;
+        if (age > 1500) {
+            pendingSubSelection = null;
+            return tracks;
+        }
+        const wantedIdx = pendingSubSelection.index;
+        const alreadySynced = wantedIdx < 0
+            ? tracks.every((t) => !t.active)
+            : tracks.some((t) => t.index === wantedIdx && t.active);
+        if (alreadySynced) {
+            pendingSubSelection = null;
+            return tracks;
+        }
+        return tracks.map((t) => Object.assign({}, t, {
+            active: wantedIdx >= 0 && t.index === wantedIdx
+        }));
     }
 
     function collectTextTracks(el) {
@@ -182,7 +263,114 @@
         lastJwInstance = null;
         if (!el) return tracks;
 
-        // 1. Native HTML5 <video>.textTracks (covers HLS/DASH/Shaka/Plyr native tracks)
+        requestPageSubBridgeList(false);
+
+        // 1. Page-world bridge cache (essential when Gecko Xray hides YouTube/JW/VJS player APIs)
+        if (
+            lastBridgeSubState &&
+            lastBridgeSubState.url === window.location.href &&
+            (Date.now() - lastBridgeSubState.atMs) < 15000 &&
+            lastBridgeSubState.tracks.length > 0
+        ) {
+            lastCaptionSource = lastBridgeSubState.source || "yt";
+            return applyPendingSubtitleOptimism(lastBridgeSubState.tracks);
+        }
+
+        // 2. YouTube player caption API (#movie_player) via Xray unwrap
+        const yt = getYtPlayer(el);
+        if (yt && typeof yt.getOption === "function") {
+            try {
+                const list = unwrapObj(yt.getOption("captions", "tracklist"));
+                const active = unwrapObj(yt.getOption("captions", "track"));
+                const activeCode = (active && active.languageCode) ? String(active.languageCode).trim() : "";
+                const activeKind = (active && active.kind) ? String(active.kind).trim() : "";
+                const activeVss = (active && active.vssId) ? String(active.vssId).trim() : "";
+                if (Array.isArray(list) && list.length > 0) {
+                    lastYtTrackList = list;
+                    const sameCodeCount = activeCode ? list.filter((x) => x && String(x.languageCode || "").trim() === activeCode).length : 0;
+                    for (let i = 0; i < list.length && tracks.length < 64; i++) {
+                        const item = unwrapObj(list[i]);
+                        if (!item) continue;
+                        const code = String(item.languageCode || "").trim();
+                        const rawKind = String(item.kind || "").trim();
+                        const vss = String(item.vssId || "").trim();
+                        const name = String(item.displayName || (item.name && item.name.simpleText) || item.name || code || ("Track " + (i + 1))).trim();
+                        const itemKind = (rawKind || "subtitles").toLowerCase();
+                        const isActive = Boolean(
+                            (activeVss && vss && activeVss === vss) ||
+                            (activeCode && activeCode === code && (activeKind === rawKind || (!activeKind && rawKind !== "asr"))) ||
+                            (activeCode && activeCode === code && sameCodeCount === 1)
+                        );
+                        tracks.push({
+                            index: i,
+                            label: itemKind === "asr" ? (name + " (Auto)") : name,
+                            language: code,
+                            kind: itemKind === "asr" ? "captions" : itemKind,
+                            active: isActive
+                        });
+                    }
+                    if (tracks.length > 0) {
+                        lastCaptionSource = "yt";
+                        return applyPendingSubtitleOptimism(tracks);
+                    }
+                }
+            } catch (_e) {}
+        }
+
+        // 3. Video.js textTracks API
+        const vjsList = getVideoJsTracks(el);
+        if (vjsList && vjsList.length > 0) {
+            try {
+                for (let i = 0; i < vjsList.length && tracks.length < 64; i++) {
+                    const t = vjsList[i];
+                    if (!t) continue;
+                    const kind = String(t.kind || "subtitles").toLowerCase();
+                    if (kind === "metadata" || kind === "chapters") continue;
+                    lastVjsTracks.push(t);
+                    tracks.push({
+                        index: i,
+                        label: String(t.label || t.language || ("Track " + (i + 1))).trim(),
+                        language: String(t.language || "").trim(),
+                        kind: kind,
+                        active: t.mode === "showing"
+                    });
+                }
+                if (tracks.length > 0) {
+                    lastCaptionSource = "vjs";
+                    return applyPendingSubtitleOptimism(tracks);
+                }
+            } catch (_e) {}
+        }
+
+        // 4. JW Player captions API
+        const jw = getJwPlayer(el);
+        if (jw) {
+            try {
+                const list = unwrapObj(jw.getCaptionsList());
+                const curIdx = typeof jw.getCurrentCaptions === "function" ? Number(jw.getCurrentCaptions()) : 0;
+                if (Array.isArray(list) && list.length > 1) {
+                    lastJwInstance = jw;
+                    // JW index 0 is "Off", real tracks start at 1
+                    for (let i = 1; i < list.length && tracks.length < 64; i++) {
+                        const item = unwrapObj(list[i]);
+                        if (!item) continue;
+                        tracks.push({
+                            index: i,
+                            label: String(item.label || item.name || ("Track " + i)).trim(),
+                            language: String(item.language || "").trim(),
+                            kind: "subtitles",
+                            active: curIdx === i
+                        });
+                    }
+                    if (tracks.length > 0) {
+                        lastCaptionSource = "jw";
+                        return applyPendingSubtitleOptimism(tracks);
+                    }
+                }
+            } catch (_e) {}
+        }
+
+        // 5. Native HTML5 <video>.textTracks (covers HLS/DASH/Shaka/Plyr native tracks)
         if (el.textTracks && el.textTracks.length > 0) {
             attachTextTrackListeners(el);
             try {
@@ -202,93 +390,8 @@
             } catch (_e) {}
             if (tracks.length > 0) {
                 lastCaptionSource = "native";
-                return tracks;
+                return applyPendingSubtitleOptimism(tracks);
             }
-        }
-
-        // 2. YouTube player caption API (#movie_player)
-        const yt = getYtPlayer(el);
-        if (yt && typeof yt.getOption === "function") {
-            try {
-                const list = yt.getOption("captions", "tracklist");
-                const active = yt.getOption("captions", "track");
-                const activeCode = (active && active.languageCode) ? String(active.languageCode) : "";
-                const activeKind = (active && active.kind) ? String(active.kind) : "";
-                if (Array.isArray(list) && list.length > 0) {
-                    lastYtTrackList = list;
-                    for (let i = 0; i < list.length && tracks.length < 64; i++) {
-                        const item = list[i];
-                        if (!item) continue;
-                        const code = String(item.languageCode || "").trim();
-                        const name = String(item.displayName || (item.name && item.name.simpleText) || item.name || code || ("Track " + (i + 1))).trim();
-                        const itemKind = String(item.kind || "subtitles").toLowerCase();
-                        tracks.push({
-                            index: i,
-                            label: itemKind === "asr" ? (name + " (Auto)") : name,
-                            language: code,
-                            kind: itemKind === "asr" ? "captions" : itemKind,
-                            active: Boolean(activeCode && activeCode === code && activeKind === String(item.kind || ""))
-                        });
-                    }
-                    if (tracks.length > 0) {
-                        lastCaptionSource = "yt";
-                        return tracks;
-                    }
-                }
-            } catch (_e) {}
-        }
-
-        // 3. Video.js textTracks API
-        const vjsList = getVideoJsTracks(el);
-        if (vjsList && vjsList.length > 0) {
-            try {
-                for (let i = 0; i < vjsList.length && tracks.length < 64; i++) {
-                    const t = vjsList[i];
-                    if (!t) continue;
-                    const kind = String(t.kind || "subtitles").toLowerCase();
-                    if (kind === "metadata" || kind === "chapters") continue;
-                    lastVjsTracks.push(t);
-                    tracks.push({
-                        index: lastVjsTracks.length - 1,
-                        label: String(t.label || t.language || ("Track " + (i + 1))).trim(),
-                        language: String(t.language || "").trim(),
-                        kind: kind,
-                        active: t.mode === "showing"
-                    });
-                }
-                if (tracks.length > 0) {
-                    lastCaptionSource = "vjs";
-                    return tracks;
-                }
-            } catch (_e) {}
-        }
-
-        // 4. JW Player captions API
-        const jw = getJwPlayer(el);
-        if (jw) {
-            try {
-                const list = jw.getCaptionsList();
-                const curIdx = typeof jw.getCurrentCaptions === "function" ? Number(jw.getCurrentCaptions()) : 0;
-                if (Array.isArray(list) && list.length > 1) {
-                    lastJwInstance = jw;
-                    // JW index 0 is "Off", real tracks start at 1
-                    for (let i = 1; i < list.length && tracks.length < 64; i++) {
-                        const item = list[i];
-                        if (!item) continue;
-                        tracks.push({
-                            index: i,
-                            label: String(item.label || item.name || ("Track " + i)).trim(),
-                            language: String(item.language || "").trim(),
-                            kind: "subtitles",
-                            active: curIdx === i
-                        });
-                    }
-                    if (tracks.length > 0) {
-                        lastCaptionSource = "jw";
-                        return tracks;
-                    }
-                }
-            } catch (_e) {}
         }
 
         return tracks;
@@ -539,7 +642,9 @@
         ".vjs-text-track-cue > div",
         ".vjs-text-track-cue",
         ".jw-text-track-cue",
+        ".jw-text-track-display",
         ".plyr__caption",
+        ".plyr__caption span",
         ".shaka-text-container span",
         ".bmpui-ui-subtitle-label",
         ".fp-captions p",
@@ -547,9 +652,12 @@
         ".media-captions span",
         ".art-subtitle",
         ".dplayer-subtitle",
-        ".plyr__caption span",
         ".vtt-cue",
+        "[data-part='captions']",
+        ".captions-text",
+        ".subtitles-text",
         "[class*='caption-segment']",
+        "[class*='caption-text']",
         "[class*='subtitle-text']",
         "[class*='subtitle-cue']",
         "[class*='caption-cue']"
@@ -562,23 +670,89 @@
         ".ytm-caption-window",
         ".vjs-text-track-display",
         ".jw-captions",
+        ".jw-text-track-container",
         ".plyr__captions",
         ".shaka-text-container",
         ".bmpui-ui-subtitle-overlay",
         ".fp-captions",
         ".art-subtitle",
-        ".dplayer-subtitle"
+        ".dplayer-subtitle",
+        "[class*='captions-display']",
+        "[class*='subtitle-overlay']"
     ].join(", ");
 
+    function collectStyleRootTargets() {
+        const roots = [];
+        const docParent = document.head || document.documentElement;
+        if (docParent) roots.push(docParent);
+        try {
+            const seen = new Set();
+            const walk = (node) => {
+                if (!node || roots.length >= 48) return;
+                const sr = node.shadowRoot;
+                if (sr && !seen.has(sr)) {
+                    seen.add(sr);
+                    roots.push(sr);
+                }
+                const kids = node.children;
+                if (!kids) return;
+                for (let i = 0; i < kids.length && roots.length < 48; i++) {
+                    walk(kids[i]);
+                }
+            };
+            if (document.documentElement) walk(document.documentElement);
+        } catch (_e) {}
+        return roots;
+    }
+
+    function stopWebSubDomObserver() {
+        if (webSubDomTimer) {
+            clearTimeout(webSubDomTimer);
+            webSubDomTimer = 0;
+        }
+        if (webSubDomObserver) {
+            try { webSubDomObserver.disconnect(); } catch (_e) {}
+            webSubDomObserver = null;
+        }
+    }
+
+    function syncWebSubDomObserver(active) {
+        if (!active) {
+            stopWebSubDomObserver();
+            return;
+        }
+        if (webSubDomObserver || typeof MutationObserver !== "function") return;
+        try {
+            const target = document.body || document.documentElement;
+            if (!target) return;
+            webSubDomObserver = new MutationObserver(() => {
+                if (webSubDomTimer || !lastWebSubConfig) return;
+                webSubDomTimer = setTimeout(() => {
+                    webSubDomTimer = 0;
+                    if (lastWebSubConfig) applyWebSubtitleStyle(lastWebSubConfig);
+                }, 200);
+            });
+            webSubDomObserver.observe(target, { childList: true, subtree: true });
+        } catch (_e) {}
+    }
+
     function clearAllWebSubtitleOverrides() {
+        stopWebSubDomObserver();
+        const roots = collectStyleRootTargets();
+        for (let i = 0; i < roots.length; i++) {
+            try {
+                const st = roots[i].querySelector ? roots[i].querySelector("#__uh_web_sub_style") : null;
+                if (st) st.remove();
+            } catch (_e) {}
+        }
         const mainStyle = document.getElementById("__uh_web_sub_style");
         if (mainStyle) mainStyle.remove();
     }
 
     function hostInCsvList(host, csv) {
         if (!host || !csv) return false;
-        const target = host.toLowerCase();
-        return String(csv).split(",").some((h) => h.trim().toLowerCase() === target);
+        const target = normalizeHostLocal(host);
+        return String(csv).split(",").some((h) => normalizeHostLocal(h) === target);
     }
 
     function applyWebSubtitleStyle(cfg) {
@@ -587,10 +761,11 @@
             clearAllWebSubtitleOverrides();
             return;
         }
-        const host = C.currentNormalizedHost();
+        const frameHost = normalizeHostLocal(C.currentNormalizedHost());
+        const topHost = normalizeHostLocal(cfg.topHost || (C.pageProtectState && C.pageProtectState.topHost) || "");
         const globalOn = cfg.enabled === true;
-        const bypassed = hostInCsvList(host, cfg.bypassHosts);
-        const optedIn = hostInCsvList(host, cfg.optInHosts);
+        const bypassed = hostInCsvList(frameHost, cfg.bypassHosts) || (topHost && hostInCsvList(topHost, cfg.bypassHosts));
+        const optedIn = hostInCsvList(frameHost, cfg.optInHosts) || (topHost && hostInCsvList(topHost, cfg.optInHosts));
         const shouldApply = (globalOn && !bypassed) || optedIn;
         if (!shouldApply) {
             clearAllWebSubtitleOverrides();
@@ -636,14 +811,20 @@
         ].join("\n");
 
         const styleId = "__uh_web_sub_style";
-        let st = document.getElementById(styleId);
-        if (!st) {
-            st = document.createElement("style");
-            st.id = styleId;
-            const parent = document.head || document.documentElement;
-            if (parent && parent.appendChild) parent.appendChild(st);
+        const roots = collectStyleRootTargets();
+        for (let i = 0; i < roots.length; i++) {
+            const parent = roots[i];
+            try {
+                let st = parent.querySelector ? parent.querySelector("#" + styleId) : null;
+                if (!st) {
+                    st = document.createElement("style");
+                    st.id = styleId;
+                    parent.appendChild(st);
+                }
+                if (st.textContent !== css) st.textContent = css;
+            } catch (_e) {}
         }
-        if (st.textContent !== css) st.textContent = css;
+        syncWebSubDomObserver(true);
     }
 
     try {
@@ -840,6 +1021,17 @@
                     if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
                         rebindPipVideo(t);
                     }
+                } else if (evt === "pause" && audioOnlyMode && document.hidden && !t.ended) {
+                    const now = Date.now();
+                    const userTriggeredPause = (now - userOrBridgePausedAtMs) < 1200 || (now - lastPlayControlTapAtMs) < 1200;
+                    if (!userTriggeredPause && (now - audioOnlyBgResumeAtMs) > 650) {
+                        audioOnlyBgResumeAtMs = now;
+                        setTimeout(() => {
+                            if (audioOnlyMode && document.hidden && t.isConnected && t.paused && !t.ended) {
+                                t.play().catch(() => {});
+                            }
+                        }, 60);
+                    }
                 } else if (evt === "loadedmetadata") {
                     if (t.tagName === "VIDEO" && currentAspectMode !== "fit") {
                         applyAspectMode(t, currentAspectMode);
@@ -859,6 +1051,20 @@
             }
         }, true);
     });
+
+    document.addEventListener("visibilitychange", () => {
+        if (!activeMediaEl || !activeMediaEl.isConnected) return;
+        if (document.hidden && audioOnlyMode && activeMediaEl.paused && !activeMediaEl.ended) {
+            const now = Date.now();
+            if ((now - userOrBridgePausedAtMs) > 1200 && (now - lastPlayControlTapAtMs) > 1200 && (now - audioOnlyBgResumeAtMs) > 650) {
+                audioOnlyBgResumeAtMs = now;
+                activeMediaEl.play().catch(() => {});
+            }
+        } else if (!document.hidden) {
+            if (audioOnlyMode) applyAudioOnlyMode(activeMediaEl, true);
+            scheduleRafRectReport();
+        }
+    }, true);
 
     function findVideoNearEventTarget(target) {
         if (!target || target.nodeType !== 1) return null;
@@ -932,6 +1138,9 @@
         }
         const v = findVideoNearEventTarget(e && e.target);
         if (v) {
+            if (e && e.target && e.target !== v) {
+                lastPlayControlTapAtMs = Date.now();
+            }
             activeMediaEl = v;
             isScrollingNow = false;
             lastInteractedAtMs = Date.now();
@@ -1091,15 +1300,59 @@
         } catch (_e) {}
     }
 
+    function resolveAudioHideContainer(videoEl) {
+        if (!videoEl || !videoEl.parentElement) return videoEl;
+        try {
+            const known = videoEl.closest && videoEl.closest("#movie_player, .html5-video-player, .video-js, .jwplayer, .plyr");
+            if (known && known !== document.body && known !== document.documentElement) {
+                return known;
+            }
+        } catch (_e) {}
+        return findEnclosingPlayerContainer(videoEl);
+    }
+
+    function clearAudioOnlyDomMarkers() {
+        try {
+            const marked = document.querySelectorAll("[data-uh-audio-container]");
+            for (let i = 0; i < marked.length; i++) {
+                marked[i].removeAttribute("data-uh-audio-container");
+            }
+            const cssEl = document.getElementById("__uh_audio_only_css");
+            if (cssEl) cssEl.remove();
+        } catch (_e) {}
+        audioOnlyContainerEl = null;
+    }
+
     function applyAudioOnlyMode(el, enable) {
         audioOnlyMode = Boolean(enable);
-        if (!el || el.tagName !== "VIDEO") return;
+        if (!el || el.tagName !== "VIDEO") {
+            if (!audioOnlyMode) clearAudioOnlyDomMarkers();
+            return;
+        }
         const yt = getYtPlayer(el);
         try {
             if (audioOnlyMode) {
-                // Hide video compositing cleanly while keeping audio live and requesting minimal video bitrate.
+                // Hide the entire player container UI/controls cleanly while keeping <video> bounds measurable & audio live.
                 el.setAttribute("data-uh-audio-only", "1");
                 el.style.setProperty("visibility", "hidden", "important");
+                const container = resolveAudioHideContainer(el);
+                if (audioOnlyContainerEl && audioOnlyContainerEl !== container) {
+                    try { audioOnlyContainerEl.removeAttribute("data-uh-audio-container"); } catch (_e) {}
+                }
+                if (container && container !== document.body && container !== document.documentElement) {
+                    audioOnlyContainerEl = container;
+                    container.setAttribute("data-uh-audio-container", "1");
+                    let cssEl = document.getElementById("__uh_audio_only_css");
+                    if (!cssEl) {
+                        cssEl = document.createElement("style");
+                        cssEl.id = "__uh_audio_only_css";
+                        cssEl.textContent = [
+                            "[data-uh-audio-container='1'] { background: #0A0B0E !important; }",
+                            "[data-uh-audio-container='1'] * { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }"
+                        ].join("\n");
+                        (document.head || document.documentElement).appendChild(cssEl);
+                    }
+                }
                 if (yt && typeof yt.setPlaybackQualityRange === "function") {
                     try {
                         if (savedYtQuality === null && typeof yt.getPlaybackQuality === "function") {
@@ -1118,6 +1371,7 @@
             } else {
                 el.removeAttribute("data-uh-audio-only");
                 el.style.removeProperty("visibility");
+                clearAudioOnlyDomMarkers();
                 if (yt && typeof yt.setPlaybackQualityRange === "function" && savedYtQuality !== null) {
                     try {
                         const restoreQ = savedYtQuality || "auto";
@@ -1242,10 +1496,16 @@
                     el.play().catch(() => {});
                     break;
                 case "PAUSE":
+                    userOrBridgePausedAtMs = Date.now();
                     el.pause();
                     break;
                 case "TOGGLE_PLAY_PAUSE":
-                    if (el.paused) el.play().catch(() => {}); else el.pause();
+                    if (el.paused) {
+                        el.play().catch(() => {});
+                    } else {
+                        userOrBridgePausedAtMs = Date.now();
+                        el.pause();
+                    }
                     break;
                 case "TOGGLE_MUTE":
                     el.muted = !el.muted;
@@ -1272,11 +1532,20 @@
                 case "SELECT_SUBTITLE": {
                     const idx = Number(msg.trackIndex);
                     const targetIdx = (isFinite(idx) && idx >= 0) ? idx : -1;
+                    pendingSubSelection = { index: targetIdx, atMs: Date.now() };
                     let handled = false;
-                    if (lastCaptionSource === "yt" && lastYtTrackList.length > 0) {
+                    // Ask page-world subtitle bridge first when page player API is active.
+                    if (lastBridgeSubState && lastBridgeSubState.source && lastBridgeSubState.source !== "none") {
+                        try {
+                            window.postMessage({ type: "UH_SUB_BRIDGE_SELECT", trackIndex: targetIdx }, "*");
+                            handled = true;
+                        } catch (_e) {}
+                    }
+                    if (!handled && lastCaptionSource === "yt" && lastYtTrackList.length > 0) {
                         const yt = getYtPlayer(el);
                         if (yt && typeof yt.setOption === "function") {
                             try {
+                                if (typeof yt.loadModule === "function") yt.loadModule("captions");
                                 if (targetIdx < 0) {
                                     yt.setOption("captions", "track", {});
                                 } else {
@@ -1286,14 +1555,14 @@
                                 handled = true;
                             } catch (_e) {}
                         }
-                    } else if (lastCaptionSource === "vjs" && lastVjsTracks.length > 0) {
+                    } else if (!handled && lastCaptionSource === "vjs" && lastVjsTracks.length > 0) {
                         try {
                             for (let i = 0; i < lastVjsTracks.length; i++) {
                                 lastVjsTracks[i].mode = (targetIdx >= 0 && i === targetIdx) ? "showing" : "disabled";
                             }
                             handled = true;
                         } catch (_e) {}
-                    } else if (lastCaptionSource === "jw" && lastJwInstance) {
+                    } else if (!handled && lastCaptionSource === "jw" && lastJwInstance) {
                         try {
                             lastJwInstance.setCurrentCaptions(targetIdx < 0 ? 0 : targetIdx);
                             handled = true;
@@ -1313,6 +1582,13 @@
                         }
                     }
                     if (!handled) {
+                        try {
+                            if (typeof C.ensureInjectScript === "function") {
+                                C.ensureInjectScript().then(() => {
+                                    try { window.postMessage({ type: "UH_SUB_BRIDGE_SELECT", trackIndex: targetIdx }, "*"); } catch (_e) {}
+                                }).catch(() => {});
+                            }
+                        } catch (_e) {}
                         const ccBtn = document.querySelector(
                             ".ytp-subtitles-button, .ytm-caption-button, .vjs-subs-caps-button, .jw-icon-cc, .plyr__control[data-plyr='captions'], button[aria-label*='Captions' i], button[aria-label*='Subtitles' i], button[data-title-no-tooltip*='Captions' i]"
                         );
@@ -1326,6 +1602,8 @@
                             } catch (_e) {}
                         }
                     }
+                    setTimeout(() => { requestPageSubBridgeList(true); reportMediaStateNow(); }, 180);
+                    setTimeout(() => { requestPageSubBridgeList(true); reportMediaStateNow(); }, 550);
                     break;
                 }
                 case "SET_SUBTITLE_DELAY":
@@ -1375,6 +1653,7 @@
                     triggerSiteAwareFullscreen(el);
                     break;
                 case "EXIT_FULLSCREEN_AND_PAUSE":
+                    userOrBridgePausedAtMs = Date.now();
                     try { el.pause(); } catch (_e) {}
                     try {
                         if (document.fullscreenElement && document.exitFullscreen) {

@@ -198,10 +198,20 @@ class HomeActivity : AppCompatActivity() {
                 }
             }
 
-            LaunchedEffect(mountHostLayers, showComposeSplash) {
-                if (mountHostLayers && !showComposeSplash && !launchUpdateChecked) {
-                    launchUpdateChecked = true
-                    UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
+            val showLaunchUpdateSheet by UpdateRepository.showLaunchSheet.collectAsState()
+            val updateBadgeVisible by UpdateRepository.updateBadgeVisible.collectAsState()
+            val updateManifest by UpdateRepository.manifest.collectAsState()
+            val updateDownloadState by UpdateRepository.downloadState.collectAsState()
+
+            LaunchedEffect(mountHostLayers, showComposeSplash, updateBadgeVisible) {
+                if (mountHostLayers && !showComposeSplash) {
+                    if (!launchUpdateChecked) {
+                        launchUpdateChecked = true
+                        UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
+                    }
+                    if (updateBadgeVisible) {
+                        UpdateRepository.ensureLaunchSheetPromptedIfEligible(this@HomeActivity)
+                    }
                 }
             }
 
@@ -219,10 +229,6 @@ class HomeActivity : AppCompatActivity() {
                     HomeIntentRouter.handleIntent(this@HomeActivity, pending, appRouter, browserViewModel)
                 }
             }
-
-            val showLaunchUpdateSheet by UpdateRepository.showLaunchSheet.collectAsState()
-            val updateManifest by UpdateRepository.manifest.collectAsState()
-            val updateDownloadState by UpdateRepository.downloadState.collectAsState()
 
             UHTheme(
                 lightStatusBarOverride = barOverrides.lightStatusBar,

@@ -251,9 +251,13 @@ internal object BrowserTabObserver {
                                 }
                                 if (tabChanged) {
                                     val visibleNow = isHostVisibleProvider() && !fragment.isHidden
+                                    val mediaProtected = fragment.context?.let { ctx ->
+                                        app.harvester.companion.media.UhMediaController.isTabProtectedFromSleep(tab.id, ctx)
+                                    } == true
                                     val keepAwakeForLaunch = visibleNow ||
                                         viewModel.isHoldingHomeForFirstPaint.value ||
-                                        content.loading
+                                        content.loading ||
+                                        mediaProtected
                                     compositorHelper.setSessionActive(currentSession, keepAwakeForLaunch)
                                     if (isSwitchBetweenTabs && visibleNow && !viewModel.isEditing.value) {
                                         snapshotController?.releaseAfterFirstPaint(

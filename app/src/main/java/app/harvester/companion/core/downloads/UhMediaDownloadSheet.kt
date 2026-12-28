@@ -72,11 +72,11 @@ import mozilla.components.browser.state.state.content.DownloadState
 // --- Section: AdaptiveMediaDownloadSheet ---
 
 /**
- * Adaptive quality-picker sheet:
+ * Unified quality-picker sheet:
  * - Portrait: Material 3 ModalBottomSheet.
- * - Landscape: floating rounded card anchored near the right edge with margins (all 4 corners clean).
- * Enforces a 12-second extractor timeout and auto-switches to the detected native stream fallback.
- * Multi-language videos default to lossless MKV containing all available audio tracks.
+ * - Landscape: floating rounded card anchored near the right edge with margins.
+ * Automatically and silently transitions from engine extraction to page-captured HLS/DASH/MP4 streams
+ * without exposing manual switch links or separate legacy dialogs.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,7 +115,7 @@ internal fun UhMediaDownloadSheet(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight(0.94f)
-                        .widthIn(min = 320.dp, max = 396.dp)
+                        .widthIn(min = 320.dp, max = 410.dp)
                         .clickable(enabled = false) {},
                 ) {
                     MediaDownloadSheetBody(media, pageUrl, isLandscape = true, onDismiss = onDismiss)
@@ -148,6 +148,7 @@ private fun MediaDownloadSheetBody(
     val scheme = MaterialTheme.colorScheme
 
     var loading by remember(pageUrl) { mutableStateOf(true) }
+    var retryNonce by remember(pageUrl) { mutableIntStateOf(0) }
     var extracted by remember(pageUrl) { mutableStateOf<UhExtractedMedia?>(null) }
     var errorMsg by remember(pageUrl) { mutableStateOf<String?>(null) }
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Video, 1 = Audio
@@ -171,7 +172,7 @@ private fun MediaDownloadSheetBody(
 
     val hasNativeStreams = media.streamUrl.startsWith("http", true) || media.detectedStreams.isNotEmpty()
 
-    LaunchedEffect(pageUrl) {
+    LaunchedEffect(pageUrl, retryNonce) {
         loading = true
         errorMsg = null
         val res = UhMediaExtractorEngine.extractMediaInfo(
@@ -183,26 +184,80 @@ private fun MediaDownloadSheetBody(
             isPrivate = media.isPrivate,
             headers = headers,
         )
-        res.onSuccess { info ->
-            extracted = info
-            if (fileBaseName == "video" && info.title.isNotBlank()) {
-                fileBaseName = sanitizeBaseName(info.title)
-            }
-            selectedVideo = info.videoFormats.firstOrNull()
-            selectedAudioOnly = info.audioTracks.firstOrNull()
-            audioModeKey = if (info.audioTracks.size > 1) AUDIO_MODE_ALL_MKV else (info.audioTracks.firstOrNull()?.id ?: AUDIO_MODE_ALL_MKV)
-            if (info.videoFormats.isEmpty() && info.audioTracks.isNotEmpty()) activeTab = 1
-            loading = false
-        }.onFailure { err ->
-            loading = false
-            if (hasNativeStreams) {
-                Toast.makeText(context, "Switched to detected page streams", Toast.LENGTH_SHORT).show()
-                onDismiss()
-                UhMediaStreamDownloader.promptDownloadFromMedia(context, media, pageUrl)
-            } else {
-                errorMsg = err.message ?: "Could not load download qualities for this page"
+        var resolvedMedia = res.getOrNull()
+        if (resolvedMedia == null && hasNativeStreams) {
+            resolvedMedia = UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
+        } else if (resolvedMedia != null && resolvedMedia.audioTracks.isEmpty() && resolvedMedia.videoFormats.isNotEmpty()) {
+            val primaryDirect = resolvedMedia.videoFormats.firstOrNull { it.directUrl.startsWith("http", true) }
+            if (primaryDirect != null) {
+                val durSec = resolvedMedia.durationSec.takeIf { it > 0L } ?: (media.durationMs / 1000L).coerceAtLeast(0L)
+                val m4aEst = if (durSec > 0L) (192_000L * durSec) / 8L else 0L
+                val opusEst = if (durSec > 0L) (160_000L * durSec) / 8L else 0L
+                val syntheticTracks = listOf(
+                    UhExtractedAudioTrack(
+                        id = "nat_a_m4a",
+                        label = "Original Audio • M4A (192 kbps)",
+                        directUrl = primaryDirect.directUrl,
+                        ext = "m4a",
+                        mime = "audio/x-uh-extract-m4a",
+                        bitrateBps = 192_000L,
+                        sizeBytes = m4aEst,
+                        isEstimatedSize = m4aEst > 0L,
+                        isDefault = true,
+                        httpHeaders = primaryDirect.httpHeaders,
+                        sourceEngine = "native",
+                        nativeVariant = UhStreamQualityVariant(
+                            id = UUID.randomUUID().toString(),
+                            label = "Original Audio • M4A",
+                            url = primaryDirect.directUrl,
+                            kind = "audio_extract",
+                            mime = "audio/x-uh-extract-m4a",
+                            referer = pageUrl,
+                            headers = primaryDirect.httpHeaders,
+                            formatBadge = "M4A",
+                        ),
+                    ),
+                    UhExtractedAudioTrack(
+                        id = "nat_a_opus",
+                        label = "Original Audio • Opus (160 kbps)",
+                        directUrl = primaryDirect.directUrl,
+                        ext = "opus",
+                        mime = "audio/x-uh-extract-opus",
+                        bitrateBps = 160_000L,
+                        sizeBytes = opusEst,
+                        isEstimatedSize = opusEst > 0L,
+                        isDefault = false,
+                        httpHeaders = primaryDirect.httpHeaders,
+                        sourceEngine = "native",
+                        nativeVariant = UhStreamQualityVariant(
+                            id = UUID.randomUUID().toString(),
+                            label = "Original Audio • Opus",
+                            url = primaryDirect.directUrl,
+                            kind = "audio_extract",
+                            mime = "audio/x-uh-extract-opus",
+                            referer = pageUrl,
+                            headers = primaryDirect.httpHeaders,
+                            formatBadge = "Opus",
+                        ),
+                    ),
+                )
+                resolvedMedia = resolvedMedia.copy(audioTracks = syntheticTracks)
             }
         }
+
+        if (resolvedMedia != null) {
+            extracted = resolvedMedia
+            if (fileBaseName == "video" && resolvedMedia.title.isNotBlank()) {
+                fileBaseName = sanitizeBaseName(resolvedMedia.title)
+            }
+            selectedVideo = resolvedMedia.videoFormats.firstOrNull()
+            selectedAudioOnly = resolvedMedia.audioTracks.firstOrNull()
+            audioModeKey = if (resolvedMedia.audioTracks.size > 1) AUDIO_MODE_ALL_MKV else (resolvedMedia.audioTracks.firstOrNull()?.id ?: AUDIO_MODE_ALL_MKV)
+            if (resolvedMedia.videoFormats.isEmpty() && resolvedMedia.audioTracks.isNotEmpty()) activeTab = 1
+        } else {
+            errorMsg = res.exceptionOrNull()?.message ?: "Could not detect playable streams yet"
+        }
+        loading = false
     }
 
     val allAudioTracks = extracted?.audioTracks.orEmpty()
@@ -218,7 +273,14 @@ private fun MediaDownloadSheetBody(
         else -> selectedVideo?.ext ?: "mp4"
     }
     val effectiveMime = when {
-        activeTab == 1 -> selectedAudioOnly?.mime ?: "audio/mp4"
+        activeTab == 1 -> {
+            val a = selectedAudioOnly
+            if (a?.sourceEngine == "native" || a?.nativeVariant != null) {
+                if (effectiveExt == "opus") "audio/x-uh-extract-opus" else "audio/x-uh-extract-m4a"
+            } else {
+                a?.mime ?: "audio/mp4"
+            }
+        }
         useMkvForVideo -> "video/x-matroska"
         else -> selectedVideo?.mime ?: "video/mp4"
     }
@@ -242,7 +304,6 @@ private fun MediaDownloadSheetBody(
             .padding(horizontal = 18.dp)
             .padding(top = if (isLandscape) 16.dp else 0.dp, bottom = 16.dp),
     ) {
-        // Header
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
@@ -285,37 +346,24 @@ private fun MediaDownloadSheetBody(
         when {
             loading -> {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
                     Text("Finding video & audio qualities…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                    if (hasNativeStreams) {
-                        TextButton(onClick = {
-                            onDismiss()
-                            UhMediaStreamDownloader.promptDownloadFromMedia(context, media, pageUrl)
-                        }) {
-                            Text("Use detected streams now")
-                        }
-                    }
                 }
             }
 
             extracted == null -> {
                 Column(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Could not read qualities for this page.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
-                    Text(errorMsg ?: "Try again after starting playback.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    Text("Could not detect downloadable streams yet.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
+                    Text(errorMsg ?: "Start playing the video briefly and try again.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (hasNativeStreams) {
-                            Button(
-                                onClick = {
-                                    onDismiss()
-                                    UhMediaStreamDownloader.promptDownloadFromMedia(context, media, pageUrl)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                            ) { Text("Try detected streams") }
-                        }
+                        Button(
+                            onClick = { retryNonce++ },
+                            shape = RoundedCornerShape(10.dp),
+                        ) { Text("Retry") }
                         TextButton(onClick = onDismiss) { Text("Close") }
                     }
                 }
@@ -341,7 +389,7 @@ private fun MediaDownloadSheetBody(
                             val rowEst = fmt.isEstimatedSize || chosenTracksForVideo.any { it.isEstimatedSize }
                             val badge = buildList {
                                 add(if (useMkvForVideo) "MKV" else fmt.ext.uppercase(Locale.ROOT))
-                                if (fmt.vcodecBadge.isNotBlank()) add(fmt.vcodecBadge)
+                                if (fmt.vcodecBadge.isNotBlank() && !fmt.vcodecBadge.equals(fmt.ext, true)) add(fmt.vcodecBadge)
                                 if (chosenTracksForVideo.size > 1) add("${chosenTracksForVideo.size} audio")
                             }.joinToString(" • ")
                             MediaFormatRow(
@@ -365,14 +413,14 @@ private fun MediaDownloadSheetBody(
                     }
                 }
 
-                if (activeTab == 0 && allAudioTracks.size > 1) {
+                if (activeTab == 0 && allAudioTracks.size > 1 && !(allAudioTracks.all { it.nativeVariant?.kind == "audio_extract" && it.langCode.isBlank() })) {
                     Spacer(Modifier.height(10.dp))
                     Text("AUDIO TRACKS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = scheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         AudioChoiceChip("All tracks (MKV)", audioModeKey == AUDIO_MODE_ALL_MKV) { audioModeKey = AUDIO_MODE_ALL_MKV }
                         allAudioTracks.forEach { t ->
-                            AudioChoiceChip(t.label.substringBefore(" ("), audioModeKey == t.id) { audioModeKey = t.id }
+                            AudioChoiceChip(t.label.substringBefore(" (").substringBefore(" •"), audioModeKey == t.id) { audioModeKey = t.id }
                         }
                     }
                 }
@@ -392,65 +440,117 @@ private fun MediaDownloadSheetBody(
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
                 Spacer(Modifier.height(8.dp))
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        onDismiss()
-                        UhMediaStreamDownloader.promptDownloadFromMedia(context, media, pageUrl)
-                    }) { Text("Detected streams") }
-
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(Modifier.width(8.dp))
                     val canDownload = if (activeTab == 0) selectedVideo != null else selectedAudioOnly != null
                     Button(
                         enabled = canDownload,
                         shape = RoundedCornerShape(10.dp),
                         onClick = {
                             val finalName = "${sanitizeBaseName(fileBaseName)}.$effectiveExt"
-                            val taskId = UUID.randomUUID().toString()
-                            val chosenVideoFormat = if (activeTab == 1) {
-                                val a = selectedAudioOnly ?: return@Button
-                                UhExtractedFormat(
-                                    id = a.id,
-                                    label = a.label,
-                                    formatSelector = a.formatSelector,
-                                    directUrl = a.directUrl,
-                                    ext = a.ext,
-                                    mime = a.mime,
-                                    sizeBytes = a.sizeBytes,
-                                    isEstimatedSize = a.isEstimatedSize,
-                                    isAudioOnly = true,
-                                    sourceEngine = extracted?.sourceEngine ?: "ytdlp",
+                            val targetDir = DownloadLocationResolver.resolveTargetDirectory(context.applicationContext)
+                            val useNativeAudio = activeTab == 1 && (selectedAudioOnly?.sourceEngine == "native" || selectedAudioOnly?.nativeVariant != null)
+                            val useNativeVideo = activeTab == 0 && (selectedVideo?.sourceEngine == "native" || selectedVideo?.nativeVariant != null)
+
+                            if (useNativeAudio || useNativeVideo) {
+                                val baseVariant = if (activeTab == 1) {
+                                    val a = selectedAudioOnly ?: return@Button
+                                    (a.nativeVariant ?: UhStreamQualityVariant(
+                                        id = a.id,
+                                        label = a.label,
+                                        url = a.directUrl,
+                                        kind = "audio_extract",
+                                        mime = effectiveMime,
+                                        referer = pageUrl,
+                                        headers = a.httpHeaders,
+                                        formatBadge = effectiveExt.uppercase(Locale.ROOT),
+                                    )).copy(
+                                        kind = "audio_extract",
+                                        mime = if (effectiveExt == "opus") "audio/x-uh-extract-opus" else "audio/x-uh-extract-m4a",
+                                        formatBadge = effectiveExt.uppercase(Locale.ROOT),
+                                    )
+                                } else {
+                                    val v = selectedVideo ?: return@Button
+                                    val nv = v.nativeVariant ?: return@Button
+                                    if (!useMkvForVideo && chosenTracksForVideo.size == 1) {
+                                        val single = chosenTracksForVideo.first()
+                                        nv.copy(
+                                            pairedAudioUrl = single.directUrl.ifBlank { nv.pairedAudioUrl },
+                                            dashAudioRepId = single.nativeVariant?.dashAudioRepId.orEmpty().ifBlank { nv.dashAudioRepId },
+                                            allAudioUrls = emptyList(),
+                                            allAudioDashRepIds = emptyList(),
+                                            mime = if (nv.kind == "hls") "application/vnd.apple.mpegurl" else if (nv.kind == "dash") "application/dash+xml" else effectiveMime,
+                                        )
+                                    } else {
+                                        nv
+                                    }
+                                }
+                                UhMediaStreamDownloader.registerSelectedVariant(baseVariant)
+                                val state = DownloadState(
+                                    url = baseVariant.url,
+                                    fileName = finalName,
+                                    contentType = baseVariant.mime.ifBlank { effectiveMime },
+                                    contentLength = effectiveSizePair.first.takeIf { it > 0L },
+                                    directoryPath = targetDir,
+                                    referrerUrl = baseVariant.referer.ifBlank { pageUrl },
+                                    private = media.isPrivate,
+                                )
+                                UhDownloadPromptController.handlePostNameSelection(
+                                    appCtx = context.applicationContext,
+                                    state = state,
+                                    isHttp = true,
+                                    offerAlreadyExists = true,
                                 )
                             } else {
-                                selectedVideo ?: return@Button
+                                val taskId = UUID.randomUUID().toString()
+                                val chosenVideoFormat = if (activeTab == 1) {
+                                    val a = selectedAudioOnly ?: return@Button
+                                    UhExtractedFormat(
+                                        id = a.id,
+                                        label = a.label,
+                                        formatSelector = a.formatSelector,
+                                        directUrl = a.directUrl,
+                                        ext = a.ext,
+                                        mime = a.mime,
+                                        sizeBytes = a.sizeBytes,
+                                        isEstimatedSize = a.isEstimatedSize,
+                                        isAudioOnly = true,
+                                        sourceEngine = a.sourceEngine,
+                                        httpHeaders = a.httpHeaders,
+                                    )
+                                } else {
+                                    selectedVideo ?: return@Button
+                                }
+                                val tracksToMux = if (activeTab == 1) listOfNotNull(selectedAudioOnly) else chosenTracksForVideo
+                                val taskUrl = UhMediaExtractorEngine.registerTask(
+                                    taskId = taskId,
+                                    meta = UhExtractorTaskMeta(
+                                        pageUrl = pageUrl,
+                                        videoFormat = chosenVideoFormat,
+                                        selectedAudioTracks = tracksToMux,
+                                        outputExt = effectiveExt,
+                                        outputMime = effectiveMime,
+                                        isPrivate = media.isPrivate,
+                                        headers = headers,
+                                    ),
+                                )
+                                val state = DownloadState(
+                                    url = taskUrl,
+                                    fileName = finalName,
+                                    contentType = effectiveMime,
+                                    contentLength = effectiveSizePair.first.takeIf { it > 0L },
+                                    directoryPath = targetDir,
+                                    referrerUrl = pageUrl,
+                                    private = media.isPrivate,
+                                )
+                                UhDownloadPromptController.handlePostNameSelection(
+                                    appCtx = context.applicationContext,
+                                    state = state,
+                                    isHttp = true,
+                                    offerAlreadyExists = true,
+                                )
                             }
-                            val tracksToMux = if (activeTab == 1) listOfNotNull(selectedAudioOnly) else chosenTracksForVideo
-                            val taskUrl = UhMediaExtractorEngine.registerTask(
-                                taskId = taskId,
-                                meta = UhExtractorTaskMeta(
-                                    pageUrl = pageUrl,
-                                    videoFormat = chosenVideoFormat,
-                                    selectedAudioTracks = tracksToMux,
-                                    outputExt = effectiveExt,
-                                    outputMime = effectiveMime,
-                                    isPrivate = media.isPrivate,
-                                    headers = headers,
-                                ),
-                            )
-                            val targetDir = DownloadLocationResolver.resolveTargetDirectory(context.applicationContext)
-                            val state = DownloadState(
-                                url = taskUrl,
-                                fileName = finalName,
-                                contentType = effectiveMime,
-                                contentLength = effectiveSizePair.first.takeIf { it > 0L },
-                                directoryPath = targetDir,
-                                referrerUrl = pageUrl,
-                                private = media.isPrivate,
-                            )
-                            UhDownloadPromptController.handlePostNameSelection(
-                                appCtx = context.applicationContext,
-                                state = state,
-                                isHttp = true,
-                                offerAlreadyExists = true,
-                            )
                             Toast.makeText(context, "Queued $finalName", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         },

@@ -150,6 +150,12 @@ object UhMediaController {
     private var optimisticPlayAtMs: Long = 0L
 
     @Volatile
+    private var optimisticSubTrackIdx: Int? = null
+
+    @Volatile
+    private var optimisticSubTrackAtMs: Long = 0L
+
+    @Volatile
     private var lastAppliedPrefSessionKey: String = ""
 
     @Volatile
@@ -199,12 +205,23 @@ object UhMediaController {
                     activeTabId = targetTab.id
                     reconcileFromTab(targetTab)
                 } else {
-                    val sel = browserState.selectedTab
-                    val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 8_000L
-                    if (sel != null && webFresh && (webCache.playing || _state.value.isActive)) {
+                    val sel = browserState.selectedTab ?: tabs.firstOrNull { it.id == activeTabId }
+                    val bgPlayEnabled = appContext?.let {
+                        app.harvester.companion.SettingsPrefs.getBool(
+                            it,
+                            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
+                            true,
+                        )
+                    } ?: true
+                    val curSnap = _state.value
+                    val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 12_000L
+                    val keepAliveInBackground = curSnap.isActive &&
+                        !curSnap.isNativePlayer &&
+                        (curSnap.isPlaying || webCache.audioOnly || (curSnap.hasUserStartedPlayback && bgPlayEnabled))
+                    if (sel != null && ((webFresh && (webCache.playing || curSnap.isActive)) || keepAliveInBackground)) {
                         activeTabId = sel.id
                         reconcileFromWebOnly(sel)
-                    } else if (_state.value.isActive && !_state.value.isNativePlayer) {
+                    } else if (curSnap.isActive && !curSnap.isNativePlayer) {
                         clearMediaState()
                     }
                 }
@@ -416,7 +433,22 @@ object UhMediaController {
         if (opt != null && opt == incomingPlaying) {
             optimisticPlayState = null
         }
-        val incomingSubs = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles")
+        val rawIncomingSubs = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles")
+        val subOptIdx = optimisticSubTrackIdx
+        val subOptFresh = subOptIdx != null && (System.currentTimeMillis() - optimisticSubTrackAtMs) < 1600L
+        val incomingSubs = if (subOptFresh && rawIncomingSubs.isNotEmpty()) {
+            val idxVal = subOptIdx ?: -1
+            val matchesOpt = if (idxVal < 0) rawIncomingSubs.none { it.active } else rawIncomingSubs.any { it.index == idxVal && it.active }
+            if (matchesOpt) {
+                optimisticSubTrackIdx = null
+                rawIncomingSubs
+            } else {
+                rawIncomingSubs.map { it.copy(active = idxVal >= 0 && it.index == idxVal) }
+            }
+        } else {
+            if (!subOptFresh) optimisticSubTrackIdx = null
+            rawIncomingSubs
+        }
         val nowMs = System.currentTimeMillis()
         webCache = WebMediaCache(
             title = json.optString("title", "").trim(),
@@ -588,6 +620,7 @@ object UhMediaController {
         // until the user has actually started playback or entered native player / PiP.
         val notificationEligible = normalized.isPlaying ||
             normalized.hasUserStartedPlayback ||
+            normalized.audioOnly ||
             normalized.isNativePlayer ||
             normalized.isInPipMode
         if (!notificationEligible) {
@@ -780,13 +813,15 @@ object UhMediaController {
         val next = !_state.value.audioOnly
         webCache = webCache.copy(audioOnly = next)
         GeckoWebExtensionBridge.sendMediaControlAction(if (next) "TOGGLE_AUDIO_ONLY" else "EXIT_AUDIO_ONLY")
-        _state.update { it.copy(audioOnly = next, updatedAtMs = System.currentTimeMillis()) }
+        val cur = _state.value
+        publishSnapshot(cur.copy(audioOnly = next, updatedAtMs = System.currentTimeMillis()))
     }
 
     fun exitAudioOnly() {
         webCache = webCache.copy(audioOnly = false)
         GeckoWebExtensionBridge.sendMediaControlAction("EXIT_AUDIO_ONLY")
-        _state.update { it.copy(audioOnly = false, updatedAtMs = System.currentTimeMillis()) }
+        val cur = _state.value
+        publishSnapshot(cur.copy(audioOnly = false, updatedAtMs = System.currentTimeMillis()))
     }
 
     fun setPlaybackRate(rate: Float, persistPreference: Boolean = true, applyGlobally: Boolean = false) {
@@ -859,6 +894,8 @@ object UhMediaController {
 
     fun selectSubtitleTrack(trackIndex: Int) {
         val now = System.currentTimeMillis()
+        optimisticSubTrackIdx = trackIndex
+        optimisticSubTrackAtMs = now
         val updatedSubs = _state.value.subtitles.map { it.copy(active = trackIndex >= 0 && it.index == trackIndex) }
         webCache = webCache.copy(subtitles = updatedSubs)
         GeckoWebExtensionBridge.sendMediaControlAction("SELECT_SUBTITLE", trackIndex = trackIndex)
@@ -887,6 +924,31 @@ object UhMediaController {
 
     fun requestMediaSnapshot() {
         GeckoWebExtensionBridge.sendMediaControlAction("REQUEST_MEDIA_SNAPSHOT")
+    }
+
+    fun isTabProtectedFromSleep(tabId: String, ctx: Context): Boolean {
+        if (tabId.isBlank()) return false
+        val snap = _state.value
+        if (!snap.isActive || snap.isNativePlayer || snap.tabId != tabId) return false
+        if (snap.isInPipMode || snap.audioOnly) return true
+        val bgPlay = app.harvester.companion.SettingsPrefs.getBool(
+            ctx,
+            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
+            true,
+        )
+        return bgPlay && (snap.isPlaying || snap.isBuffering)
+    }
+
+    fun shouldKeepSessionActiveInBackground(ctx: Context): Boolean {
+        val snap = _state.value
+        if (!snap.isActive || snap.isNativePlayer) return false
+        if (snap.isInPipMode || snap.audioOnly) return true
+        val bgPlay = app.harvester.companion.SettingsPrefs.getBool(
+            ctx,
+            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
+            true,
+        )
+        return bgPlay && (snap.isPlaying || snap.isBuffering)
     }
 
     fun hasActivePlayingVideo(selectedTab: TabSessionState?, allowPaused: Boolean = false): Boolean =

@@ -184,6 +184,9 @@
                     return;
                 }
                 if (msg.action === "APPLY_WEB_SUBTITLE_STYLE") {
+                    if (B.activeMainHost && !msg.topHost) {
+                        msg.topHost = B.activeMainHost;
+                    }
                     B.webSubtitleStyleConfig = msg;
                 }
                 routeNativeMessageToTabs(msg);
