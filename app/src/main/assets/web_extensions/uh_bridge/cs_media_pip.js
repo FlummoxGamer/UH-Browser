@@ -4,6 +4,8 @@
 // -----------------------------------------------------------------------------
 (function (C) {
     const api = C.api;
+    const initialPageHref = String(window.location.href || "").split("#")[0];
+    let lastReportedHref = initialPageHref;
 
     let activeMediaEl = null;
     let pipActive = false;
@@ -43,6 +45,9 @@
     let audioOnlyBgResumeAtMs = 0;
     let webSubDomObserver = null;
     let webSubDomTimer = 0;
+    let cachedTopFrameBox = null; // { left, top, right, bottom, atMs }
+    let lastAskedTopBoxAt = 0;
+    const knownChildRectWindows = new Set();
 
     function unwrapObj(obj) {
         try {
@@ -56,10 +61,139 @@
         return String(raw || "").trim().toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
     }
 
+    function findChildIframeBySource(win) {
+        if (!win) return null;
+        try {
+            const frames = document.querySelectorAll("iframe");
+            for (let i = 0; i < frames.length; i++) {
+                if (frames[i] && frames[i].contentWindow === win) return frames[i];
+            }
+        } catch (_e) {}
+        return null;
+    }
+
+    function resolveElementBoxInTop(el) {
+        if (!el) return null;
+        try {
+            const r = el.getBoundingClientRect();
+            if (!r) return null;
+            const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+            const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+            if (window === window.top) {
+                return {
+                    left: r.left / vw,
+                    top: r.top / vh,
+                    right: r.right / vw,
+                    bottom: r.bottom / vh
+                };
+            }
+            // Same-origin ancestor walk first
+            let left = r.left;
+            let top = r.top;
+            let right = r.right;
+            let bottom = r.bottom;
+            let curWin = window;
+            let canReachTop = true;
+            let guard = 0;
+            while (curWin && curWin !== curWin.top && guard < 8) {
+                guard++;
+                let fe = null;
+                try { fe = curWin.frameElement; } catch (_e) { fe = null; }
+                if (!fe || !curWin.parent) {
+                    canReachTop = false;
+                    break;
+                }
+                const fr = fe.getBoundingClientRect();
+                const pw = Math.max(1, curWin.parent.innerWidth || 1);
+                const ph = Math.max(1, curWin.parent.innerHeight || 1);
+                left = Math.max(0, Math.min(pw, fr.left + left));
+                top = Math.max(0, Math.min(ph, fr.top + top));
+                right = Math.max(left, Math.min(pw, fr.left + right));
+                bottom = Math.max(top, Math.min(ph, fr.top + bottom));
+                curWin = curWin.parent;
+            }
+            if (canReachTop && curWin === window.top) {
+                const tw = Math.max(1, window.top.innerWidth || vw);
+                const th = Math.max(1, window.top.innerHeight || vh);
+                return {
+                    left: left / tw,
+                    top: top / th,
+                    right: right / tw,
+                    bottom: bottom / th
+                };
+            }
+            // Cross-origin ancestor fallback via cached top-normalized iframe bounds
+            const now = Date.now();
+            if (!cachedTopFrameBox || (now - lastAskedTopBoxAt) > 1500) {
+                lastAskedTopBoxAt = now;
+                try { window.parent.postMessage({ __uhAskTopBox: true }, "*"); } catch (_e) {}
+            }
+            if (cachedTopFrameBox && (now - cachedTopFrameBox.atMs) < 15000) {
+                const tb = cachedTopFrameBox;
+                const tw = Math.max(0.01, tb.right - tb.left);
+                const th = Math.max(0.01, tb.bottom - tb.top);
+                return {
+                    left: tb.left + (r.left / vw) * tw,
+                    top: tb.top + (r.top / vh) * th,
+                    right: tb.left + (r.right / vw) * tw,
+                    bottom: tb.top + (r.bottom / vh) * th
+                };
+            }
+            return null;
+        } catch (_e) {
+            return null;
+        }
+    }
+
+    function pushTopBoxesToChildren() {
+        if (knownChildRectWindows.size === 0) return;
+        knownChildRectWindows.forEach((childWin) => {
+            try {
+                const fe = findChildIframeBySource(childWin);
+                if (!fe || !childWin) {
+                    knownChildRectWindows.delete(childWin);
+                    return;
+                }
+                const box = resolveElementBoxInTop(fe);
+                if (box) {
+                    childWin.postMessage({ __uhTopBoxReply: box }, "*");
+                }
+            } catch (_e) {
+                knownChildRectWindows.delete(childWin);
+            }
+        });
+    }
+
     window.addEventListener("message", (event) => {
         try {
-            if (!event || event.source !== window || !event.data) return;
+            if (!event || !event.data) return;
             const d = event.data;
+            if (d.__uhAskTopBox === true && event.source && event.source !== window) {
+                const fe = findChildIframeBySource(event.source);
+                if (fe) {
+                    knownChildRectWindows.add(event.source);
+                    const box = resolveElementBoxInTop(fe);
+                    if (box) {
+                        event.source.postMessage({ __uhTopBoxReply: box }, "*");
+                    } else if (window !== window.top && window.parent) {
+                        window.parent.postMessage({ __uhAskTopBox: true }, "*");
+                    }
+                }
+                return;
+            }
+            if (d.__uhTopBoxReply && event.source === window.parent && typeof d.__uhTopBoxReply.left === "number") {
+                cachedTopFrameBox = {
+                    left: d.__uhTopBoxReply.left,
+                    top: d.__uhTopBoxReply.top,
+                    right: d.__uhTopBoxReply.right,
+                    bottom: d.__uhTopBoxReply.bottom,
+                    atMs: Date.now()
+                };
+                if (knownChildRectWindows.size > 0) pushTopBoxesToChildren();
+                if (activeMediaEl) scheduleRafRectReport();
+                return;
+            }
+            if (event.source !== window) return;
             if (d.type === "UH_SUB_BRIDGE_STATE") {
                 lastBridgeSubState = {
                     source: String(d.source || "none"),
@@ -145,38 +279,53 @@
         return "";
     }
 
+    function emitPerfOrDomStream(urlStr, kind) {
+        if (!urlStr || !/^https?:\/\//i.test(urlStr)) return;
+        if (reportedPerfStreams.has(urlStr)) return;
+        if (reportedPerfStreams.size > 160) reportedPerfStreams.clear();
+        reportedPerfStreams.add(urlStr);
+        api.runtime.sendMessage({
+            type: "UH_MEDIA_STREAM_FOUND",
+            url: urlStr,
+            kind: kind,
+            pageUrl: window.location.href,
+            referer: window.location.href
+        }).catch(() => {});
+    }
+
     function scanPerformanceMediaStreams(force) {
         try {
             const now = Date.now();
-            if (!force && (now - lastPerfScanAt) < 4000) return;
+            if (!force && (now - lastPerfScanAt) < 2500) return;
             lastPerfScanAt = now;
+            try {
+                const mediaEls = document.querySelectorAll("video, audio, video source, audio source");
+                for (let i = 0; i < mediaEls.length && i < 24; i++) {
+                    const node = mediaEls[i];
+                    const u = String((node && (node.currentSrc || node.src || (node.getAttribute && node.getAttribute("src")))) || "").trim();
+                    if (!u || !/^https?:\/\//i.test(u)) continue;
+                    const low = u.toLowerCase();
+                    const k = /\.m3u8(\?|#|$)/i.test(low) ? "hls" : (/\.mpd(\?|#|$)/i.test(low) ? "dash" : (node.tagName === "AUDIO" ? "audio" : "video"));
+                    emitPerfOrDomStream(u, k);
+                }
+            } catch (_e) {}
             if (!window.performance || typeof window.performance.getEntriesByType !== "function") return;
             const entries = window.performance.getEntriesByType("resource");
             if (!entries || !entries.length) return;
-            const start = Math.max(0, entries.length - 100);
+            const start = Math.max(0, entries.length - 120);
             for (let i = entries.length - 1; i >= start; i--) {
                 const name = String((entries[i] && entries[i].name) || "").trim();
                 if (!name || !/^https?:\/\//i.test(name)) continue;
-                if (reportedPerfStreams.has(name)) continue;
                 const low = name.toLowerCase();
                 let kind = "";
-                if (/\.m3u8(\?|#|$)/i.test(low) || (low.includes("/hls/") && low.includes("m3u8"))) kind = "hls";
+                if (/\.m3u8(\?|#|$)/i.test(low) || /\/m3u8(\/|\?|#|$)/i.test(low) || (low.includes("/hls/") && low.includes("m3u8"))) kind = "hls";
                 else if (/\.mpd(\?|#|$)/i.test(low) || low.includes("manifest.mpd")) kind = "dash";
                 else if (/\.(mp4|webm|m4v)(\?|#|$)/i.test(low) && !/\.(m4s|ts)(\?|#|$)/i.test(low)) kind = "video";
                 else if (/\.(m4a|mp3|ogg|opus)(\?|#|$)/i.test(low)) kind = "audio";
                 else if (low.includes("/videoplayback") && (low.includes("mime=video") || low.includes("mime=audio"))) {
                     kind = low.includes("mime=audio") ? "audio" : "video";
                 }
-                if (!kind) continue;
-                if (reportedPerfStreams.size > 160) reportedPerfStreams.clear();
-                reportedPerfStreams.add(name);
-                api.runtime.sendMessage({
-                    type: "UH_MEDIA_STREAM_FOUND",
-                    url: name,
-                    kind: kind,
-                    pageUrl: window.location.href,
-                    referer: window.location.href
-                }).catch(() => {});
+                if (kind) emitPerfOrDomStream(name, kind);
             }
         } catch (_e) {}
     }
@@ -418,6 +567,8 @@
     function extractCleanMediaMetadata(mediaEl) {
         const ms = navigator.mediaSession && navigator.mediaSession.metadata;
         const host = C.currentNormalizedHost();
+        const curHref = String(window.location.href || "").split("#")[0];
+        const spaNavigated = Boolean(initialPageHref && curHref && curHref !== initialPageHref);
         let title = (ms && ms.title) ? String(ms.title).trim() : "";
         let artist = (ms && ms.artist) ? String(ms.artist).trim() : "";
         let artworkUrl = "";
@@ -426,12 +577,12 @@
             artworkUrl = ms.artwork[ms.artwork.length - 1].src || ms.artwork[0].src || "";
         }
         if (!title) {
+            const h1 = document.querySelector("h1.ytd-watch-metadata, h1.slim-video-information-title, ytm-slim-video-metadata-section-renderer h2, h1");
+            if (h1) title = (h1.textContent || "").trim();
+        }
+        if (!title && !spaNavigated) {
             const ogTitle = document.querySelector('meta[property="og:title"], meta[name="twitter:title"]');
             title = (ogTitle && ogTitle.content) ? ogTitle.content.trim() : "";
-        }
-        if (!title) {
-            const h1 = document.querySelector("h1.ytd-watch-metadata, h1.slim-video-information-title, h1");
-            if (h1) title = (h1.textContent || "").trim();
         }
         if (!title) title = (document.title || "").trim();
         title = title.replace(/\s*[-–|·]\s*(YouTube|Vimeo|Twitch|Dailymotion|Facebook|Instagram|TikTok|X)$/i, "").trim();
@@ -454,7 +605,7 @@
             } catch (_e) {}
         }
         if (!artworkUrl && mediaEl && mediaEl.poster) artworkUrl = mediaEl.poster;
-        if (!artworkUrl) {
+        if (!artworkUrl && !spaNavigated) {
             const ogImg = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
             if (ogImg && ogImg.content) artworkUrl = ogImg.content;
         }
@@ -467,16 +618,18 @@
     function readNormalizedVideoRect(el) {
         if (!el || el.tagName !== "VIDEO") return null;
         try {
-            const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
-            const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
-            const r = el.getBoundingClientRect();
-            if (!r || r.width < 80 || r.height < 48) return null;
-            return {
-                left: Math.max(0, Math.min(1, r.left / vw)),
-                top: Math.max(0, Math.min(1, r.top / vh)),
-                right: Math.max(0, Math.min(1, r.right / vw)),
-                bottom: Math.max(0, Math.min(1, r.bottom / vh))
-            };
+            const target = audioOnlyMode ? resolveAudioHideContainer(el) : el;
+            const r = (target || el).getBoundingClientRect();
+            const vr = el.getBoundingClientRect();
+            if (!vr || vr.width < 80 || vr.height < 48) return null;
+            const box = resolveElementBoxInTop(target && r && r.width >= 80 && r.height >= 48 ? target : el);
+            if (!box) return null;
+            const left = Math.max(0, Math.min(1, box.left));
+            const top = Math.max(0, Math.min(1, box.top));
+            const right = Math.max(left, Math.min(1, box.right));
+            const bottom = Math.max(top, Math.min(1, box.bottom));
+            if ((right - left) <= 0.04 || (bottom - top) <= 0.04) return null;
+            return { left, top, right, bottom };
         } catch (_e) {
             return null;
         }
@@ -716,6 +869,38 @@
         }
     }
 
+    function syncEmptyWebSubCueAttrs(active) {
+        const searchRoots = [document];
+        try {
+            const extra = collectStyleRootTargets();
+            for (let i = 0; i < extra.length; i++) {
+                if (extra[i] && extra[i] !== document.head && extra[i] !== document.documentElement) {
+                    searchRoots.push(extra[i]);
+                }
+            }
+        } catch (_e) {}
+        for (let r = 0; r < searchRoots.length; r++) {
+            const root = searchRoots[r];
+            if (!root || !root.querySelectorAll) continue;
+            try {
+                const cues = root.querySelectorAll(WEB_SUB_CUE_SELECTOR);
+                for (let i = 0; i < cues.length; i++) {
+                    const el = cues[i];
+                    if (!active) {
+                        if (el.hasAttribute("data-uh-empty-cue")) el.removeAttribute("data-uh-empty-cue");
+                        continue;
+                    }
+                    const txt = (el.textContent || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+                    if (!txt && !(el.querySelector && el.querySelector("img, svg"))) {
+                        if (el.getAttribute("data-uh-empty-cue") !== "1") el.setAttribute("data-uh-empty-cue", "1");
+                    } else if (el.hasAttribute("data-uh-empty-cue")) {
+                        el.removeAttribute("data-uh-empty-cue");
+                    }
+                }
+            } catch (_e) {}
+        }
+    }
+
     function syncWebSubDomObserver(active) {
         if (!active) {
             stopWebSubDomObserver();
@@ -730,14 +915,15 @@
                 webSubDomTimer = setTimeout(() => {
                     webSubDomTimer = 0;
                     if (lastWebSubConfig) applyWebSubtitleStyle(lastWebSubConfig);
-                }, 200);
+                }, 140);
             });
-            webSubDomObserver.observe(target, { childList: true, subtree: true });
+            webSubDomObserver.observe(target, { childList: true, subtree: true, characterData: true });
         } catch (_e) {}
     }
 
     function clearAllWebSubtitleOverrides() {
         stopWebSubDomObserver();
+        syncEmptyWebSubCueAttrs(false);
         const roots = collectStyleRootTargets();
         for (let i = 0; i < roots.length; i++) {
             try {
@@ -771,13 +957,13 @@
             clearAllWebSubtitleOverrides();
             return;
         }
-        const fontScale = Math.max(70, Math.min(200, Math.round(Number(cfg.fontScale) || 100)));
+        const fontScale = Math.max(70, Math.min(200, Math.round(Number(cfg.fontScale) || 125)));
         const colorKey = String(cfg.textColor || "white").toLowerCase();
         const colorHex = colorKey === "yellow" ? "#FFEA61"
             : colorKey === "cyan" ? "#7DF9FF"
                 : colorKey === "green" ? "#98FB98"
                     : "#FFFFFF";
-        const bgKey = String(cfg.bgStyle || "pill").toLowerCase();
+        const bgKey = String(cfg.bgStyle || "shadow").toLowerCase();
         const bottomOffset = Math.max(0, Math.min(35, Math.round(Number(cfg.bottomOffset) || 8)));
         const cueBg = bgKey === "solid"
             ? "rgba(0, 0, 0, 0.92)"
@@ -792,6 +978,17 @@
                 : bgKey === "shadow"
                     ? "background-color: transparent !important; text-shadow: 0 2px 5px rgba(0,0,0,0.95), 1px 1px 2px rgba(0,0,0,0.95) !important;"
                     : "background-color: transparent !important; text-shadow: none !important;";
+        const emptyCueCss = [
+            "video::cue(:empty),",
+            "[data-uh-empty-cue='1'],",
+            WEB_SUB_CUE_SELECTOR.split(", ").map((s) => s + ":empty").join(", ") + " {",
+            "  background-color: transparent !important;",
+            "  padding: 0 !important;",
+            "  border: none !important;",
+            "  box-shadow: none !important;",
+            "  text-shadow: none !important;",
+            "}"
+        ].join("\n");
         const fontEm = (fontScale / 100).toFixed(2);
         const css = [
             "video::cue {",
@@ -805,6 +1002,7 @@
             "  font-size: calc(1em * " + fontEm + ") !important;",
             "  " + bgCss,
             "}",
+            emptyCueCss,
             WEB_SUB_CONTAINER_SELECTOR + " {",
             "  bottom: " + bottomOffset + "% !important;",
             "}"
@@ -824,6 +1022,7 @@
                 if (st.textContent !== css) st.textContent = css;
             } catch (_e) {}
         }
+        syncEmptyWebSubCueAttrs(true);
         syncWebSubDomObserver(true);
     }
 
@@ -868,6 +1067,7 @@
         if ((now - lastSentInactiveAt) < 120) return;
         lastSentInactiveAt = now;
         audioOnlyMode = false;
+        clearAudioOnlyDomMarkers();
         stopMediaAliveTimer();
         if (mediaProgressInterval) {
             clearInterval(mediaProgressInterval);
@@ -899,6 +1099,12 @@
     }, { passive: true });
 
     function reportMediaStateNow() {
+        const curHref = String(window.location.href || "").split("#")[0];
+        if (curHref && curHref !== lastReportedHref) {
+            lastReportedHref = curHref;
+            reportedPerfStreams.clear();
+            lastBridgeSubState = null;
+        }
         const prev = activeMediaEl;
         const el = (activeMediaEl && !isElementEffectivelyClosed(activeMediaEl))
             ? activeMediaEl
@@ -911,6 +1117,9 @@
         }
         ensureMediaAliveTimer();
         const isVideo = el.tagName === "VIDEO";
+        if (isVideo && audioOnlyMode) {
+            applyAudioOnlyMode(el, true);
+        }
         const meta = extractCleanMediaMetadata(el);
         const dur = isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
         const pos = isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
@@ -1156,7 +1365,15 @@
     });
 
     function onViewportScroll() {
+        if (knownChildRectWindows.size > 0) {
+            pushTopBoxesToChildren();
+        }
         if (!activeMediaEl || !activeMediaEl.isConnected || activeMediaEl.tagName !== "VIDEO") return;
+        if (audioOnlyMode) {
+            isScrollingNow = false;
+            scheduleRafRectReport();
+            return;
+        }
         if (!isScrollingNow) {
             isScrollingNow = true;
             reportMediaStateNow();
@@ -1171,6 +1388,9 @@
 
     window.addEventListener("scroll", onViewportScroll, { passive: true, capture: true });
     window.addEventListener("resize", () => {
+        if (knownChildRectWindows.size > 0) {
+            pushTopBoxesToChildren();
+        }
         if (activeMediaEl && activeMediaEl.isConnected && activeMediaEl.tagName === "VIDEO") {
             if (currentAspectMode !== "fit" && !pipActive) {
                 applyAspectMode(activeMediaEl, currentAspectMode);
@@ -1303,9 +1523,13 @@
     function resolveAudioHideContainer(videoEl) {
         if (!videoEl || !videoEl.parentElement) return videoEl;
         try {
-            const known = videoEl.closest && videoEl.closest("#movie_player, .html5-video-player, .video-js, .jwplayer, .plyr");
+            const known = videoEl.closest && videoEl.closest("#player-container-id, ytm-player, #movie_player, .html5-video-player, .video-js, .jwplayer, .plyr");
             if (known && known !== document.body && known !== document.documentElement) {
-                return known;
+                const kr = known.getBoundingClientRect();
+                const vr = videoEl.getBoundingClientRect();
+                if (kr && vr && kr.height <= vr.height * 1.45 + 110 && kr.width <= vr.width * 1.35 + 60) {
+                    return known;
+                }
             }
         } catch (_e) {}
         return findEnclosingPlayerContainer(videoEl);
@@ -1332,23 +1556,26 @@
         const yt = getYtPlayer(el);
         try {
             if (audioOnlyMode) {
-                // Hide the entire player container UI/controls cleanly while keeping <video> bounds measurable & audio live.
+                // Hide the entire player container UI/controls cleanly while keeping bounds measurable & audio live.
                 el.setAttribute("data-uh-audio-only", "1");
                 el.style.setProperty("visibility", "hidden", "important");
+                el.style.setProperty("opacity", "0", "important");
                 const container = resolveAudioHideContainer(el);
                 if (audioOnlyContainerEl && audioOnlyContainerEl !== container) {
                     try { audioOnlyContainerEl.removeAttribute("data-uh-audio-container"); } catch (_e) {}
                 }
                 if (container && container !== document.body && container !== document.documentElement) {
                     audioOnlyContainerEl = container;
-                    container.setAttribute("data-uh-audio-container", "1");
+                    if (container.getAttribute("data-uh-audio-container") !== "1") {
+                        container.setAttribute("data-uh-audio-container", "1");
+                    }
                     let cssEl = document.getElementById("__uh_audio_only_css");
                     if (!cssEl) {
                         cssEl = document.createElement("style");
                         cssEl.id = "__uh_audio_only_css";
                         cssEl.textContent = [
-                            "[data-uh-audio-container='1'] { background: #0A0B0E !important; }",
-                            "[data-uh-audio-container='1'] * { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }"
+                            "[data-uh-audio-container='1'] { background: #0A0B0E !important; background-color: #0A0B0E !important; overflow: hidden !important; pointer-events: none !important; }",
+                            "[data-uh-audio-container='1'] *, [data-uh-audio-container='1']::before, [data-uh-audio-container='1']::after { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }"
                         ].join("\n");
                         (document.head || document.documentElement).appendChild(cssEl);
                     }
@@ -1371,6 +1598,7 @@
             } else {
                 el.removeAttribute("data-uh-audio-only");
                 el.style.removeProperty("visibility");
+                el.style.removeProperty("opacity");
                 clearAudioOnlyDomMarkers();
                 if (yt && typeof yt.setPlaybackQualityRange === "function" && savedYtQuality !== null) {
                     try {

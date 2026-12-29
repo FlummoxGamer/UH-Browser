@@ -82,6 +82,18 @@ object HomeIntentRouter {
         }
     }
 
+    fun extractSharedHttpUrl(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action != Intent.ACTION_SEND) return null
+        val mime = intent.type.orEmpty()
+        if (mime.isNotBlank() && !mime.startsWith("text/", ignoreCase = true)) return null
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+            ?: return null
+        return app.harvester.companion.core.downloads.UhMediaDownloaderSessionStore.extractFirstHttpUrl(sharedText)
+    }
+
     fun handleIntent(
         activity: HomeActivity,
         intent: Intent?,
@@ -89,6 +101,15 @@ object HomeIntentRouter {
         browserViewModel: BrowserViewModel,
     ) {
         if (intent == null) return
+
+        val sharedUrl = extractSharedHttpUrl(intent)
+        if (!sharedUrl.isNullOrBlank()) {
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.removeExtra(Intent.EXTRA_SUBJECT)
+            browserViewModel.exitEditMode()
+            router.openLibrary(UhRoute.MediaDownloader(initialUrl = sharedUrl))
+            return
+        }
 
         val targetTabId = intent.getStringExtra(HomeActivity.EXTRA_SELECT_TAB_ID)
         if (!targetTabId.isNullOrBlank()) {

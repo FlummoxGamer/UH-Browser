@@ -154,6 +154,10 @@ object UhPrivacyController {
 
     fun purgePrivateSessionData(ctx: Context) {
         activeTabIsPrivate = false
+        app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints.clearPrivateCaches()
+        app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints.clearPrivateCheckpoints(ctx)
+        app.harvester.companion.core.downloads.UhMediaStreamDownloader.clearPrivateCaches()
+        app.harvester.companion.core.downloads.UhMediaDownloaderSessionStore.clearPrivateCards()
         mainHandler.post {
             try {
                 engineRef?.clearData(

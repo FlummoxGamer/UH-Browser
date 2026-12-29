@@ -25,6 +25,11 @@ data class UhFileItem(
     val status: Status,
     val timeCategory: TimeCategory,
     val description: String,
+    val referrerUrl: String? = null,
+    val resolvedSourceUrl: String = "",
+    val copiedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val createdTime: Long = 0L,
 ) : UhDownloadListItem {
 
     val icon: Int = getIcon()
@@ -168,7 +173,11 @@ sealed interface UhDownloadUIAction : Action {
     data object FileItemDeletedSuccessfully : UhDownloadUIAction
     data class UpdateFileItems(val items: List<UhFileItem>) : UhDownloadUIAction
     data class ContentTypeSelected(val contentTypeFilter: UhFileItem.ContentTypeFilter) : UhDownloadUIAction
-    data class ShareUrlClicked(val url: String) : UhDownloadUIAction
+    data class ShareUrlClicked(val url: String, val referrerUrl: String? = null) : UhDownloadUIAction
+    data class CopyUrlClicked(val url: String, val referrerUrl: String? = null) : UhDownloadUIAction
+    data class OpenWithClicked(val item: UhFileItem) : UhDownloadUIAction
+    data class ShowDetailsClicked(val item: UhFileItem) : UhDownloadUIAction
+    data object DismissDetailsDialog : UhDownloadUIAction
     data class ShareFileClicked(val directoryPath: String, val fileName: String?, val contentType: String?) : UhDownloadUIAction
     data class RenameFileClicked(val item: UhFileItem) : UhDownloadUIAction
     data class RenameFileConfirmed(val item: UhFileItem, val newName: String) : UhDownloadUIAction
@@ -193,7 +202,7 @@ sealed interface UhDownloadUIAction : Action {
     data class ShowDeleteDialog(val items: Set<UhFileItem>) : UhDownloadUIAction
     data object DismissDeleteDialog : UhDownloadUIAction
     data class ShowMultiSelectDeleteDialog(val items: Set<UhFileItem>) : UhDownloadUIAction
-    data class ConfirmMultiSelectDelete(val items: Set<UhFileItem>) : UhDownloadUIAction
+    data class ConfirmMultiSelectDelete(val items: Set<UhFileItem>, val removeFromDisk: Boolean? = null) : UhDownloadUIAction
 }
 
 sealed interface UhRenameFileError {
@@ -216,6 +225,7 @@ data class UhDownloadUIState(
     val isChangeFileExtensionDialogVisible: Boolean = false,
     val itemToChangeExtension: UhFileItem? = null,
     val dialogState: DialogState = DialogState.None,
+    val detailsItem: UhFileItem? = null,
     val deletionSnackbarState: SnackbarState = SnackbarState.None,
     private val isSearchFieldRequested: Boolean = false,
     private val userSelectedContentTypeFilter: UhFileItem.ContentTypeFilter = UhFileItem.ContentTypeFilter.All,
@@ -362,6 +372,10 @@ private fun downloadStateReducer(
         is UhDownloadUIAction.SearchQueryEntered -> state.copy(searchQuery = action.searchQuery)
         UhDownloadUIAction.Init -> state
         is UhDownloadUIAction.ShareUrlClicked -> state
+        is UhDownloadUIAction.CopyUrlClicked -> state
+        is UhDownloadUIAction.OpenWithClicked -> state
+        is UhDownloadUIAction.ShowDetailsClicked -> state.copy(detailsItem = action.item)
+        is UhDownloadUIAction.DismissDetailsDialog -> state.copy(detailsItem = null)
         is UhDownloadUIAction.ShareFileClicked -> state
         is UhDownloadUIAction.RenameFileClicked -> state.copy(fileToRename = action.item)
         is UhDownloadUIAction.RenameFileConfirmed -> state

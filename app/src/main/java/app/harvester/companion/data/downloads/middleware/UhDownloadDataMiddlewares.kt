@@ -74,7 +74,6 @@ class UhDownloadUIMapperMiddleware(
         values
             .filter { isDisplayableItem(it.status) }
             .sortedByDescending { it.createdTime }
-            .distinctBy { Triple(it.fileName, it.status, it.directoryPath) }
             .map { it.toFileItem(it.id in waitingIds) }
 
     private fun isDisplayableItem(status: DownloadState.Status) = status != DownloadState.Status.CANCELLED
@@ -90,6 +89,9 @@ class UhDownloadUIMapperMiddleware(
         } else {
             status.toFileItemStatus(progress = progress)
         }
+        val realSourceUrl = app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints
+            .resolveRealSourceUrl(url, referrerUrl)
+        val displayUrlForHost = realSourceUrl.ifBlank { url }
         return UhFileItem(
             id = id,
             url = url,
@@ -97,7 +99,7 @@ class UhDownloadUIMapperMiddleware(
             filePath = filePath,
             directoryPath = directoryPath,
             displayedShortUrl = try {
-                android.net.Uri.parse(url).host ?: ""
+                android.net.Uri.parse(displayUrlForHost).host?.removePrefix("www.") ?: ""
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -107,6 +109,11 @@ class UhDownloadUIMapperMiddleware(
             status = mappedStatus,
             timeCategory = categorizeGroup(epochMillis = createdTime, status = status),
             description = fileItemDescriptionProvider.getDescription(downloadState = this),
+            referrerUrl = referrerUrl,
+            resolvedSourceUrl = realSourceUrl,
+            copiedBytes = currentBytesCopied,
+            totalBytes = contentLength ?: 0L,
+            createdTime = createdTime,
         )
     }
 
@@ -286,7 +293,10 @@ class UhDefaultFileItemDescriptionProvider(
         return when (downloadState.status) {
             DownloadState.Status.COMPLETED -> {
                 val formattedContentLength = fileSizeFormatter.formatSizeInBytes(downloadState.contentLength ?: 0)
-                val shortenedUrl = try { android.net.Uri.parse(downloadState.url).host ?: "" } catch (_: Exception) { "" }
+                val sourceUrl = app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints
+                    .resolveRealSourceUrl(downloadState.url, downloadState.referrerUrl)
+                    .ifBlank { downloadState.url }
+                val shortenedUrl = try { android.net.Uri.parse(sourceUrl).host?.removePrefix("www.") ?: "" } catch (_: Exception) { "" }
                 listOf(formattedContentLength, shortenedUrl).filter { it.isNotEmpty() }.joinToString(" • ")
             }
             DownloadState.Status.FAILED -> context.getString(R.string.download_item_status_failed)

@@ -49,6 +49,7 @@ data class UhDetectedStream(
     val contentLength: Long = 0L,
     val headers: Map<String, String> = emptyMap(),
     val detectedAtMs: Long = System.currentTimeMillis(),
+    val isPrivate: Boolean = false,
 )
 
 data class UhMediaSnapshot(
@@ -141,6 +142,8 @@ object UhMediaController {
     @Volatile
     private var lastStreamPageHost: String = ""
     @Volatile
+    private var lastStreamPageKey: String = ""
+    @Volatile
     private var lastStreamTabId: String = ""
 
     @Volatile
@@ -161,6 +164,12 @@ object UhMediaController {
     @Volatile
     private var pipActiveFlag: Boolean = false
 
+    @Volatile
+    private var notificationDismissedByUser: Boolean = false
+
+    @Volatile
+    private var dismissedMediaKey: String = ""
+
     private val _pipIsolationAckTick = MutableStateFlow(0L)
     val pipIsolationAckTick: StateFlow<Long> = _pipIsolationAckTick.asStateFlow()
 
@@ -180,6 +189,8 @@ object UhMediaController {
     fun onPipIsolationAck() {
         _pipIsolationAckTick.value = System.currentTimeMillis()
     }
+
+    fun isNotificationDismissed(): Boolean = notificationDismissedByUser
 
     fun init(ctx: Context, store: BrowserStore) {
         if (!initialized.compareAndSet(false, true)) return
@@ -205,7 +216,16 @@ object UhMediaController {
                     activeTabId = targetTab.id
                     reconcileFromTab(targetTab)
                 } else {
-                    val sel = browserState.selectedTab ?: tabs.firstOrNull { it.id == activeTabId }
+                    val curSnap = _state.value
+                    val keepTabFirst = curSnap.isActive &&
+                        !curSnap.isNativePlayer &&
+                        (curSnap.audioOnly || webCache.audioOnly || curSnap.isPlaying)
+                    val trackedTab = tabs.firstOrNull { it.id == activeTabId }
+                    val sel = if (keepTabFirst && trackedTab != null) {
+                        trackedTab
+                    } else {
+                        browserState.selectedTab ?: trackedTab
+                    }
                     val bgPlayEnabled = appContext?.let {
                         app.harvester.companion.SettingsPrefs.getBool(
                             it,
@@ -213,7 +233,6 @@ object UhMediaController {
                             true,
                         )
                     } ?: true
-                    val curSnap = _state.value
                     val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 12_000L
                     val keepAliveInBackground = curSnap.isActive &&
                         !curSnap.isNativePlayer &&
@@ -234,6 +253,8 @@ object UhMediaController {
     fun attachNativePlayer(ctx: Context, bridge: UhNativePlayerBridge) {
         if (appContext == null) appContext = ctx.applicationContext
         nativeBridge = bridge
+        notificationDismissedByUser = false
+        dismissedMediaKey = ""
     }
 
     fun updateNativePlayerState(
@@ -316,8 +337,7 @@ object UhMediaController {
         val referer = json.optString("referer", "").trim()
         val mime = json.optString("mime", "").trim()
         val itag = json.optString("itag", "").trim()
-        val rawTabId = json.optInt("tabId", -1).takeIf { it >= 0 }?.toString().orEmpty()
-        val streamTabKey = rawTabId.ifBlank { activeTabId }
+        val extTabKey = json.optInt("tabId", -1).takeIf { it >= 0 }?.let { "ext:$it" }.orEmpty()
         val contentLength = json.optLong("contentLength", 0L).coerceAtLeast(0L)
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         val hdrsObj = json.optJSONObject("headers")
@@ -333,20 +353,28 @@ object UhMediaController {
         } else {
             emptyMap()
         }
-        val pageHost = extractHostSafe(pageUrl)
+        val activeTopUrl = _state.value.pageUrl.ifBlank { pageUrl }
+        val resolvedPageUrl = if (pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)) pageUrl else activeTopUrl
+        val pageHost = extractHostSafe(resolvedPageUrl)
+        val pageKey = canonicalPageKey(resolvedPageUrl)
+        val activePrivate = findActiveTab()?.content?.private ?: _state.value.isPrivate
         var detectedItem: UhDetectedStream? = null
         synchronized(streamLock) {
             val hostSwitched = pageHost.isNotBlank() && lastStreamPageHost.isNotBlank() && lastStreamPageHost != pageHost
-            val tabSwitched = streamTabKey.isNotBlank() && lastStreamTabId.isNotBlank() && lastStreamTabId != streamTabKey
-            if (hostSwitched || tabSwitched) {
-                if (hostSwitched) recentSubtitles.clear()
+            val pageKeySwitched = pageKey.isNotBlank() && lastStreamPageKey.isNotBlank() && lastStreamPageKey != pageKey
+            val tabSwitched = extTabKey.isNotBlank() && lastStreamTabId.isNotBlank() && lastStreamTabId != extTabKey
+            if (hostSwitched || pageKeySwitched || tabSwitched) {
+                if (hostSwitched || pageKeySwitched) recentSubtitles.clear()
                 recentStreams.removeAll { s ->
+                    val sKey = canonicalPageKey(s.pageUrl)
                     (pageHost.isNotBlank() && extractHostSafe(s.pageUrl) != pageHost) ||
-                        (streamTabKey.isNotBlank() && s.tabId.isNotBlank() && s.tabId != streamTabKey)
+                        (pageKey.isNotBlank() && sKey.isNotBlank() && sKey != pageKey) ||
+                        (extTabKey.isNotBlank() && s.tabId.startsWith("ext:") && s.tabId != extTabKey)
                 }
             }
             if (pageHost.isNotBlank()) lastStreamPageHost = pageHost
-            if (streamTabKey.isNotBlank()) lastStreamTabId = streamTabKey
+            if (pageKey.isNotBlank()) lastStreamPageKey = pageKey
+            if (extTabKey.isNotBlank()) lastStreamTabId = extTabKey
             if (kind == "subtitle") {
                 recentSubtitles.removeAll { it == url }
                 recentSubtitles.add(url)
@@ -363,13 +391,14 @@ object UhMediaController {
                 val item = UhDetectedStream(
                     url = url,
                     kind = resolvedKind,
-                    tabId = streamTabKey.ifBlank { prev?.tabId.orEmpty() },
-                    pageUrl = pageUrl.ifBlank { prev?.pageUrl.orEmpty() },
-                    referer = referer.ifBlank { prev?.referer.orEmpty() }.ifBlank { pageUrl },
+                    tabId = extTabKey.ifBlank { prev?.tabId.orEmpty() },
+                    pageUrl = resolvedPageUrl.ifBlank { prev?.pageUrl.orEmpty() },
+                    referer = referer.ifBlank { prev?.referer.orEmpty() }.ifBlank { resolvedPageUrl },
                     mime = resolvedMime,
                     itag = itag.ifBlank { prev?.itag.orEmpty() },
                     contentLength = maxOf(prev?.contentLength ?: 0L, contentLength),
                     headers = mergedHeaders,
+                    isPrivate = activePrivate || (prev?.isPrivate == true),
                 )
                 recentStreams.removeAll { it.url == url }
                 recentStreams.add(item)
@@ -383,7 +412,7 @@ object UhMediaController {
             }
         }
         if (nativeBridge == null && _state.value.isActive) {
-            val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl, _state.value.tabId)
+            val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl)
             _state.update { it.copy(detectedStreams = streams, detectedSubtitles = subs) }
         }
     }
@@ -417,14 +446,15 @@ object UhMediaController {
         }
         val streamUrl = json.optString("streamUrl", "").trim()
         val pageUrl = json.optString("pageUrl", "").trim()
+        val topPageUrl = json.optString("topPageUrl", "").trim()
         if (streamUrl.startsWith("http://", true) || streamUrl.startsWith("https://", true)) {
             val kind = if (streamUrl.contains(".m3u8", true)) "hls" else if (streamUrl.contains(".mpd", true)) "dash" else "video"
             onWebMediaStreamDetected(
                 JSONObject()
                     .put("url", streamUrl)
                     .put("kind", kind)
-                    .put("pageUrl", pageUrl)
-                    .put("referer", pageUrl),
+                    .put("pageUrl", topPageUrl.ifBlank { pageUrl })
+                    .put("referer", pageUrl.ifBlank { topPageUrl }),
             )
         }
         val incomingPlaying = json.optBoolean("playing", false)
@@ -544,7 +574,7 @@ object UhMediaController {
                 webCache = webCache.copy(playing = false)
             }
         }
-        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl }, tab.id)
+        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
         val snapshot = UhMediaStateReconciler.buildSnapshotFromTab(
             tab = tab,
             web = webCache,
@@ -575,7 +605,7 @@ object UhMediaController {
     }
 
     private fun reconcileFromWebOnly(tab: TabSessionState) {
-        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl }, tab.id)
+        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
         publishSnapshot(
             UhMediaStateReconciler.buildSnapshotFromWebOnly(
                 tab = tab,
@@ -587,26 +617,67 @@ object UhMediaController {
         )
     }
 
-    private fun snapshotDetectedLists(pageUrl: String, tabId: String = ""): Pair<List<UhDetectedStream>, List<String>> {
-        val targetHost = extractHostSafe(pageUrl)
+    fun findCapturedStreamsForPage(pageUrl: String, isPrivate: Boolean): List<UhDetectedStream> {
+        val targetKey = canonicalPageKey(pageUrl)
+        if (targetKey.isBlank()) return emptyList()
         return synchronized(streamLock) {
-            // Strictly isolate streams by tab/host — NEVER leak stale streams from another site (e.g. Wikipedia audio on YouTube).
+            recentStreams.filter { item ->
+                val itemKey = canonicalPageKey(item.pageUrl)
+                val privOk = if (isPrivate) true else !item.isPrivate
+                privOk && itemKey == targetKey
+            }
+        }
+    }
+
+    private fun snapshotDetectedLists(pageUrl: String): Pair<List<UhDetectedStream>, List<String>> {
+        val targetHost = extractHostSafe(pageUrl)
+        val targetKey = canonicalPageKey(pageUrl)
+        val activePrivate = findActiveTab()?.content?.private ?: _state.value.isPrivate
+        return synchronized(streamLock) {
+            // Strictly isolate streams by privacy mode, canonical page URL, and host while preserving child-frame streams from the active page.
             val streams = if (targetHost.isBlank()) {
                 emptyList()
             } else {
                 recentStreams.filter { item ->
-                    val hostMatch = extractHostSafe(item.pageUrl) == targetHost
-                    val tabMatch = tabId.isBlank() || item.tabId.isBlank() || item.tabId == tabId
-                    hostMatch && tabMatch
+                    if (!activePrivate && item.isPrivate) return@filter false
+                    val itemHost = extractHostSafe(item.pageUrl)
+                    val itemKey = canonicalPageKey(item.pageUrl)
+                    when {
+                        itemHost.isBlank() -> true
+                        targetKey.isNotBlank() && itemKey.isNotBlank() -> itemKey == targetKey
+                        else -> itemHost == targetHost
+                    }
                 }
             }
             streams to recentSubtitles.toList()
         }
     }
 
+    private fun canonicalPageKey(url: String): String {
+        val raw = url.trim().substringBefore('#').trimEnd('/')
+        if (raw.isBlank()) return ""
+        return runCatching {
+            val u = java.net.URI(raw)
+            val host = u.host.orEmpty().lowercase()
+                .removePrefix("www.")
+                .removePrefix("m.")
+            val path = u.rawPath.orEmpty().trimEnd('/')
+            val query = u.rawQuery.orEmpty()
+            buildString {
+                append(host)
+                append(path)
+                if (query.isNotBlank()) append('?').append(query)
+            }
+        }.getOrDefault(raw)
+    }
+
     private fun extractHostSafe(url: String): String {
         if (url.isBlank()) return ""
-        return runCatching { java.net.URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+        return runCatching {
+            java.net.URI(url).host.orEmpty().lowercase()
+                .removePrefix("www.")
+                .removePrefix("m.")
+        }.getOrDefault("")
     }
 
     private fun publishSnapshot(snapshot: UhMediaSnapshot) {
@@ -615,14 +686,28 @@ object UhMediaController {
         } else {
             snapshot.copy(isInPipMode = pipActiveFlag)
         }
+        val mediaKey = "${normalized.tabId}|${normalized.streamUrl.ifBlank { normalized.pageUrl }}"
+        if (normalized.isPlaying || normalized.isBuffering || normalized.isInPipMode ||
+            (mediaKey.isNotBlank() && dismissedMediaKey.isNotBlank() && mediaKey != dismissedMediaKey)
+        ) {
+            notificationDismissedByUser = false
+            dismissedMediaKey = ""
+        }
         _state.value = normalized
         // Never post a media notification for decorative/paused elements (e.g. Wikipedia)
-        // until the user has actually started playback or entered native player / PiP.
-        val notificationEligible = normalized.isPlaying ||
-            normalized.hasUserStartedPlayback ||
-            normalized.audioOnly ||
-            normalized.isNativePlayer ||
-            normalized.isInPipMode
+        // until the user has actually started playback or entered native player / PiP,
+        // and never resurrect a paused notification after the user swiped it away.
+        val suppressedAfterSwipe = notificationDismissedByUser &&
+            !normalized.isPlaying &&
+            !normalized.isBuffering &&
+            !normalized.isInPipMode
+        val notificationEligible = !suppressedAfterSwipe && (
+            normalized.isPlaying ||
+                normalized.hasUserStartedPlayback ||
+                normalized.audioOnly ||
+                normalized.isNativePlayer ||
+                normalized.isInPipMode
+            )
         if (!notificationEligible) {
             if (UhMediaSessionService.isRunning) {
                 appContext?.let { ctx ->
@@ -634,18 +719,21 @@ object UhMediaController {
         // When the service is already running, its live StateFlow collector renders the
         // updated notification immediately without risking Android 12+ background startService errors.
         if (UhMediaSessionService.isRunning) return
+        val useForegroundStart = normalized.isPlaying ||
+            normalized.isBuffering ||
+            normalized.audioOnly ||
+            normalized.isInPipMode
+        if (!useForegroundStart) {
+            // Never call bare ctx.startService(...) from potentially backgrounded state when media is already paused.
+            return
+        }
         val ctx = appContext ?: return
         try {
-        val useForegroundStart = normalized.isPlaying || normalized.isBuffering || normalized.isInPipMode
             val intent = Intent(ctx, UhMediaSessionService::class.java).apply {
                 action = UhMediaSessionService.ACTION_SYNC_STATE
-                putExtra(UhMediaSessionService.EXTRA_STARTED_IN_FOREGROUND, useForegroundStart)
+                putExtra(UhMediaSessionService.EXTRA_STARTED_IN_FOREGROUND, true)
             }
-            if (useForegroundStart) {
-                app.harvester.companion.safeStartForegroundService(ctx, intent, "media")
-            } else {
-                ctx.startService(intent)
-            }
+            app.harvester.companion.safeStartForegroundService(ctx, intent, "media")
         } catch (e: Exception) {
             UHLog.w("media", "Failed starting UhMediaSessionService: ${e.message}")
         }
@@ -686,6 +774,8 @@ object UhMediaController {
     // --- Section: PlaybackCommands ---
 
     fun play() {
+        notificationDismissedByUser = false
+        dismissedMediaKey = ""
         nativeBridge?.let { b ->
             mainHandler.post { b.onNotificationPlay() }
             return
@@ -772,7 +862,23 @@ object UhMediaController {
         GeckoWebExtensionBridge.sendMediaControlAction("PREV")
     }
 
+    fun onNotificationDismissed(fromPauseSwipe: Boolean) {
+        val cur = _state.value
+        notificationDismissedByUser = true
+        dismissedMediaKey = "${cur.tabId}|${cur.streamUrl.ifBlank { cur.pageUrl }}"
+        if (!fromPauseSwipe) {
+            stopAndDismiss()
+        } else if (UhMediaSessionService.isRunning) {
+            appContext?.let { ctx ->
+                try { ctx.stopService(Intent(ctx, UhMediaSessionService::class.java)) } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun stopAndDismiss() {
+        val cur = _state.value
+        notificationDismissedByUser = true
+        dismissedMediaKey = "${cur.tabId}|${cur.streamUrl.ifBlank { cur.pageUrl }}"
         nativeBridge?.let { b ->
             mainHandler.post { b.onNotificationStop() }
             clearMediaState()
@@ -811,6 +917,10 @@ object UhMediaController {
 
     fun toggleAudioOnly() {
         val next = !_state.value.audioOnly
+        if (next) {
+            notificationDismissedByUser = false
+            dismissedMediaKey = ""
+        }
         webCache = webCache.copy(audioOnly = next)
         GeckoWebExtensionBridge.sendMediaControlAction(if (next) "TOGGLE_AUDIO_ONLY" else "EXIT_AUDIO_ONLY")
         val cur = _state.value

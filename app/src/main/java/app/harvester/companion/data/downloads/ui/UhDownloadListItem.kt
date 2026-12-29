@@ -65,10 +65,13 @@ fun UhDownloadListItem(
     onPauseClick: () -> Unit,
     onResumeClick: () -> Unit,
     onRetryClick: () -> Unit,
-    onDeleteClick: () -> Unit,
+    onDeleteClick: (isSwipe: Boolean) -> Unit,
+    onOpenWithClick: () -> Unit,
+    onCopyUrlClick: () -> Unit,
     onShareUrlClick: () -> Unit,
     onShareFileClick: () -> Unit,
     onRenameClick: () -> Unit,
+    onDetailsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showMenu by remember { mutableStateOf(false) }
@@ -87,7 +90,8 @@ fun UhDownloadListItem(
 
     LaunchedEffect(dismissState.currentValue) {
         if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-            onDeleteClick()
+            onDeleteClick(true)
+            runCatching { dismissState.snapTo(SwipeToDismissBoxValue.Settled) }
         }
     }
 
@@ -284,36 +288,99 @@ fun UhDownloadListItem(
                             shape = RoundedCornerShape(16.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
-                            if (fileItem.status is UhFileItem.Status.Completed) {
-                                key("share_url") {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_LINK_24), null, modifier = Modifier.size(18.dp)) },
-                                        text = { Text(stringResource(R.string.download_share_url)) },
-                                        onClick = { showMenu = false; onShareUrlClick() }
-                                    )
+                            when (fileItem.status) {
+                                is UhFileItem.Status.Completed -> {
+                                    key("open_with") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_OPEN_IN_APP_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text("Open with") },
+                                            onClick = { showMenu = false; onOpenWithClick() }
+                                        )
+                                    }
+                                    key("copy_link") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text("Copy link") },
+                                            onClick = { showMenu = false; onCopyUrlClick() }
+                                        )
+                                    }
+                                    key("share_url") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_LINK_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text(stringResource(R.string.download_share_url)) },
+                                            onClick = { showMenu = false; onShareUrlClick() }
+                                        )
+                                    }
+                                    key("share_file") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_SHARE_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text(stringResource(R.string.download_share_file)) },
+                                            onClick = { showMenu = false; onShareFileClick() }
+                                        )
+                                    }
+                                    key("rename") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_EDIT_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text(stringResource(R.string.download_rename_file)) },
+                                            onClick = { showMenu = false; onRenameClick() }
+                                        )
+                                    }
                                 }
-                                key("share_file") {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_SHARE_24), null, modifier = Modifier.size(18.dp)) },
-                                        text = { Text(stringResource(R.string.download_share_file)) },
-                                        onClick = { showMenu = false; onShareFileClick() }
-                                    )
+                                else -> {
+                                    when (fileItem.status) {
+                                        is UhFileItem.Status.Downloading,
+                                        is UhFileItem.Status.Initiated -> {
+                                            key("pause_item") {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_PAUSE_24), null, modifier = Modifier.size(18.dp)) },
+                                                    text = { Text(stringResource(R.string.download_pause_action)) },
+                                                    onClick = { showMenu = false; onPauseClick() }
+                                                )
+                                            }
+                                        }
+                                        is UhFileItem.Status.Paused,
+                                        is UhFileItem.Status.WaitingForNetwork -> {
+                                            key("resume_item") {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_PLAY_24), null, modifier = Modifier.size(18.dp)) },
+                                                    text = { Text(stringResource(R.string.download_resume_action)) },
+                                                    onClick = { showMenu = false; onResumeClick() }
+                                                )
+                                            }
+                                        }
+                                        is UhFileItem.Status.Failed -> {
+                                            key("retry_item") {
+                                                DropdownMenuItem(
+                                                    leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_RETRY_24), null, modifier = Modifier.size(18.dp)) },
+                                                    text = { Text(stringResource(R.string.download_retry_action)) },
+                                                    onClick = { showMenu = false; onRetryClick() }
+                                                )
+                                            }
+                                        }
+                                        else -> {}
+                                    }
+                                    key("copy_link_active") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_COPY_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text("Copy link") },
+                                            onClick = { showMenu = false; onCopyUrlClick() }
+                                        )
+                                    }
+                                    key("share_url_not_completed") {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_LINK_24), null, modifier = Modifier.size(18.dp)) },
+                                            text = { Text(stringResource(R.string.download_share_url)) },
+                                            onClick = { showMenu = false; onShareUrlClick() }
+                                        )
+                                    }
                                 }
-                                key("rename") {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_EDIT_24), null, modifier = Modifier.size(18.dp)) },
-                                        text = { Text(stringResource(R.string.download_rename_file)) },
-                                        onClick = { showMenu = false; onRenameClick() }
-                                    )
-                                }
-                            } else {
-                                key("share_url_not_completed") {
-                                    DropdownMenuItem(
-                                        leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_LINK_24), null, modifier = Modifier.size(18.dp)) },
-                                        text = { Text(stringResource(R.string.download_share_url)) },
-                                        onClick = { showMenu = false; onShareUrlClick() }
-                                    )
-                                }
+                            }
+                            key("details") {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(uhIconPainter(UhIconId.UH_IC_INFO_24), null, modifier = Modifier.size(18.dp)) },
+                                    text = { Text("File details") },
+                                    onClick = { showMenu = false; onDetailsClick() }
+                                )
                             }
                             key("delete") {
                                 DropdownMenuItem(
@@ -321,12 +388,12 @@ fun UhDownloadListItem(
                                         Icon(
                                             uhIconPainter(UhIconId.UH_IC_DELETE_24),
                                             null,
-                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     },
-                                    text = { Text(stringResource(R.string.download_delete_item), color = MaterialTheme.colorScheme.onSurface) },
-                                    onClick = { showMenu = false; onDeleteClick() }
+                                    text = { Text(stringResource(R.string.download_delete_item), color = MaterialTheme.colorScheme.error) },
+                                    onClick = { showMenu = false; onDeleteClick(false) }
                                 )
                             }
                         }

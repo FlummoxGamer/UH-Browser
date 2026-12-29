@@ -118,6 +118,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val isImmersiveFullscreen: StateFlow<Boolean> get() = toolbarMotion.isImmersiveFullscreen
     val chromeExtraDp: StateFlow<BrowserChromeExtraDp> get() = toolbarMotion.chromeExtraDp
 
+    private val _surfaceTranslationYPx = MutableStateFlow(0f)
+    val surfaceTranslationYPx: StateFlow<Float> = _surfaceTranslationYPx.asStateFlow()
+
+    internal fun setSurfaceTranslationYPx(y: Float) {
+        if (kotlin.math.abs(_surfaceTranslationYPx.value - y) > 0.25f) {
+            _surfaceTranslationYPx.value = y
+        }
+    }
+
     private val _capturePreviewSignal = MutableSharedFlow<(() -> Unit)?>(extraBufferCapacity = 4)
     val capturePreviewSignal: SharedFlow<(() -> Unit)?> = _capturePreviewSignal.asSharedFlow()
 

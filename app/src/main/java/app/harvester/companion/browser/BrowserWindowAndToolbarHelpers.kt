@@ -127,6 +127,7 @@ internal object BrowserDynamicToolbarHelper {
 
         if (inFullscreen || !isAutoHide || totalBarPx <= 0) {
             setTranslationIfChanged(sr, 0f)
+            viewModel.setSurfaceTranslationYPx(0f)
             applyGeckoMetricsDeduped(ev, maxHeight = 0, verticalClipping = 0)
             return
         }
@@ -147,11 +148,13 @@ internal object BrowserDynamicToolbarHelper {
 
         if (isBottom) {
             setTranslationIfChanged(sr, 0f)
+            viewModel.setSurfaceTranslationYPx(0f)
             applyGeckoMetricsDeduped(ev, maxHeight = totalBarPx, verticalClipping = -hiddenPx)
         } else {
             // Top auto-hide: GPU-translate the surface downward by visiblePx while keeping
             // fixed-bottom elements anchored at screen bottom via matching negative clipping.
             setTranslationIfChanged(sr, visiblePx.toFloat())
+            viewModel.setSurfaceTranslationYPx(visiblePx.toFloat())
             applyGeckoMetricsDeduped(ev, maxHeight = totalBarPx, verticalClipping = -hiddenPx)
         }
     }

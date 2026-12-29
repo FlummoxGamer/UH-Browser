@@ -66,8 +66,8 @@ data class SubtitleCueItem(
 )
 
 data class PlayerSubtitleConfig(
-    val fontScalePercent: Int = 100,
-    val bgStyle: String = "none", // "none" | "shadow" | "pill" | "solid"
+    val fontScalePercent: Int = 125,
+    val bgStyle: String = "shadow", // "none" | "shadow" | "pill" | "solid"
     val textColor: String = "white", // "white" | "yellow" | "cyan" | "green"
     val bottomOffsetPercent: Int = 8, // 0..35
     val offsetMs: Long = 0L,

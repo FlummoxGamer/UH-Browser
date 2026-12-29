@@ -110,7 +110,7 @@ internal fun UhWebSubtitleStyleSheet(
                     .fillMaxSize()
                     .background(scheme.scrim.copy(alpha = 0.42f))
                     .safeDrawingPadding()
-                    .padding(16.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
                     .clickable(onClick = onDismiss),
             ) {
                 Surface(
@@ -122,9 +122,9 @@ internal fun UhWebSubtitleStyleSheet(
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .fillMaxWidth(0.86f)
-                        .widthIn(min = 520.dp, max = 690.dp)
-                        .fillMaxHeight(0.90f)
+                        .fillMaxWidth(0.84f)
+                        .widthIn(min = 500.dp, max = 660.dp)
+                        .fillMaxHeight(0.94f)
                         .clickable(enabled = false) {},
                 ) {
                     WebSubtitleSheetContent(
@@ -168,8 +168,7 @@ private fun WebSubtitleSheetContent(
     val host = remember(pageUrl) { UhWebVideoPrefs.normalizeHost(pageUrl) }
     val activeSubTrack = media.subtitles.firstOrNull { it.active }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // Portrait: 0 = Tracks, 1 = Sync, 2 = Style
-    var landscapeRightTab by remember { mutableIntStateOf(0) } // Landscape right col: 0 = Style, 1 = Sync
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Sync, 2 = Style
     var trackQuery by remember { mutableStateOf("") }
     var syncStepMs by remember { mutableIntStateOf(100) }
 
@@ -177,13 +176,13 @@ private fun WebSubtitleSheetContent(
         mutableStateOf(SettingsPrefs.getBool(context, SettingsPrefs.K_WEB_SUB_OVERRIDE_ENABLED, false))
     }
     var fontScale by remember {
-        mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 100).coerceIn(70, 200))
+        mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 125).coerceIn(70, 200))
     }
     var textColor by remember {
         mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_WEB_SUB_TEXT_COLOR, "white"))
     }
     var bgStyle by remember {
-        mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_WEB_SUB_BG_STYLE, "pill"))
+        mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_WEB_SUB_BG_STYLE, "shadow"))
     }
     var bottomOffset by remember {
         mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8).coerceIn(0, 35))
@@ -210,13 +209,13 @@ private fun WebSubtitleSheetContent(
     }
 
     fun resetAllPreferences() {
-        fontScale = 100
+        fontScale = 125
         textColor = "white"
-        bgStyle = "pill"
+        bgStyle = "shadow"
         bottomOffset = 8
-        SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 100)
+        SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 125)
         SettingsPrefs.setString(context, SettingsPrefs.K_WEB_SUB_TEXT_COLOR, "white")
-        SettingsPrefs.setString(context, SettingsPrefs.K_WEB_SUB_BG_STYLE, "pill")
+        SettingsPrefs.setString(context, SettingsPrefs.K_WEB_SUB_BG_STYLE, "shadow")
         SettingsPrefs.setInt(context, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8)
         updateDelay(0)
         GeckoWebExtensionBridge.pushWebSubtitleStyleConfig(context)
@@ -325,170 +324,79 @@ private fun WebSubtitleSheetContent(
             }
         }
 
-        if (isLandscape) {
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
-            Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(if (isLandscape) 8.dp else 12.dp))
 
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = scheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(if (isLandscape) 3.dp else 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                // Left column: Tracks list (full available height, zero cramped scrolling)
-                Column(
-                    modifier = Modifier
-                        .weight(0.44f)
-                        .fillMaxHeight(),
-                ) {
-                    Text(
-                        text = "TRACKS",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        SubtitleTracksTab(
-                            tracks = media.subtitles,
-                            activeTrack = activeSubTrack,
-                            query = trackQuery,
-                            onQueryChange = { trackQuery = it },
-                            onSelectTrack = { idx -> UhMediaController.selectSubtitleTrack(idx) },
-                            fillHeight = true,
-                        )
-                    }
-                }
+                SubtitleTabButton("Tracks", selectedTab == 0, Modifier.weight(1f)) { selectedTab = 0 }
+                SubtitleTabButton("Sync", selectedTab == 1, Modifier.weight(1f)) { selectedTab = 1 }
+                SubtitleTabButton("Style", selectedTab == 2, Modifier.weight(1f)) { selectedTab = 2 }
+            }
+        }
 
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(scheme.outlineVariant.copy(alpha = 0.4f)),
+        Spacer(Modifier.height(if (isLandscape) 8.dp else 12.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isLandscape) Modifier.weight(1f) else Modifier.heightIn(max = 420.dp)),
+        ) {
+            when (selectedTab) {
+                0 -> SubtitleTracksTab(
+                    tracks = media.subtitles,
+                    activeTrack = activeSubTrack,
+                    query = trackQuery,
+                    onQueryChange = { trackQuery = it },
+                    onSelectTrack = { idx -> UhMediaController.selectSubtitleTrack(idx) },
+                    fillHeight = isLandscape,
                 )
-
-                // Right column: Style & Timing Sync controls side-by-side with tracks
-                Column(
-                    modifier = Modifier
-                        .weight(0.56f)
-                        .fillMaxHeight(),
+                1 -> Column(
+                    modifier = if (isLandscape) Modifier.fillMaxSize() else Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = scheme.surfaceContainerHighest,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            SubtitleTabButton("Style", landscapeRightTab == 0, Modifier.weight(1f)) { landscapeRightTab = 0 }
-                            SubtitleTabButton("Timing Sync", landscapeRightTab == 1, Modifier.weight(1f)) { landscapeRightTab = 1 }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        if (landscapeRightTab == 0) {
-                            SubtitleStylePanel(
-                                host = host,
-                                isPrivate = isPrivate,
-                                globalOverride = globalOverride,
-                                styleActiveHere = styleActiveHere,
-                                fontScale = fontScale,
-                                textColor = textColor,
-                                bgStyle = bgStyle,
-                                bottomOffset = bottomOffset,
-                                compact = true,
-                                onToggleSiteOverride = onToggleSite,
-                                onToggleGlobalOverride = onToggleGlobal,
-                                onFontScaleChange = onScaleChange,
-                                onTextColorChange = onColorChange,
-                                onBgStyleChange = onBgChange,
-                                onBottomOffsetChange = onOffsetChange,
-                            )
-                        } else {
-                            SubtitleSyncStepperPanel(
-                                delayMs = delayMs,
-                                stepMs = syncStepMs,
-                                onStepSizeChange = { syncStepMs = it },
-                                onStep = { delta -> updateDelay(delayMs + delta) },
-                                onReset = { updateDelay(0) },
-                                onSliderChange = { updateDelay(it) },
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            Spacer(Modifier.height(12.dp))
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = scheme.surfaceContainerHighest,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SubtitleTabButton("Tracks", selectedTab == 0, Modifier.weight(1f)) { selectedTab = 0 }
-                    SubtitleTabButton("Sync", selectedTab == 1, Modifier.weight(1f)) { selectedTab = 1 }
-                    SubtitleTabButton("Style", selectedTab == 2, Modifier.weight(1f)) { selectedTab = 2 }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                when (selectedTab) {
-                    0 -> SubtitleTracksTab(
-                        tracks = media.subtitles,
-                        activeTrack = activeSubTrack,
-                        query = trackQuery,
-                        onQueryChange = { trackQuery = it },
-                        onSelectTrack = { idx -> UhMediaController.selectSubtitleTrack(idx) },
-                        fillHeight = false,
+                    SubtitleSyncStepperPanel(
+                        delayMs = delayMs,
+                        stepMs = syncStepMs,
+                        compact = isLandscape,
+                        onStepSizeChange = { syncStepMs = it },
+                        onStep = { delta -> updateDelay(delayMs + delta) },
+                        onReset = { updateDelay(0) },
+                        onSliderChange = { updateDelay(it) },
                     )
-                    1 -> Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                        SubtitleSyncStepperPanel(
-                            delayMs = delayMs,
-                            stepMs = syncStepMs,
-                            onStepSizeChange = { syncStepMs = it },
-                            onStep = { delta -> updateDelay(delayMs + delta) },
-                            onReset = { updateDelay(0) },
-                            onSliderChange = { updateDelay(it) },
-                        )
-                    }
-                    else -> Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                        SubtitleStylePanel(
-                            host = host,
-                            isPrivate = isPrivate,
-                            globalOverride = globalOverride,
-                            styleActiveHere = styleActiveHere,
-                            fontScale = fontScale,
-                            textColor = textColor,
-                            bgStyle = bgStyle,
-                            bottomOffset = bottomOffset,
-                            compact = false,
-                            onToggleSiteOverride = onToggleSite,
-                            onToggleGlobalOverride = onToggleGlobal,
-                            onFontScaleChange = onScaleChange,
-                            onTextColorChange = onColorChange,
-                            onBgStyleChange = onBgChange,
-                            onBottomOffsetChange = onOffsetChange,
-                        )
-                    }
+                }
+                else -> Column(
+                    modifier = if (isLandscape) Modifier.fillMaxSize() else Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                ) {
+                    SubtitleStylePanel(
+                        host = host,
+                        isPrivate = isPrivate,
+                        globalOverride = globalOverride,
+                        styleActiveHere = styleActiveHere,
+                        fontScale = fontScale,
+                        textColor = textColor,
+                        bgStyle = bgStyle,
+                        bottomOffset = bottomOffset,
+                        compact = isLandscape,
+                        onToggleSiteOverride = onToggleSite,
+                        onToggleGlobalOverride = onToggleGlobal,
+                        onFontScaleChange = onScaleChange,
+                        onTextColorChange = onColorChange,
+                        onBgStyleChange = onBgChange,
+                        onBottomOffsetChange = onOffsetChange,
+                    )
                 }
             }
+        }
 
+        if (!isLandscape) {
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
             Spacer(Modifier.height(8.dp))
@@ -694,6 +602,7 @@ private fun SubtitleTrackRow(
 private fun SubtitleSyncStepperPanel(
     delayMs: Int,
     stepMs: Int,
+    compact: Boolean = false,
     onStepSizeChange: (Int) -> Unit,
     onStep: (Int) -> Unit,
     onReset: () -> Unit,
@@ -703,11 +612,11 @@ private fun SubtitleSyncStepperPanel(
     val secFormatted = String.format(Locale.US, "%+.2f s", delayMs / 1000f)
 
     Text(
-        text = "Adjust subtitle timing if captions appear too early or too late. Hold - or + to step continuously.",
+        text = if (compact) "Hold - or + to step continuously." else "Adjust subtitle timing if captions appear too early or too late. Hold - or + to step continuously.",
         style = MaterialTheme.typography.bodySmall,
         color = scheme.onSurfaceVariant,
     )
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -716,7 +625,7 @@ private fun SubtitleSyncStepperPanel(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = if (compact) 8.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -724,7 +633,7 @@ private fun SubtitleSyncStepperPanel(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = if (delayMs == 0) "0.00 s" else secFormatted,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = scheme.onSurface,
                 )
@@ -742,7 +651,7 @@ private fun SubtitleSyncStepperPanel(
         }
     }
 
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -757,7 +666,7 @@ private fun SubtitleSyncStepperPanel(
             Text("Reset", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
-    Spacer(Modifier.height(6.dp))
+    Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(50, 100, 250, 500).forEach { size ->
             SubtitleChoiceChip(
@@ -769,7 +678,7 @@ private fun SubtitleSyncStepperPanel(
         }
     }
 
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
     Slider(
         value = delayMs.toFloat(),
         onValueChange = { raw ->
@@ -848,125 +757,161 @@ private fun SubtitleStylePanel(
 ) {
     val scheme = MaterialTheme.colorScheme
 
-    if (!isPrivate && host.isNotBlank()) {
+    @Composable
+    fun OverrideSwitchesAndPreview(previewHeightDp: Int) {
+        if (!isPrivate && host.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Override subtitles on $host",
+                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!compact) {
+                        Text(
+                            text = "Lightweight style rules for this site only",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(checked = styleActiveHere, onCheckedChange = onToggleSiteOverride)
+            }
+            Spacer(Modifier.height(if (compact) 2.dp else 8.dp))
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = "Override subtitles on $host",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "Apply on all websites by default",
+                    style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (!compact) {
                     Text(
-                        text = "Lightweight style rules for this site only",
+                        text = "Off by default to keep players fast and smooth",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
                 }
             }
-            Switch(checked = styleActiveHere, onCheckedChange = onToggleSiteOverride)
+            Switch(checked = globalOverride, onCheckedChange = onToggleGlobalOverride)
         }
-        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-    }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(
-                text = "Apply on all websites by default",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = scheme.onSurface,
-            )
-            if (!compact) {
-                Text(
-                    text = "Off by default to keep players fast and smooth",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant,
+        Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(previewHeightDp.dp)
+                    .background(Brush.verticalGradient(listOf(scheme.scrim.copy(alpha = 0.72f), scheme.scrim.copy(alpha = 0.90f)))),
+            ) {
+                SubtitleOverlayText(
+                    text = if (!styleActiveHere) "Site original subtitle style" else "Custom subtitle preview",
+                    config = PlayerSubtitleConfig(
+                        fontScalePercent = if (!styleActiveHere) 125 else fontScale,
+                        bgStyle = if (!styleActiveHere) "shadow" else bgStyle,
+                        textColor = if (!styleActiveHere) "white" else textColor,
+                        bottomOffsetPercent = if (!styleActiveHere) 8 else bottomOffset,
+                    ),
+                    inPip = false,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 10.dp, vertical = (4 + (bottomOffset * 0.35f).roundToInt()).dp),
                 )
             }
         }
-        Switch(checked = globalOverride, onCheckedChange = onToggleGlobalOverride)
     }
 
-    Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (compact) 62.dp else 80.dp)
-                .background(Brush.verticalGradient(listOf(scheme.scrim.copy(alpha = 0.72f), scheme.scrim.copy(alpha = 0.90f)))),
-        ) {
-            SubtitleOverlayText(
-                text = if (!styleActiveHere) "Site original subtitle style" else "Custom subtitle preview",
-                config = PlayerSubtitleConfig(
-                    fontScalePercent = if (!styleActiveHere) 100 else fontScale,
-                    bgStyle = if (!styleActiveHere) "pill" else bgStyle,
-                    textColor = if (!styleActiveHere) "white" else textColor,
-                    bottomOffsetPercent = if (!styleActiveHere) 8 else bottomOffset,
-                ),
-                inPip = false,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 10.dp, vertical = (4 + (bottomOffset * 0.35f).roundToInt()).dp),
+    @Composable
+    fun StyleSlidersAndChips(tight: Boolean) {
+        Column(modifier = Modifier.alpha(if (styleActiveHere) 1f else 0.5f)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("FONT SIZE", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("$fontScale%", color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value = fontScale.toFloat(),
+                enabled = styleActiveHere,
+                onValueChange = { onFontScaleChange((it.roundToInt() / 5 * 5).coerceIn(70, 200)) },
+                valueRange = 70f..200f,
+                modifier = if (tight) Modifier.height(28.dp) else Modifier,
+            )
+
+            Spacer(Modifier.height(if (tight) 4.dp else 4.dp))
+            Text("TEXT COLOR", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(if (tight) 3.dp else 5.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("white" to "White", "yellow" to "Yellow", "cyan" to "Cyan", "green" to "Green").forEach { (id, lbl) ->
+                    SubtitleChoiceChip(lbl, textColor == id, styleActiveHere) { onTextColorChange(id) }
+                }
+            }
+
+            Spacer(Modifier.height(if (tight) 6.dp else 12.dp))
+            Text("BACKGROUND STYLE", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(if (tight) 3.dp else 5.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("none" to "None", "shadow" to "Shadow", "pill" to "Soft Pill", "solid" to "Solid Bar").forEach { (id, lbl) ->
+                    SubtitleChoiceChip(lbl, bgStyle == id, styleActiveHere) { onBgStyleChange(id) }
+                }
+            }
+
+            Spacer(Modifier.height(if (tight) 6.dp else 12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("BOTTOM POSITION", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("$bottomOffset%", color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slider(
+                value = bottomOffset.toFloat(),
+                enabled = styleActiveHere,
+                onValueChange = { onBottomOffsetChange(it.roundToInt().coerceIn(0, 35)) },
+                valueRange = 0f..35f,
+                modifier = if (tight) Modifier.height(28.dp) else Modifier,
             )
         }
     }
 
-    Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
-    Column(modifier = Modifier.alpha(if (styleActiveHere) 1f else 0.5f)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("FONT SIZE", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text("$fontScale%", color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Slider(
-            value = fontScale.toFloat(),
-            enabled = styleActiveHere,
-            onValueChange = { onFontScaleChange((it.roundToInt() / 5 * 5).coerceIn(70, 200)) },
-            valueRange = 70f..200f,
-        )
-
-        Spacer(Modifier.height(4.dp))
-        Text("TEXT COLOR", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(5.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("white" to "White", "yellow" to "Yellow", "cyan" to "Cyan", "green" to "Green").forEach { (id, lbl) ->
-                SubtitleChoiceChip(lbl, textColor == id, styleActiveHere) { onTextColorChange(id) }
+    if (compact) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(0.44f)) {
+                OverrideSwitchesAndPreview(previewHeightDp = 76)
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(scheme.outlineVariant.copy(alpha = 0.38f)),
+            )
+            Column(modifier = Modifier.weight(0.56f)) {
+                StyleSlidersAndChips(tight = true)
             }
         }
-
-        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-        Text("BACKGROUND STYLE", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(5.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("none" to "None", "shadow" to "Shadow", "pill" to "Soft Pill", "solid" to "Solid Bar").forEach { (id, lbl) ->
-                SubtitleChoiceChip(lbl, bgStyle == id, styleActiveHere) { onBgStyleChange(id) }
-            }
-        }
-
-        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("BOTTOM POSITION", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text("$bottomOffset%", color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Slider(
-            value = bottomOffset.toFloat(),
-            enabled = styleActiveHere,
-            onValueChange = { onBottomOffsetChange(it.roundToInt().coerceIn(0, 35)) },
-            valueRange = 0f..35f,
-        )
+    } else {
+        OverrideSwitchesAndPreview(previewHeightDp = 80)
+        Spacer(Modifier.height(14.dp))
+        StyleSlidersAndChips(tight = false)
     }
 }
 

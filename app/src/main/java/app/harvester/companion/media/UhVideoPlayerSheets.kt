@@ -385,6 +385,7 @@ fun SubtitleOverlayText(
     inPip: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    if (text.isBlank()) return
     val baseSp = if (inPip) 11f else 16f
     val fontSizeSp = (baseSp * (config.fontScalePercent.coerceIn(60, 200) / 100f)).sp
     val textColor = when (config.textColor) {

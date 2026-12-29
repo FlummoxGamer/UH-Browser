@@ -44,6 +44,7 @@ sealed interface UhRoute {
     ) : UhRoute
     data object Downloads : UhRoute
     data object DownloadSettings : UhRoute
+    data class MediaDownloader(val initialUrl: String? = null) : UhRoute
     data object History : UhRoute
     data object Bookmarks : UhRoute
 }
@@ -101,7 +102,7 @@ class UhAppRouter {
             return
         }
         val stack = _backStack.value
-        if (stack.lastOrNull()?.let { it::class == route::class } == true) return
+        if (stack.lastOrNull() == route) return
         val deduplicated = stack.filterNot { it::class == route::class }
         _backStack.value = deduplicated + route
     }
@@ -368,6 +369,7 @@ internal class HomeActivityNavHelper(
 
             is UhRoute.Downloads,
             is UhRoute.DownloadSettings,
+            is UhRoute.MediaDownloader,
             is UhRoute.History,
             is UhRoute.Bookmarks,
             -> {
@@ -572,6 +574,7 @@ internal class HomeBackNavigator(
 
                     is UhRoute.Downloads,
                     is UhRoute.DownloadSettings,
+                    is UhRoute.MediaDownloader,
                     is UhRoute.History,
                     is UhRoute.Bookmarks,
                     -> {
@@ -623,6 +626,7 @@ internal object HomeStartupController {
     fun hasDirectActionIntent(intent: Intent?): Boolean {
         if (intent == null) return false
         if (!intent.getStringExtra(HomeActivity.EXTRA_SELECT_TAB_ID).isNullOrBlank()) return true
+        if (!app.harvester.companion.HomeIntentRouter.extractSharedHttpUrl(intent).isNullOrBlank()) return true
         val url = intent.data?.toString()?.trim() ?: return false
         return url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true)

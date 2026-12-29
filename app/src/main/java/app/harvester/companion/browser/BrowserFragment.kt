@@ -257,6 +257,7 @@ class BrowserFragment : Fragment() {
                         pendingUrlFlow = viewModel.pendingUrl,
                         isEditingFlow = viewModel.isEditing,
                         isInPipModeFlow = viewModel.isInPipMode,
+                        surfaceTranslationYPxFlow = viewModel.surfaceTranslationYPx,
                         onBeforeNavigation = {
                             compositor.applyClearColor(
                                 components.store.state.selectedTab,

@@ -43,6 +43,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.harvester.companion.R
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import app.harvester.companion.core.downloads.DownloadLocationResolver
+import app.harvester.companion.core.downloads.UhDefaultFileSizeFormatter
+import app.harvester.companion.core.downloads.UhDownloadFileRouter
 import app.harvester.companion.data.downloads.UhDownloadUIAction
 import app.harvester.companion.data.downloads.UhDownloadUIState
 import app.harvester.companion.data.downloads.UhDownloadUIStore
@@ -54,12 +67,15 @@ import app.harvester.companion.data.downloads.ui.components.UhDownloadSearchBar
 import app.harvester.companion.settings.components.UhWindowHeader
 import app.harvester.companion.theme.UHTheme
 import app.harvester.companion.theme.UhIconId
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UhDownloadScreen(
     downloadsStore: UhDownloadUIStore,
     onItemClick: (UhFileItem) -> Unit,
+    onMediaDownloaderClick: () -> Unit = {},
     onSettingsClick: () -> Unit,
     onBackClick: () -> Unit
 ) {
@@ -91,13 +107,36 @@ fun UhDownloadScreen(
     UHTheme {
         when (val dialog = uiState.dialogState) {
             is UhDownloadUIState.DialogState.DeleteConfirmation -> {
+                var alsoDeleteFile by remember(dialog) { mutableStateOf(true) }
                 AlertDialog(
                     onDismissRequest = { downloadsStore.dispatch(UhDownloadUIAction.DismissDeleteDialog) },
                     title = { Text(pluralStringResource(R.plurals.downloads_delete_dialog_title, dialog.items.size, dialog.items.size)) },
-                    text = { Text(stringResource(R.string.download_delete_multi_select_dialog_confirmation)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirmation))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { alsoDeleteFile = !alsoDeleteFile }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = alsoDeleteFile,
+                                    onCheckedChange = { alsoDeleteFile = it }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Also delete file from device",
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    },
                     confirmButton = {
-                        TextButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.AddPendingDeletionSet(dialog.items, true)) }) {
-                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.onSurface)
+                        TextButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.AddPendingDeletionSet(dialog.items, alsoDeleteFile)) }) {
+                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.error)
                         }
                     },
                     dismissButton = {
@@ -109,13 +148,44 @@ fun UhDownloadScreen(
                 )
             }
             is UhDownloadUIState.DialogState.MultiSelectDeleteConfirmation -> {
+                val ctx = LocalContext.current
+                val defaultDeleteFiles = remember(dialog) {
+                    app.harvester.companion.SettingsPrefs.getString(
+                        ctx,
+                        app.harvester.companion.SettingsPrefs.K_DELETE_BEHAVIOR,
+                        "ask",
+                    ) != "history"
+                }
+                var alsoDeleteFiles by remember(dialog) { mutableStateOf(defaultDeleteFiles) }
                 AlertDialog(
                     onDismissRequest = { downloadsStore.dispatch(UhDownloadUIAction.DismissDeleteDialog) },
                     title = { Text(pluralStringResource(R.plurals.downloads_delete_dialog_title, dialog.items.size, dialog.items.size)) },
-                    text = { Text(stringResource(R.string.download_delete_multi_select_dialog_confirmation)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirmation))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { alsoDeleteFiles = !alsoDeleteFiles }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = alsoDeleteFiles,
+                                    onCheckedChange = { alsoDeleteFiles = it }
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Also delete files from device",
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    },
                     confirmButton = {
-                        TextButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.ConfirmMultiSelectDelete(dialog.items)) }) {
-                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.onSurface)
+                        TextButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.ConfirmMultiSelectDelete(dialog.items, removeFromDisk = alsoDeleteFiles)) }) {
+                            Text(stringResource(R.string.download_delete_multi_select_dialog_confirm), color = MaterialTheme.colorScheme.error)
                         }
                     },
                     dismissButton = {
@@ -135,6 +205,21 @@ fun UhDownloadScreen(
                 originalName = renameTarget.fileName ?: "download",
                 onDismiss = { downloadsStore.dispatch(UhDownloadUIAction.RenameFileDismissed) },
                 onConfirm = { newName -> downloadsStore.dispatch(UhDownloadUIAction.RenameFileConfirmed(renameTarget, newName)) }
+            )
+        }
+
+        val detailsTarget = uiState.detailsItem
+        if (detailsTarget != null) {
+            DownloadFileDetailsDialog(
+                item = detailsTarget,
+                onDismiss = { downloadsStore.dispatch(UhDownloadUIAction.DismissDetailsDialog) },
+                onCopyLink = {
+                    downloadsStore.dispatch(UhDownloadUIAction.CopyUrlClicked(detailsTarget.url, detailsTarget.referrerUrl))
+                },
+                onOpenWith = {
+                    downloadsStore.dispatch(UhDownloadUIAction.DismissDetailsDialog)
+                    downloadsStore.dispatch(UhDownloadUIAction.OpenWithClicked(detailsTarget))
+                }
             )
         }
 
@@ -184,6 +269,13 @@ fun UhDownloadScreen(
                             onBack = onBackClick,
                             backContentDescription = stringResource(R.string.download_navigate_back_description),
                             actions = {
+                                IconButton(onClick = onMediaDownloaderClick) {
+                                    Icon(
+                                        painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24),
+                                        contentDescription = "Media Downloader",
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                                 if (uiState.isSearchIconVisible) {
                                     IconButton(onClick = { downloadsStore.dispatch(UhDownloadUIAction.SearchBarVisibilityRequest) }) {
                                         Icon(
@@ -291,10 +383,13 @@ fun UhDownloadScreen(
                                             onPauseClick = { downloadsStore.dispatch(UhDownloadUIAction.PauseDownload(item.id)) },
                                             onResumeClick = { downloadsStore.dispatch(UhDownloadUIAction.ResumeDownload(item.id)) },
                                             onRetryClick = { downloadsStore.dispatch(UhDownloadUIAction.RetryDownload(item.id)) },
-                                            onDeleteClick = { downloadsStore.dispatch(UhDownloadUIAction.RequestDelete(item)) },
-                                            onShareUrlClick = { downloadsStore.dispatch(UhDownloadUIAction.ShareUrlClicked(item.url)) },
+                                            onDeleteClick = { isSwipe -> downloadsStore.dispatch(UhDownloadUIAction.RequestDelete(item, isSwipe = isSwipe)) },
+                                            onOpenWithClick = { downloadsStore.dispatch(UhDownloadUIAction.OpenWithClicked(item)) },
+                                            onCopyUrlClick = { downloadsStore.dispatch(UhDownloadUIAction.CopyUrlClicked(item.url, item.referrerUrl)) },
+                                            onShareUrlClick = { downloadsStore.dispatch(UhDownloadUIAction.ShareUrlClicked(item.url, item.referrerUrl)) },
                                             onShareFileClick = { downloadsStore.dispatch(UhDownloadUIAction.ShareFileClicked(item.directoryPath, item.fileName, item.contentType)) },
-                                            onRenameClick = { downloadsStore.dispatch(UhDownloadUIAction.RenameFileClicked(item)) }
+                                            onRenameClick = { downloadsStore.dispatch(UhDownloadUIAction.RenameFileClicked(item)) },
+                                            onDetailsClick = { downloadsStore.dispatch(UhDownloadUIAction.ShowDetailsClicked(item)) }
                                         )
                                     }
                                 }
@@ -348,6 +443,100 @@ private fun EmptyDownloadsView(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
             textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun DownloadFileDetailsDialog(
+    item: UhFileItem,
+    onDismiss: () -> Unit,
+    onCopyLink: () -> Unit,
+    onOpenWith: () -> Unit,
+) {
+    val context = LocalContext.current
+    val formatter = remember(context) { UhDefaultFileSizeFormatter(context) }
+    val statusText = when (item.status) {
+        is UhFileItem.Status.Completed -> "Completed"
+        is UhFileItem.Status.Downloading -> "Downloading"
+        is UhFileItem.Status.Initiated -> "Preparing"
+        is UhFileItem.Status.Paused -> "Paused"
+        is UhFileItem.Status.WaitingForNetwork -> "Waiting for network"
+        is UhFileItem.Status.Failed -> "Failed"
+        is UhFileItem.Status.Cancelled -> "Cancelled"
+    }
+    val sizeText = when {
+        item.totalBytes > 0L && item.status !is UhFileItem.Status.Completed ->
+            "${formatter.formatSizeInBytes(item.copiedBytes)} / ${formatter.formatSizeInBytes(item.totalBytes)}"
+        item.totalBytes > 0L -> formatter.formatSizeInBytes(item.totalBytes)
+        item.copiedBytes > 0L -> formatter.formatSizeInBytes(item.copiedBytes)
+        else -> "Unknown"
+    }
+    val resolvedMime = UhDownloadFileRouter.resolveMimeType(item.fileName.orEmpty(), item.contentType)
+    val folderText = if (item.directoryPath.startsWith("content://")) {
+        "Custom folder"
+    } else {
+        item.directoryPath.ifBlank { DownloadLocationResolver.defaultPublicDownloadsPath() }
+    }
+    val dateText = if (item.createdTime > 0L) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(item.createdTime))
+    } else {
+        "Unknown"
+    }
+    val sourceLinkText = item.resolvedSourceUrl.ifBlank { "Unavailable" }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("File details", color = MaterialTheme.colorScheme.onSurface) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DetailRow("Name", item.fileName ?: "download")
+                DetailRow("Status", statusText)
+                DetailRow("Size", sizeText)
+                DetailRow("Type", resolvedMime)
+                DetailRow("Folder", folderText)
+                DetailRow("Added", dateText)
+                DetailRow("Source link", sourceLinkText)
+            }
+        },
+        confirmButton = {
+            if (item.status is UhFileItem.Status.Completed) {
+                TextButton(onClick = onOpenWith) {
+                    Text("Open with", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = MaterialTheme.colorScheme.onSurface)
+            }
+        },
+        dismissButton = {
+            if (item.resolvedSourceUrl.isNotBlank()) {
+                TextButton(onClick = onCopyLink) {
+                    Text("Copy link", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Text(
+            text = value,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            maxLines = 3,
         )
     }
 }

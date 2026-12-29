@@ -115,10 +115,10 @@ class VideoOptionsActivity : AppCompatActivity() {
                     mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_HOLD_BOOST_SPEED, "2.0"))
                 }
                 var subFontScale by remember {
-                    mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(70, 180))
+                    mutableIntStateOf(SettingsPrefs.getInt(context, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 125).coerceIn(70, 180))
                 }
                 var subBgStyle by remember {
-                    mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "none"))
+                    mutableStateOf(SettingsPrefs.getString(context, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "shadow"))
                 }
                 var hiddenToolbarHosts by remember {
                     mutableStateOf(SettingsPrefs.getStringSet(context, SettingsPrefs.K_VIDEO_TOOLBAR_HIDDEN_HOSTS))

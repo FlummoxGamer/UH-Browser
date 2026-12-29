@@ -51,8 +51,8 @@ android {
     //      android-review-checklist, release-regression-guard, and verification-before-completion
     //      plus fresh JS/XML + out-of-tree /tmp/uh-* Kotlin compile verification on EVERY batch
     //      without waiting for the user to ask.
-    versionCode = 284
-    versionName = "3.1.13"
+    versionCode = 286
+    versionName = "3.1.15"
 
     buildConfigField("String", "AMO_BASE_URL", "\"https://addons.mozilla.org\"")
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")

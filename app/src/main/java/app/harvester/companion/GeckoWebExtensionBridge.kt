@@ -456,9 +456,9 @@ object GeckoWebExtensionBridge {
         val targetCtx = (ctx ?: appContext)?.applicationContext ?: return
         val port = activeBridgePort ?: return
         val enabled = SettingsPrefs.getBool(targetCtx, SettingsPrefs.K_WEB_SUB_OVERRIDE_ENABLED, false)
-        val fontScale = SettingsPrefs.getInt(targetCtx, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 100).coerceIn(70, 200)
+        val fontScale = SettingsPrefs.getInt(targetCtx, SettingsPrefs.K_WEB_SUB_FONT_SCALE, 125).coerceIn(70, 200)
         val textColor = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_TEXT_COLOR, "white")
-        val bgStyle = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BG_STYLE, "pill")
+        val bgStyle = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BG_STYLE, "shadow")
         val bottomOffset = SettingsPrefs.getInt(targetCtx, SettingsPrefs.K_WEB_SUB_BOTTOM_OFFSET, 8).coerceIn(0, 35)
         val bypassHosts = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_BYPASS_HOSTS, "")
         val optInHosts = SettingsPrefs.getString(targetCtx, SettingsPrefs.K_WEB_SUB_OPT_IN_HOSTS, "")

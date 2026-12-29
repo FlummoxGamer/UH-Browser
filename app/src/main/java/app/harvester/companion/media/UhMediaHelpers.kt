@@ -104,6 +104,13 @@ internal object UhMediaMetadataHelper {
         }
     }
 
+    fun samePageUrl(a: String, b: String): Boolean {
+        val ca = a.trim().substringBefore('#').trimEnd('/')
+        val cb = b.trim().substringBefore('#').trimEnd('/')
+        if (ca.isBlank() || cb.isBlank()) return false
+        return ca.equals(cb, ignoreCase = true)
+    }
+
     private fun friendlySiteName(url: String): String {
         val host = cleanHost(url)
         if (host.isBlank()) return "Playing Media"
@@ -310,7 +317,8 @@ internal object UhMediaStateReconciler {
         val geckoPaused = ms.playbackState == MediaSession.PlaybackState.PAUSED
         if (!geckoPlaying && !geckoPaused) return null
         val nowMs = System.currentTimeMillis()
-        val webFresh = web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
+        val webMatchesPage = web.pageUrl.isBlank() || pageUrl.isBlank() || UhMediaMetadataHelper.samePageUrl(web.pageUrl, pageUrl)
+        val webFresh = webMatchesPage && web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
         val isPlaying = when {
             optimisticPlayState != null && (nowMs - optimisticAtMs) <= 900L -> optimisticPlayState
             // Always trust engine pause immediately so opening in-app Settings or losing audio focus
@@ -322,14 +330,14 @@ internal object UhMediaStateReconciler {
 
         val rawTitle = UhMediaMetadataHelper.pickCleanTitle(
             ms.metadata?.title,
-            web.title,
+            if (webMatchesPage) web.title else null,
             tab.content.title,
             pageUrl,
         )
         val rawArtist = UhMediaMetadataHelper.pickCleanArtist(
             ms.metadata?.artist,
             ms.metadata?.album,
-            web.artist,
+            if (webMatchesPage) web.artist else null,
             pageUrl,
         )
 
@@ -337,9 +345,9 @@ internal object UhMediaStateReconciler {
             geckoPosSec = ms.positionState.position,
             geckoDurSec = ms.positionState.duration,
             geckoRate = ms.positionState.playbackRate,
-            webPosMs = web.positionMs,
-            webDurMs = web.durationMs,
-            webRate = web.playbackRate,
+            webPosMs = if (webMatchesPage) web.positionMs else 0L,
+            webDurMs = if (webMatchesPage) web.durationMs else 0L,
+            webRate = if (webMatchesPage) web.playbackRate else 1f,
             webFresh = webFresh,
             isPlaying = isPlaying,
         )
@@ -360,51 +368,52 @@ internal object UhMediaStateReconciler {
             }
         }
 
+        val webArtUrl = if (webMatchesPage) web.artworkUrl else ""
         val cachedArt = if (isPrivate) {
             null
         } else {
-            geckoArtworkBitmap ?: UhMediaMetadataHelper.getCachedArtwork(web.artworkUrl)
+            geckoArtworkBitmap ?: UhMediaMetadataHelper.getCachedArtwork(webArtUrl)
         }
 
-        if (!isPrivate && cachedArt == null && web.artworkUrl.isNotBlank()) {
-            onFetchWebArtwork(web.artworkUrl)
+        if (!isPrivate && cachedArt == null && webArtUrl.isNotBlank()) {
+            onFetchWebArtwork(webArtUrl)
         }
 
-        val resolvedStream = if (isPrivate) "" else web.streamUrl
+        val resolvedStream = if (isPrivate || !webMatchesPage) "" else web.streamUrl
         return UhMediaSnapshot(
             tabId = tab.id,
             title = if (isPrivate) "Private Media" else rawTitle,
             artist = if (isPrivate) "Private Browsing" else rawArtist,
             pageUrl = pageUrl,
             streamUrl = resolvedStream,
-            artworkUrl = if (isPrivate) "" else web.artworkUrl,
+            artworkUrl = if (isPrivate) "" else webArtUrl,
             artworkBitmap = cachedArt,
             isPrivate = isPrivate,
             isPlaying = isPlaying,
             isBuffering = webFresh && web.buffering,
             errorMessage = if (webFresh) web.errorMessage else "",
-            hasUserStartedPlayback = isPlaying || web.hasUserStartedPlayback || geckoPlaying,
+            hasUserStartedPlayback = isPlaying || (webMatchesPage && web.hasUserStartedPlayback) || geckoPlaying,
             isMuted = web.muted,
-            audioOnly = web.audioOnly,
+            audioOnly = webMatchesPage && web.audioOnly,
             isScrolling = web.isScrolling,
-            interactedAtMs = web.interactedAtMs,
+            interactedAtMs = if (webMatchesPage) web.interactedAtMs else 0L,
             isActive = true,
             isNativePlayer = false,
-            hasVideo = web.hasVideo || tab.content.fullScreen || ms.fullscreen,
-            videoReady = web.videoReady,
+            hasVideo = (webMatchesPage && web.hasVideo) || tab.content.fullScreen || ms.fullscreen,
+            videoReady = webMatchesPage && web.videoReady,
             isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
             playerControlsVisible = web.playerControlsVisible,
-            videoRect = web.videoRect,
+            videoRect = if (webMatchesPage) web.videoRect else null,
             durationMs = timing.durationMs,
             positionMs = timing.positionMs,
             playbackRate = timing.playbackRate,
             aspectMode = web.aspectMode,
             audioBoostPercent = web.audioBoostPercent,
             audioBoostSupported = web.audioBoostSupported,
-            videoWidth = web.videoWidth,
-            videoHeight = web.videoHeight,
-            subtitles = web.subtitles,
-            audioTracks = web.audioTracks,
+            videoWidth = if (webMatchesPage) web.videoWidth else 0,
+            videoHeight = if (webMatchesPage) web.videoHeight else 0,
+            subtitles = if (webMatchesPage) web.subtitles else emptyList(),
+            audioTracks = if (webMatchesPage) web.audioTracks else emptyList(),
             detectedStreams = if (isPrivate) emptyList() else detectedStreams,
             detectedSubtitles = if (isPrivate) emptyList() else detectedSubtitles,
             updatedAtMs = nowMs,

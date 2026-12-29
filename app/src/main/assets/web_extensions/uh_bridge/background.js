@@ -170,6 +170,10 @@
             }).catch(() => false);
         }
         if (message.type === "UH_MEDIA_STATE") {
+            const stateTabId = (sender && sender.tab && typeof sender.tab.id === "number") ? sender.tab.id : -1;
+            const stateTopUrl = (sender && sender.tab && sender.tab.url) ||
+                (stateTabId >= 0 ? (B.tabUrlMap.get(stateTabId) || "") : "") ||
+                "";
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STATE_UPDATE",
                 active: message.active !== false,
@@ -177,6 +181,7 @@
                 artist: message.artist || "",
                 artworkUrl: message.artworkUrl || "",
                 pageUrl: message.pageUrl || "",
+                topPageUrl: stateTopUrl,
                 streamUrl: message.streamUrl || "",
                 playing: message.playing === true,
                 buffering: message.buffering === true,
@@ -225,13 +230,21 @@
         }
         if (message.type === "UH_MEDIA_STREAM_FOUND" && message.url) {
             const url = String(message.url || "").trim();
-            const captured = (B.recentMediaHeaders && B.recentMediaHeaders.get(url)) || {};
+            const streamTabId = (sender && sender.tab && typeof sender.tab.id === "number") ? sender.tab.id : -1;
+            const topTabUrl = (sender && sender.tab && sender.tab.url) ||
+                (streamTabId >= 0 ? (B.tabUrlMap.get(streamTabId) || "") : "") ||
+                String(message.pageUrl || "");
+            const frameReferer = String(message.referer || message.pageUrl || topTabUrl || "");
+            const urlHost = B.normalizeHost(url);
+            const hostHdrs = (urlHost && B.recentHostMediaHeaders && B.recentHostMediaHeaders.get(urlHost)) || {};
+            const exactHdrs = (B.recentMediaHeaders && B.recentMediaHeaders.get(url)) || {};
+            const captured = Object.assign({}, hostHdrs, exactHdrs);
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STREAM_DETECTED",
                 kind: String(message.kind || "video"),
                 url: url,
-                pageUrl: String(message.pageUrl || ""),
-                referer: String(message.referer || message.pageUrl || ""),
+                pageUrl: topTabUrl,
+                referer: frameReferer,
                 mime: String(message.mime || ""),
                 headers: captured
             }).catch(() => {});

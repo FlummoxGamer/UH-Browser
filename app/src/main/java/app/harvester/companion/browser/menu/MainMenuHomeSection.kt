@@ -19,6 +19,7 @@ internal fun MainMenuHomeContent(
     showUpdateBadge: Boolean = false,
     onHistory: () -> Unit,
     onDownloads: () -> Unit,
+    onMediaDownloader: () -> Unit,
     onBookmarks: () -> Unit,
     onNewPrivateTab: () -> Unit,
     onCaptureTools: () -> Unit,
@@ -37,6 +38,8 @@ internal fun MainMenuHomeContent(
             onBookmarks = onBookmarks,
             onNewPrivateTab = onNewPrivateTab
         )
+
+        MenuMediaDownloaderRow(onClick = onMediaDownloader)
 
         MenuSettingsPillFooter(
             showUpdateBadge = showUpdateBadge,

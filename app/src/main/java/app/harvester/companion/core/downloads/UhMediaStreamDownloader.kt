@@ -10,6 +10,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -118,6 +119,12 @@ object UhMediaStreamDownloader {
         }
         val prev = capturedHeadersCache[url].orEmpty()
         capturedHeadersCache[url] = prev + headers
+    }
+
+    fun clearPrivateCaches() {
+        prefetchedVariantsCache.clear()
+        prefetchedManifestTextCache.clear()
+        capturedHeadersCache.clear()
     }
 
     fun capturedHeadersFor(url: String): Map<String, String> {
@@ -319,8 +326,12 @@ object UhMediaStreamDownloader {
             withTimeoutOrNull(8_000L) {
                 for (manifest in uncachedManifests.take(3)) {
                     val parsed = when (manifest.kind) {
-                        "hls" -> runCatching { fetchAndParseHlsVariants(manifest, pageUrl, durationSec) }.getOrDefault(emptyList())
-                        "dash" -> runCatching { fetchAndParseDashVariants(manifest, pageUrl, durationSec) }.getOrDefault(emptyList())
+                        "hls" -> runCatching { fetchAndParseHlsVariants(manifest, pageUrl, durationSec) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrDefault(emptyList())
+                        "dash" -> runCatching { fetchAndParseDashVariants(manifest, pageUrl, durationSec) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrDefault(emptyList())
                         else -> emptyList()
                     }
                     prefetchedVariantsCache[manifest.url] = CachedPrefetch(parsed, System.currentTimeMillis())
@@ -377,7 +388,7 @@ object UhMediaStreamDownloader {
         val primarySource = allVariants.firstOrNull { !it.isAudioTrack } ?: allVariants.firstOrNull()
         val audioTracks = ArrayList<UhExtractedAudioTrack>()
         rawAudioVariants.forEachIndexed { idx, a ->
-            val bps = a.bandwidthBps.takeIf { it > 0L } ?: 160_000L
+            val bps = a.bandwidthBps.takeIf { it > 0L } ?: 0L
             val estBytes = a.contentLength.takeIf { it > 0L } ?: estimateBytes(bps, durationSec)
             val isOpus = a.formatBadge.equals("OPUS", true) || a.formatBadge.equals("WEBM", true) || a.mime.contains("opus", true)
             val targetExt = if (isOpus) "opus" else "m4a"
@@ -386,10 +397,16 @@ object UhMediaStreamDownloader {
                 mime = if (targetExt == "opus") "audio/x-uh-extract-opus" else "audio/x-uh-extract-m4a",
                 formatBadge = targetExt.uppercase(Locale.ROOT),
             )
+            val realLabel = when {
+                a.label.isNotBlank() && bps > 0L && !a.label.contains("kbps", true) -> "${a.label} (${bps / 1000L} kbps)"
+                a.label.isNotBlank() -> a.label
+                bps > 0L -> "Original Audio • ${targetExt.uppercase(Locale.ROOT)} (${bps / 1000L} kbps)"
+                else -> "Original Audio • ${targetExt.uppercase(Locale.ROOT)}"
+            }
             audioTracks.add(
                 UhExtractedAudioTrack(
                     id = "nat_a_${idx}_${a.id}",
-                    label = a.label.ifBlank { "Original • ${targetExt.uppercase(Locale.ROOT)}" },
+                    label = realLabel,
                     langCode = a.langCode,
                     directUrl = a.url,
                     ext = targetExt,
@@ -406,29 +423,27 @@ object UhMediaStreamDownloader {
         }
 
         if (audioTracks.isEmpty() && primarySource != null) {
-            val m4aEst = estimateBytes(192_000L, durationSec)
-            val opusEst = estimateBytes(160_000L, durationSec)
             val m4aVar = UhStreamQualityVariant(
                 id = UUID.randomUUID().toString(),
-                label = "Original Audio • M4A (192 kbps)",
+                label = "Original Audio • M4A",
                 url = primarySource.pairedAudioUrl.ifBlank { primarySource.url },
-                bandwidthBps = 192_000L,
+                bandwidthBps = 0L,
                 kind = "audio_extract",
                 mime = "audio/x-uh-extract-m4a",
                 referer = primarySource.referer,
                 headers = primarySource.headers,
                 dashAudioRepId = primarySource.dashAudioRepId,
-                contentLength = m4aEst,
-                isEstimatedSize = m4aEst > 0L,
+                contentLength = 0L,
+                isEstimatedSize = false,
                 formatBadge = "M4A",
             )
             val opusVar = m4aVar.copy(
                 id = UUID.randomUUID().toString(),
-                label = "Original Audio • Opus (160 kbps)",
-                bandwidthBps = 160_000L,
+                label = "Original Audio • Opus",
+                bandwidthBps = 0L,
                 mime = "audio/x-uh-extract-opus",
-                contentLength = opusEst,
-                isEstimatedSize = opusEst > 0L,
+                contentLength = 0L,
+                isEstimatedSize = false,
                 formatBadge = "Opus",
             )
             audioTracks.add(
@@ -438,9 +453,9 @@ object UhMediaStreamDownloader {
                     directUrl = m4aVar.url,
                     ext = "m4a",
                     mime = m4aVar.mime,
-                    bitrateBps = 192_000L,
-                    sizeBytes = m4aEst,
-                    isEstimatedSize = m4aEst > 0L,
+                    bitrateBps = 0L,
+                    sizeBytes = 0L,
+                    isEstimatedSize = false,
                     isDefault = true,
                     httpHeaders = m4aVar.headers,
                     sourceEngine = "native",
@@ -454,9 +469,9 @@ object UhMediaStreamDownloader {
                     directUrl = opusVar.url,
                     ext = "opus",
                     mime = opusVar.mime,
-                    bitrateBps = 160_000L,
-                    sizeBytes = opusEst,
-                    isEstimatedSize = opusEst > 0L,
+                    bitrateBps = 0L,
+                    sizeBytes = 0L,
+                    isEstimatedSize = false,
                     isDefault = false,
                     httpHeaders = opusVar.headers,
                     sourceEngine = "native",

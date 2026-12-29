@@ -7,6 +7,7 @@ import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import dev.ffmpegkit_maintained.ytdlp.YtDlp
 import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -39,6 +40,9 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 // --- Section: ExtractedMediaModels ---
 
 internal const val AUDIO_MODE_ALL_MKV = "__all_mkv__"
+internal const val ENGINE_TIER_ALPHA = "alpha"
+internal const val ENGINE_TIER_BETA = "beta"
+internal const val ENGINE_TIER_GAMMA = "gamma"
 
 internal data class UhExtractedAudioTrack(
     val id: String,
@@ -53,7 +57,7 @@ internal data class UhExtractedAudioTrack(
     val isEstimatedSize: Boolean = false,
     val isDefault: Boolean = false,
     val httpHeaders: Map<String, String> = emptyMap(),
-    val sourceEngine: String = "ytdlp",
+    val sourceEngine: String = ENGINE_TIER_ALPHA,
     val nativeVariant: UhStreamQualityVariant? = null,
 )
 
@@ -72,7 +76,7 @@ internal data class UhExtractedFormat(
     val isEstimatedSize: Boolean = false,
     val isAudioOnly: Boolean = false,
     val isVideoOnly: Boolean = false,
-    val sourceEngine: String = "ytdlp", // "ytdlp" | "newpipe" | "native"
+    val sourceEngine: String = ENGINE_TIER_ALPHA, // "alpha" | "beta" | "gamma" | "native"
     val httpHeaders: Map<String, String> = emptyMap(),
     val nativeVariant: UhStreamQualityVariant? = null,
 )
@@ -101,9 +105,10 @@ internal data class UhExtractorTaskMeta(
 // --- Section: BuiltInMediaExtractorEngine ---
 
 /**
- * Self-updating built-in Python extraction core with resilient fallback extractor and unified native stream muxing.
- * Downloads run directly through client-aligned HTTP range transfers or Python progress hooks (never broken CLI shims),
- * muxing multi-language audio into lossless MKV by default or M4A/Opus for audio-only saves.
+ * Multi-tier Built-in Media Engine orchestrating:
+ * - Engine Alpha: PyPI self-updating Python core + EJS challenge solver + runtime JS engine discovery.
+ * - Engine Beta: Fast native fallback extractor for resilient YouTube parity.
+ * - Unified checkpointed `.part` range downloads with HTTP 403/410 token refresh and FFmpeg multi-audio muxing.
  */
 internal object UhMediaExtractorEngine {
 
@@ -127,15 +132,30 @@ internal object UhMediaExtractorEngine {
             .build()
     }
 
+    fun engineDisplayBadge(sourceEngine: String): String = when (sourceEngine.lowercase(Locale.ROOT)) {
+        ENGINE_TIER_ALPHA, "ytdlp" -> "Engine · Alpha"
+        ENGINE_TIER_BETA, "newpipe" -> "Engine · Beta"
+        else -> "Engine · Gamma"
+    }
+
     fun isExtractorTask(url: String, contentType: String?): Boolean =
         url.startsWith(TASK_URL_PREFIX) || contentType.equals(MIME_EXTRACTOR_TASK, ignoreCase = true)
 
-    fun registerTask(taskId: String, meta: UhExtractorTaskMeta): String {
-        if (taskMetaCache.size >= 32) {
+    fun registerTask(
+        taskId: String,
+        meta: UhExtractorTaskMeta,
+        context: Context? = null,
+        downloadId: String = taskId,
+    ): String {
+        if (taskMetaCache.size >= 48) {
             taskMetaCache.clear()
         }
         val url = "$TASK_URL_PREFIX$taskId"
         taskMetaCache[url] = meta
+        UhMediaProbeCacheAndCheckpoints.recordSourceUrlMapping(url, meta.pageUrl, context = context, isPrivate = meta.isPrivate)
+        if (context != null) {
+            UhMediaProbeCacheAndCheckpoints.saveTaskMeta(context, downloadId, url, meta)
+        }
         return url
     }
 
@@ -157,7 +177,7 @@ internal object UhMediaExtractorEngine {
                 NewPipe.init(UhNewPipeOkHttpDownloader(downloadClient), Localization.DEFAULT)
                 newPipeReady.set(true)
             }.onFailure { t ->
-                UHLog.w("media_dl", "Fallback extractor init warning: ${t.message}")
+                UHLog.w("media_dl", "Engine Beta init warning: ${t.message}")
             }
         }
     }
@@ -185,29 +205,59 @@ internal object UhMediaExtractorEngine {
         fallbackDurationSec: Long,
         isPrivate: Boolean,
         headers: Map<String, String>,
+        forceRefresh: Boolean = false,
+        preferBetaFallback: Boolean = false,
+        timeoutMs: Long = PROBE_TIMEOUT_MS,
     ): Result<UhExtractedMedia> = withContext(Dispatchers.IO) {
         val cleanUrl = pageUrl.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return@withContext Result.failure(IllegalArgumentException("Unsupported page address"))
         }
+
+        if (!forceRefresh) {
+            UhMediaProbeCacheAndCheckpoints.getCachedProbe(cleanUrl, isPrivate)?.let { cached ->
+                return@withContext Result.success(cached)
+            }
+        } else {
+            UhMediaProbeCacheAndCheckpoints.invalidateProbe(cleanUrl, isPrivate)
+        }
+
         val appCtx = context.applicationContext
         UhExtractorUpdater.scheduleBackgroundUpdateCheck(appCtx)
+        val effectiveTimeout = timeoutMs.coerceIn(4_500L, 20_000L)
 
-        val timedResult = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+        val timedResult = withTimeoutOrNull(effectiveTimeout) {
             if (isYouTubeUrl(cleanUrl)) {
-                val primaryRes = extractWithPythonEngine(
-                    appCtx = appCtx,
-                    pageUrl = cleanUrl,
-                    fallbackTitle = fallbackTitle,
-                    fallbackArtwork = fallbackArtwork,
-                    fallbackDurationSec = fallbackDurationSec,
-                    isPrivate = isPrivate,
-                    headers = headers,
-                )
-                if (primaryRes.isSuccess) return@withTimeoutOrNull primaryRes
-                extractWithFallbackEngine(cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate)
+                if (preferBetaFallback) {
+                    val betaFirst = extractWithBetaEngine(cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate)
+                    if (betaFirst.isSuccess) return@withTimeoutOrNull betaFirst
+                    extractWithAlphaEngine(
+                        appCtx = appCtx,
+                        pageUrl = cleanUrl,
+                        fallbackTitle = fallbackTitle,
+                        fallbackArtwork = fallbackArtwork,
+                        fallbackDurationSec = fallbackDurationSec,
+                        isPrivate = isPrivate,
+                        headers = headers,
+                    )
+                } else {
+                    val alphaBudget = (effectiveTimeout * 2L / 3L).coerceAtLeast(4_000L)
+                    val primaryRes = withTimeoutOrNull(alphaBudget) {
+                        extractWithAlphaEngine(
+                            appCtx = appCtx,
+                            pageUrl = cleanUrl,
+                            fallbackTitle = fallbackTitle,
+                            fallbackArtwork = fallbackArtwork,
+                            fallbackDurationSec = fallbackDurationSec,
+                            isPrivate = isPrivate,
+                            headers = headers,
+                        )
+                    } ?: Result.failure(IllegalStateException("Primary extractor timed out"))
+                    if (primaryRes.isSuccess) return@withTimeoutOrNull primaryRes
+                    extractWithBetaEngine(cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate)
+                }
             } else {
-                extractWithPythonEngine(
+                extractWithAlphaEngine(
                     appCtx = appCtx,
                     pageUrl = cleanUrl,
                     fallbackTitle = fallbackTitle,
@@ -217,17 +267,32 @@ internal object UhMediaExtractorEngine {
                     headers = headers,
                 )
             }
+        } ?: Result.failure(IllegalStateException("Timed out after ${effectiveTimeout / 1000L} seconds"))
+
+        timedResult.getOrNull()?.let { media ->
+            UhMediaProbeCacheAndCheckpoints.putCachedProbe(cleanUrl, isPrivate, media)
         }
-        timedResult ?: Result.failure(IllegalStateException("Timed out after ${PROBE_TIMEOUT_MS / 1000L} seconds"))
+        timedResult
     }
 
-    // --- Section: PythonCoreExtractor ---
+    // --- Section: EngineAlphaPythonAndJsChallenge ---
 
     private data class PyBridgeRefs(
         val builtins: Any,
         val pyGlobals: Any,
         val callAttr: Method,
     )
+
+    private fun discoverQuickJsBinaryPath(appCtx: Context): String {
+        val libDir = runCatching { File(appCtx.applicationInfo.nativeLibraryDir) }.getOrNull()
+        val candidates = listOfNotNull(
+            libDir?.let { File(it, "qjs") },
+            libDir?.let { File(it, "libqjs.so") },
+            libDir?.let { File(it, "libquickjs.so") },
+            File(appCtx.filesDir, "uh_media_engine/qjs"),
+        )
+        return candidates.firstOrNull { it.isFile && it.canExecute() }?.absolutePath.orEmpty()
+    }
 
     private fun preparePythonGlobals(appCtx: Context): PyBridgeRefs {
         val pythonClass = Class.forName("com.chaquo.python.Python")
@@ -241,25 +306,26 @@ internal object UhMediaExtractorEngine {
         val pyGlobals = callAttr.invoke(builtins, "dict", emptyArray<Any?>())
             ?: throw IllegalStateException("Could not allocate media engine environment")
 
-        val activeBundle = UhExtractorUpdater.activeBundlePath(appCtx).orEmpty()
+        val activeBundles = UhExtractorUpdater.activeBundlePaths(appCtx)
         val reloadMods = UhExtractorUpdater.consumeReloadFlag()
-        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_bundle", activeBundle))
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_bundles", activeBundles.joinToString("\n")))
         callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_reload", reloadMods))
+        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_qjs_path", discoverQuickJsBinaryPath(appCtx)))
 
         val bootScript = """
 import sys
-if _uh_bundle:
-    if _uh_bundle not in sys.path:
-        sys.path.insert(0, _uh_bundle)
+for _bp in [p for p in _uh_bundles.splitlines() if p]:
+    if _bp not in sys.path:
+        sys.path.insert(0, _bp)
 if _uh_reload:
-    for _m in [k for k in list(sys.modules.keys()) if k == "yt_dlp" or k.startswith("yt_dlp.")]:
+    for _m in [k for k in list(sys.modules.keys()) if k == "yt_dlp" or k.startswith("yt_dlp.") or k == "yt_dlp_ejs" or k.startswith("yt_dlp_ejs.")]:
         del sys.modules[_m]
 """.trimIndent()
         callAttr.invoke(builtins, "exec", arrayOf<Any?>(bootScript, pyGlobals))
         return PyBridgeRefs(builtins = builtins, pyGlobals = pyGlobals, callAttr = callAttr)
     }
 
-    private fun extractWithPythonEngine(
+    private fun extractWithAlphaEngine(
         appCtx: Context,
         pageUrl: String,
         fallbackTitle: String,
@@ -296,10 +362,10 @@ if _uh_reload:
             throw ce
         } catch (ite: InvocationTargetException) {
             val cause = ite.targetException ?: ite
-            if (!isPrivate) UHLog.w("media_dl", "Media engine probe failed: ${cause.message?.take(140)}")
+            if (!isPrivate) UHLog.w("media_dl", "Engine Alpha probe failed: ${cause.message?.take(140)}")
             Result.failure(cause)
         } catch (t: Throwable) {
-            if (!isPrivate) UHLog.w("media_dl", "Media engine probe error: ${t.message?.take(140)}")
+            if (!isPrivate) UHLog.w("media_dl", "Engine Alpha probe error: ${t.message?.take(140)}")
             Result.failure(t)
         } finally {
             runCatching { cookieFile?.delete() }
@@ -347,10 +413,23 @@ if _uh_cookie:
     _opts["cookiefile"] = _uh_cookie
 if _uh_headers:
     _opts["http_headers"] = json.loads(_uh_headers)
+if _uh_qjs_path:
+    _opts["js_runtimes"] = {"quickjs": {"path": _uh_qjs_path}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb"]}}
-with yt_dlp.YoutubeDL(_opts) as _ydl:
-    _info = _ydl.extract_info(_uh_url, download=False)
+    if _uh_qjs_path:
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "tv_simply", "mweb"]}}
+    else:
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "ios", "tv_simply"]}}
+try:
+    if _uh_is_yt and _uh_qjs_path:
+        _opts["remote_components"] = {"ejs": "github"}
+    with yt_dlp.YoutubeDL(_opts) as _ydl:
+        _info = _ydl.extract_info(_uh_url, download=False)
+except TypeError:
+    _opts.pop("js_runtimes", None)
+    _opts.pop("remote_components", None)
+    with yt_dlp.YoutubeDL(_opts) as _ydl:
+        _info = _ydl.extract_info(_uh_url, download=False)
 _uh_json = json.dumps(_info or {}, default=str)
 """.trimIndent()
 
@@ -397,6 +476,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                 val approx = f.optLong("filesize_approx", 0L).coerceAtLeast(0L)
                 val tbrBps = f.optDouble("tbr", 0.0).let { if (it.isFinite() && it > 0.0) (it * 1000.0).toLong() else 0L }
                 val abrBps = f.optDouble("abr", 0.0).let { if (it.isFinite() && it > 0.0) (it * 1000.0).toLong() else 0L }
+                val asrHz = f.optInt("asr", 0).coerceAtLeast(0)
                 val sizePair = when {
                     exact > 0L -> exact to false
                     approx > 0L -> approx to true
@@ -409,12 +489,13 @@ _uh_json = json.dumps(_info or {}, default=str)
                     val lang = f.optString("language", "").trim().lowercase(Locale.ROOT)
                     val note = f.optString("format_note", "").trim()
                     val langName = resolveLanguageDisplay(lang)
-                    val audioBps = maxOf(abrBps, tbrBps)
+                    val computedBitrate = if (sizePair.first > 0L && durationSec > 0L) (sizePair.first * 8L) / durationSec else 0L
+                    val audioBps = maxOf(abrBps, tbrBps, computedBitrate)
                     val kbps = (audioBps / 1000L).toInt()
                     val codecTag = audioCodecLabel(acodec, ext)
-                    val outExt = when {
-                        codecTag == "Opus" -> "opus"
-                        codecTag == "MP3" -> "mp3"
+                    val outExt = when (codecTag) {
+                        "Opus" -> "opus"
+                        "MP3" -> "mp3"
                         else -> "m4a"
                     }
                     val outMime = when (outExt) {
@@ -422,7 +503,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                         "mp3" -> "audio/mpeg"
                         else -> "audio/mp4"
                     }
-                    val label = buildRealAudioLabel(langName, note, codecTag, kbps)
+                    val label = buildRealAudioLabel(langName, note, codecTag, kbps, asrHz)
                     val isDefault = note.contains("original", true) ||
                         note.contains("default", true) ||
                         f.optInt("language_preference", 0) > 0
@@ -440,7 +521,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                             isEstimatedSize = sizePair.second,
                             isDefault = isDefault,
                             httpHeaders = fmtHeaders,
-                            sourceEngine = "ytdlp",
+                            sourceEngine = ENGINE_TIER_ALPHA,
                         ),
                     )
                 } else if (vcodec != "none") {
@@ -465,7 +546,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                         sizeBytes = sizePair.first,
                         isEstimatedSize = sizePair.second,
                         isVideoOnly = isVideoOnly,
-                        sourceEngine = "ytdlp",
+                        sourceEngine = ENGINE_TIER_ALPHA,
                         httpHeaders = fmtHeaders,
                     )
                     val prev = rawVideos[key]
@@ -482,15 +563,15 @@ _uh_json = json.dumps(_info or {}, default=str)
             uploader = uploader,
             thumbnailUrl = thumb,
             durationSec = durationSec,
-            sourceEngine = "ytdlp",
+            sourceEngine = ENGINE_TIER_ALPHA,
             videoFormats = sortVideoFormats(rawVideos.values),
             audioTracks = dedupeAudioTracks(rawAudios),
         )
     }
 
-    // --- Section: FallbackYouTubeExtractor ---
+    // --- Section: EngineBetaNativeFallback ---
 
-    private fun extractWithFallbackEngine(
+    private fun extractWithBetaEngine(
         pageUrl: String,
         fallbackTitle: String,
         fallbackArtwork: String,
@@ -532,10 +613,10 @@ _uh_json = json.dumps(_info or {}, default=str)
                     val estBytes = estimateBytes(bps, durationSec)
                     val kbps = (bps / 1000L).toInt()
                     val baseRole = listOf(langDisplay, trackName.takeIf { !it.equals(langDisplay, true) }.orEmpty(), roleHint)
-                        .filter { it.isNotBlank() && !it.startsWith("Audio ", true) }
+                        .filter { it.isNotBlank() && !it.matches(Regex("^audio\\s*\\d*$", RegexOption.IGNORE_CASE)) }
                         .distinct()
                         .joinToString(" • ")
-                    val label = buildRealAudioLabel(baseRole, "", codecTag, kbps)
+                    val label = buildRealAudioLabel(baseRole, "", codecTag, kbps, 0)
                     UhExtractedAudioTrack(
                         id = "np_a_${lang.ifBlank { "def" }}_${outExt}_$idx",
                         label = label,
@@ -547,7 +628,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                         sizeBytes = estBytes,
                         isEstimatedSize = estBytes > 0L,
                         isDefault = idx == 0 || a.audioTrackType == AudioTrackType.ORIGINAL,
-                        sourceEngine = "newpipe",
+                        sourceEngine = ENGINE_TIER_BETA,
                     )
                 },
             )
@@ -589,7 +670,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                         sizeBytes = estBytes,
                         isEstimatedSize = estBytes > 0L,
                         isVideoOnly = v.isVideoOnly,
-                        sourceEngine = "newpipe",
+                        sourceEngine = ENGINE_TIER_BETA,
                     ),
                 )
             }
@@ -605,7 +686,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                     uploader = uploader,
                     thumbnailUrl = thumb,
                     durationSec = durationSec,
-                    sourceEngine = "newpipe",
+                    sourceEngine = ENGINE_TIER_BETA,
                     videoFormats = videos,
                     audioTracks = audioTracks,
                 ),
@@ -613,12 +694,12 @@ _uh_json = json.dumps(_info or {}, default=str)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            if (!isPrivate) UHLog.w("media_dl", "Fallback extractor failed: ${t.message?.take(140)}")
+            if (!isPrivate) UHLog.w("media_dl", "Engine Beta extraction failed: ${t.message?.take(140)}")
             Result.failure(t)
         }
     }
 
-    // --- Section: BackgroundDownloadAndMultiAudioMux ---
+    // --- Section: ResumableCheckpointedDownloadExecution ---
 
     suspend fun executeDownload(
         context: Context,
@@ -630,10 +711,19 @@ _uh_json = json.dumps(_info or {}, default=str)
         onPostNotification: (DownloadState, Boolean) -> Unit,
         onCompleted: (DownloadState, Long) -> Unit,
     ) {
-        val meta = taskMetaCache[initialState.url]
-            ?: throw IllegalStateException("Download task expired; please reopen the video")
         val appCtx = context.applicationContext
-        val workDir = File(appCtx.cacheDir, "uh_ext_${initialState.id.take(10)}_${System.currentTimeMillis() % 10000}").apply { mkdirs() }
+        var meta = taskMetaCache[initialState.url]
+            ?: UhMediaProbeCacheAndCheckpoints.loadTaskMeta(
+                context = appCtx,
+                downloadId = initialState.id,
+                taskUrl = initialState.url,
+                fallbackPrivate = initialState.private,
+            )
+            ?: throw IllegalStateException("Download task metadata unavailable; please re-analyze the media")
+
+        UhMediaProbeCacheAndCheckpoints.saveTaskMeta(appCtx, initialState.id, initialState.url, meta)
+        val workDir = UhMediaProbeCacheAndCheckpoints.checkpointWorkDir(appCtx, initialState.id, meta.isPrivate)
+
         var latestState = initialState.copy(
             contentType = meta.outputMime,
             status = DownloadState.Status.DOWNLOADING,
@@ -642,123 +732,201 @@ _uh_json = json.dumps(_info or {}, default=str)
         onStateUpdate(latestState)
         onPostNotification(latestState, true)
 
-        try {
-            val vFmt = meta.videoFormat
-            val primaryFile: File
-            val audioFiles = ArrayList<Pair<File, UhExtractedAudioTrack>>()
+        val vFmt = meta.videoFormat
+        val primaryFile: File
+        val audioFiles = ArrayList<Pair<File, UhExtractedAudioTrack>>()
 
-            if (vFmt.isAudioOnly) {
-                val track = meta.selectedAudioTracks.firstOrNull()
-                    ?: throw IllegalStateException("No audio track selected")
-                val rawAudio = fetchTrackFile(
-                    appCtx = appCtx,
-                    meta = meta,
-                    directUrl = track.directUrl,
-                    formatSelector = track.formatSelector.ifBlank { "bestaudio/best" },
-                    trackHeaders = track.httpHeaders,
-                    sourceEngine = track.sourceEngine,
-                    workDir = workDir,
-                    prefix = "audio_only",
-                    ext = track.ext,
-                    expectedBytes = track.sizeBytes,
-                    isCancelledOrPaused = isCancelledOrPaused,
-                ) { copied, total ->
-                    latestState = latestState.copy(currentBytesCopied = copied, contentLength = total.takeIf { it > 0L && it >= copied })
-                    onStateUpdate(latestState); onPostNotification(latestState, false)
-                }
-                primaryFile = if (rawAudio.extension.equals("webm", true) && meta.outputExt == "opus") {
-                    val converted = File(workDir, "audio_final.opus")
-                    extractAudioOnlyWithFfmpeg(rawAudio, converted, "opus")
-                    converted
-                } else if (!rawAudio.extension.equals(meta.outputExt, true)) {
-                    val converted = File(workDir, "audio_final.${meta.outputExt}")
-                    extractAudioOnlyWithFfmpeg(rawAudio, converted, meta.outputExt)
-                    converted
-                } else {
-                    rawAudio
-                }
+        if (vFmt.isAudioOnly) {
+            val track = meta.selectedAudioTracks.firstOrNull()
+                ?: throw IllegalStateException("No audio track selected")
+            val rawAudio = fetchTrackWithCheckpoint(
+                appCtx = appCtx,
+                downloadId = initialState.id,
+                taskUrl = initialState.url,
+                meta = meta,
+                onMetaRefreshed = { meta = it },
+                trackId = track.id,
+                isAudioTrack = true,
+                directUrl = track.directUrl,
+                formatSelector = track.formatSelector.ifBlank { "bestaudio/best" },
+                trackHeaders = track.httpHeaders,
+                sourceEngine = track.sourceEngine,
+                workDir = workDir,
+                prefix = "audio_only",
+                ext = track.ext,
+                expectedBytes = track.sizeBytes,
+                isCancelledOrPaused = isCancelledOrPaused,
+            ) { copied, total ->
+                latestState = latestState.copy(currentBytesCopied = copied, contentLength = total.takeIf { it > 0L && it >= copied })
+                onStateUpdate(latestState)
+                onPostNotification(latestState, false)
+            }
+            primaryFile = if (rawAudio.extension.equals("webm", true) && meta.outputExt == "opus") {
+                val converted = File(workDir, "audio_final.opus")
+                extractAudioOnlyWithFfmpeg(rawAudio, converted, "opus")
+                converted
+            } else if (!rawAudio.extension.equals(meta.outputExt, true)) {
+                val converted = File(workDir, "audio_final.${meta.outputExt}")
+                extractAudioOnlyWithFfmpeg(rawAudio, converted, meta.outputExt)
+                converted
             } else {
-                val fallbackVideoSelector = vFmt.formatSelector.ifBlank {
-                    val h = vFmt.height.coerceAtLeast(360)
-                    "bestvideo[height<=?$h]/best[height<=?$h]/best"
-                }
-                primaryFile = fetchTrackFile(
-                    appCtx = appCtx,
-                    meta = meta,
-                    directUrl = vFmt.directUrl,
-                    formatSelector = fallbackVideoSelector,
-                    trackHeaders = vFmt.httpHeaders,
-                    sourceEngine = vFmt.sourceEngine,
-                    workDir = workDir,
-                    prefix = "video_part",
-                    ext = vFmt.ext,
-                    expectedBytes = vFmt.sizeBytes,
-                    isCancelledOrPaused = isCancelledOrPaused,
-                ) { copied, total ->
-                    val scaledTotal = latestState.contentLength?.takeIf { it >= copied } ?: total.takeIf { it > 0L && it >= copied }
-                    latestState = latestState.copy(currentBytesCopied = copied, contentLength = scaledTotal)
-                    onStateUpdate(latestState); onPostNotification(latestState, false)
-                }
-                if (vFmt.isVideoOnly || meta.selectedAudioTracks.size > 1) {
-                    meta.selectedAudioTracks.forEachIndexed { idx, track ->
-                        if (isCancelledOrPaused()) throw CancellationException("Download stopped")
-                        val af = fetchTrackFile(
-                            appCtx = appCtx,
-                            meta = meta,
-                            directUrl = track.directUrl,
-                            formatSelector = track.formatSelector.ifBlank { "bestaudio/best" },
-                            trackHeaders = track.httpHeaders,
-                            sourceEngine = track.sourceEngine,
-                            workDir = workDir,
-                            prefix = "audio_$idx",
-                            ext = track.ext,
-                            expectedBytes = track.sizeBytes,
-                            isCancelledOrPaused = isCancelledOrPaused,
-                        ) { _, _ -> }
-                        audioFiles.add(af to track)
-                    }
+                rawAudio
+            }
+        } else {
+            val fallbackVideoSelector = vFmt.formatSelector.ifBlank {
+                val h = vFmt.height.coerceAtLeast(360)
+                "bestvideo[height<=?$h]/best[height<=?$h]/best"
+            }
+            primaryFile = fetchTrackWithCheckpoint(
+                appCtx = appCtx,
+                downloadId = initialState.id,
+                taskUrl = initialState.url,
+                meta = meta,
+                onMetaRefreshed = { meta = it },
+                trackId = vFmt.id,
+                isAudioTrack = false,
+                directUrl = vFmt.directUrl,
+                formatSelector = fallbackVideoSelector,
+                trackHeaders = vFmt.httpHeaders,
+                sourceEngine = vFmt.sourceEngine,
+                workDir = workDir,
+                prefix = "video_part",
+                ext = vFmt.ext,
+                expectedBytes = vFmt.sizeBytes,
+                isCancelledOrPaused = isCancelledOrPaused,
+            ) { copied, total ->
+                val scaledTotal = latestState.contentLength?.takeIf { it >= copied } ?: total.takeIf { it > 0L && it >= copied }
+                latestState = latestState.copy(currentBytesCopied = copied, contentLength = scaledTotal)
+                onStateUpdate(latestState)
+                onPostNotification(latestState, false)
+            }
+            if (vFmt.isVideoOnly || meta.selectedAudioTracks.size > 1 || meta.outputExt == "mkv") {
+                meta.selectedAudioTracks.forEachIndexed { idx, track ->
+                    if (isCancelledOrPaused()) throw CancellationException("Download stopped")
+                    val af = fetchTrackWithCheckpoint(
+                        appCtx = appCtx,
+                        downloadId = initialState.id,
+                        taskUrl = initialState.url,
+                        meta = meta,
+                        onMetaRefreshed = { meta = it },
+                        trackId = track.id,
+                        isAudioTrack = true,
+                        directUrl = track.directUrl,
+                        formatSelector = track.formatSelector.ifBlank { "bestaudio/best" },
+                        trackHeaders = track.httpHeaders,
+                        sourceEngine = track.sourceEngine,
+                        workDir = workDir,
+                        prefix = "audio_$idx",
+                        ext = track.ext,
+                        expectedBytes = track.sizeBytes,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                    ) { _, _ -> }
+                    audioFiles.add(af to track)
                 }
             }
+        }
 
-            if (isCancelledOrPaused()) throw CancellationException("Download stopped")
-            val finalFile = if (audioFiles.isNotEmpty()) {
+        if (isCancelledOrPaused()) throw CancellationException("Download stopped")
+        val finalFile = when {
+            audioFiles.isNotEmpty() -> {
                 val muxed = File(workDir, "final_muxed.${meta.outputExt}")
                 muxMultiAudioWithFfmpeg(primaryFile, audioFiles, muxed, meta.outputExt)
                 muxed
-            } else {
-                primaryFile
             }
-
-            val finalSize = finalFile.length()
-            val finalState = latestState.copy(currentBytesCopied = finalSize, contentLength = finalSize, contentType = meta.outputMime)
-            latestState = finalState
-            uhWriter.useFileStream(
-                download = finalState,
-                append = false,
-                shouldUseScopedStorage = shouldUseScopedStorage,
-                onUpdateState = { updated -> latestState = updated; onStateUpdate(updated) },
-            ) { outStream: OutputStream ->
-                finalFile.inputStream().use { input ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        if (isCancelledOrPaused()) throw CancellationException("Download stopped")
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        outStream.write(buf, 0, n)
-                    }
-                }
-                outStream.flush()
+            !primaryFile.extension.equals(meta.outputExt, true) -> {
+                val remuxed = File(workDir, "final_remuxed.${meta.outputExt}")
+                muxMultiAudioWithFfmpeg(primaryFile, emptyList(), remuxed, meta.outputExt)
+                remuxed
             }
-            taskMetaCache.remove(initialState.url)
-            onCompleted(latestState, finalSize)
-        } finally {
-            runCatching { workDir.deleteRecursively() }
+            else -> primaryFile
         }
+
+        val finalSize = finalFile.length()
+        val finalState = latestState.copy(currentBytesCopied = finalSize, contentLength = finalSize, contentType = meta.outputMime)
+        latestState = finalState
+        uhWriter.useFileStream(
+            download = finalState,
+            append = false,
+            shouldUseScopedStorage = shouldUseScopedStorage,
+            onUpdateState = { updated -> latestState = updated; onStateUpdate(updated) },
+        ) { outStream: OutputStream ->
+            finalFile.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    if (isCancelledOrPaused()) throw CancellationException("Download stopped")
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    outStream.write(buf, 0, n)
+                }
+            }
+            outStream.flush()
+        }
+        taskMetaCache.remove(initialState.url)
+        UhMediaProbeCacheAndCheckpoints.clearCheckpoint(appCtx, initialState.id)
+        onCompleted(latestState, finalSize)
     }
 
-    private fun fetchTrackFile(
+    private suspend fun refreshTaskUrlsIfNeeded(
         appCtx: Context,
+        downloadId: String,
+        taskUrl: String,
+        oldMeta: UhExtractorTaskMeta,
+        preferBeta: Boolean = false,
+    ): UhExtractorTaskMeta? {
+        val freshRes = extractMediaInfo(
+            context = appCtx,
+            pageUrl = oldMeta.pageUrl,
+            fallbackTitle = "",
+            fallbackArtwork = "",
+            fallbackDurationSec = 0L,
+            isPrivate = oldMeta.isPrivate,
+            headers = oldMeta.headers,
+            forceRefresh = true,
+            preferBetaFallback = preferBeta,
+        )
+        val fresh = freshRes.getOrNull() ?: return null
+        val oldV = oldMeta.videoFormat
+        val matchedAudios = oldMeta.selectedAudioTracks.map { oldA ->
+            fresh.audioTracks.firstOrNull { it.formatSelector.isNotBlank() && it.formatSelector == oldA.formatSelector }
+                ?: fresh.audioTracks.firstOrNull { it.langCode.isNotBlank() && it.langCode == oldA.langCode && it.ext == oldA.ext }
+                ?: fresh.audioTracks.firstOrNull { it.langCode.isNotBlank() && it.langCode == oldA.langCode }
+                ?: fresh.audioTracks.firstOrNull { it.ext == oldA.ext }
+                ?: fresh.audioTracks.firstOrNull()
+                ?: oldA
+        }
+        val matchedVideo = if (oldV.isAudioOnly) {
+            val a = matchedAudios.firstOrNull()
+            if (a != null) {
+                oldV.copy(
+                    directUrl = a.directUrl.ifBlank { oldV.directUrl },
+                    formatSelector = a.formatSelector.ifBlank { oldV.formatSelector },
+                    httpHeaders = a.httpHeaders.ifEmpty { oldV.httpHeaders },
+                    sourceEngine = a.sourceEngine,
+                )
+            } else {
+                oldV
+            }
+        } else {
+            fresh.videoFormats.firstOrNull { it.formatSelector.isNotBlank() && it.formatSelector == oldV.formatSelector }
+                ?: fresh.videoFormats.firstOrNull { it.height == oldV.height && it.ext == oldV.ext }
+                ?: fresh.videoFormats.firstOrNull { it.height == oldV.height }
+                ?: fresh.videoFormats.firstOrNull()
+                ?: oldV
+        }
+        val updated = oldMeta.copy(videoFormat = matchedVideo, selectedAudioTracks = matchedAudios)
+        taskMetaCache[taskUrl] = updated
+        UhMediaProbeCacheAndCheckpoints.saveTaskMeta(appCtx, downloadId, taskUrl, updated)
+        return updated
+    }
+
+    private suspend fun fetchTrackWithCheckpoint(
+        appCtx: Context,
+        downloadId: String,
+        taskUrl: String,
         meta: UhExtractorTaskMeta,
+        onMetaRefreshed: (UhExtractorTaskMeta) -> Unit,
+        trackId: String,
+        isAudioTrack: Boolean,
         directUrl: String,
         formatSelector: String,
         trackHeaders: Map<String, String>,
@@ -770,78 +938,215 @@ _uh_json = json.dumps(_info or {}, default=str)
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long) -> Unit,
     ): File {
-        if (directUrl.isNotBlank()) {
-            val out = File(workDir, "$prefix.$ext")
-            val directHeaders = if (sourceEngine == "newpipe" && isYouTubeCdnHost(directUrl)) {
-                emptyMap()
-            } else if (trackHeaders.isNotEmpty()) {
-                trackHeaders
-            } else {
-                meta.headers
-            }
-            val directOk = runCatching {
-                downloadDirectResilient(
-                    url = directUrl,
-                    out = out,
-                    headers = directHeaders,
-                    useRangeChunks = sourceEngine == "newpipe" && isYouTubeCdnHost(directUrl),
-                    isCancelledOrPaused = isCancelledOrPaused,
-                    onProgress = onProgress,
-                )
-            }
-            if (directOk.isSuccess && out.exists() && out.length() > 0L) {
-                return out
-            }
-            val ex = directOk.exceptionOrNull()
-            if (ex is CancellationException) throw ex
-            runCatching { out.delete() }
-            if (isCancelledOrPaused()) throw CancellationException("Download stopped")
-            UHLog.w("media_dl", "Direct transfer fallback to engine download for $prefix: ${ex?.message?.take(100)}")
+        val out = File(workDir, "$prefix.$ext")
+        val doneMarker = File(workDir, "$prefix.done")
+        if (doneMarker.isFile && out.isFile && out.length() > 0L) {
+            onProgress(out.length(), out.length())
+            return out
         }
 
-        return downloadWithPythonEngine(
-            appCtx = appCtx,
-            meta = meta,
-            formatSelector = formatSelector,
-            trackHeaders = trackHeaders,
-            workDir = workDir,
-            prefix = prefix,
-            expectedBytes = expectedBytes,
-            isCancelledOrPaused = isCancelledOrPaused,
-            onProgress = onProgress,
-        )
+        val partFile = File(workDir, "$prefix.$ext.part")
+        var activeUrl = directUrl
+        var activeHeaders = trackHeaders
+        var activeEngine = sourceEngine
+        var currentMeta = meta
+        var triedBetaFallback = activeEngine == ENGINE_TIER_BETA || activeEngine == "newpipe"
+
+        for (urlRefreshAttempt in 0..1) {
+            if (activeUrl.isNotBlank()) {
+                val effectiveHeaders = when {
+                    activeEngine == ENGINE_TIER_BETA || activeEngine == "newpipe" -> {
+                        if (isYouTubeCdnHost(activeUrl)) {
+                            mapOf("User-Agent" to UhHttpClient.DEFAULT_USER_AGENT)
+                        } else {
+                            activeHeaders.ifEmpty { mapOf("User-Agent" to UhHttpClient.DEFAULT_USER_AGENT) }
+                        }
+                    }
+                    activeHeaders.isNotEmpty() -> activeHeaders
+                    else -> currentMeta.headers
+                }
+
+                val res = runCatching {
+                    downloadPartResumable(
+                        url = activeUrl,
+                        partFile = partFile,
+                        finalOut = out,
+                        headers = effectiveHeaders,
+                        useRangeChunks = (activeEngine == ENGINE_TIER_BETA || activeEngine == "newpipe") && isYouTubeCdnHost(activeUrl),
+                        expectedBytes = expectedBytes,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = onProgress,
+                    )
+                }
+                if (res.isSuccess && out.exists() && out.length() > 0L) {
+                    runCatching { doneMarker.writeText("1") }
+                    return out
+                }
+                val ex = res.exceptionOrNull()
+                if (ex is CancellationException) throw ex
+                if (isCancelledOrPaused()) throw CancellationException("Download stopped")
+
+                val msg = ex?.message.orEmpty()
+                val isAuthExpired = msg.contains("403") || msg.contains("410") || msg.contains("401")
+                if (isAuthExpired && urlRefreshAttempt == 0) {
+                    val useBetaNow = isYouTubeUrl(currentMeta.pageUrl) && !triedBetaFallback
+                    val refreshed = refreshTaskUrlsIfNeeded(appCtx, downloadId, taskUrl, currentMeta, preferBeta = useBetaNow)
+                    if (useBetaNow) triedBetaFallback = true
+                    if (refreshed != null) {
+                        currentMeta = refreshed
+                        onMetaRefreshed(refreshed)
+                        if (isAudioTrack) {
+                            val na = refreshed.selectedAudioTracks.firstOrNull { it.id == trackId } ?: refreshed.selectedAudioTracks.firstOrNull()
+                            if (na != null && na.directUrl.isNotBlank()) {
+                                activeUrl = na.directUrl
+                                activeHeaders = na.httpHeaders
+                                activeEngine = na.sourceEngine
+                                continue
+                            }
+                        } else if (refreshed.videoFormat.directUrl.isNotBlank()) {
+                            activeUrl = refreshed.videoFormat.directUrl
+                            activeHeaders = refreshed.videoFormat.httpHeaders
+                            activeEngine = refreshed.videoFormat.sourceEngine
+                            continue
+                        }
+                    }
+                }
+                UHLog.w("media_dl", "Direct resumable transfer fallback for $prefix: ${msg.take(100)}")
+            }
+            break
+        }
+
+        val pyRes = runCatching {
+            downloadWithPythonEngine(
+                appCtx = appCtx,
+                meta = currentMeta,
+                formatSelector = formatSelector,
+                trackHeaders = activeHeaders,
+                workDir = workDir,
+                prefix = prefix,
+                expectedBytes = expectedBytes,
+                isCancelledOrPaused = isCancelledOrPaused,
+                onProgress = onProgress,
+            )
+        }
+        val pyFile = pyRes.getOrNull()
+        if (pyFile != null) {
+            runCatching { doneMarker.writeText("1") }
+            return pyFile
+        }
+        val pyErr = pyRes.exceptionOrNull()
+        if (pyErr is CancellationException) throw pyErr
+        if (isCancelledOrPaused()) throw CancellationException("Download stopped")
+
+        if (isYouTubeUrl(currentMeta.pageUrl) && !triedBetaFallback) {
+            val betaMeta = refreshTaskUrlsIfNeeded(appCtx, downloadId, taskUrl, currentMeta, preferBeta = true)
+            if (betaMeta != null) {
+                currentMeta = betaMeta
+                onMetaRefreshed(betaMeta)
+                val fallbackUrl = if (isAudioTrack) {
+                    (betaMeta.selectedAudioTracks.firstOrNull { it.id == trackId } ?: betaMeta.selectedAudioTracks.firstOrNull())?.directUrl.orEmpty()
+                } else {
+                    betaMeta.videoFormat.directUrl
+                }
+                if (fallbackUrl.isNotBlank()) {
+                    downloadPartResumable(
+                        url = fallbackUrl,
+                        partFile = partFile,
+                        finalOut = out,
+                        headers = mapOf("User-Agent" to UhHttpClient.DEFAULT_USER_AGENT),
+                        useRangeChunks = isYouTubeCdnHost(fallbackUrl),
+                        expectedBytes = expectedBytes,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = onProgress,
+                    )
+                    if (out.exists() && out.length() > 0L) {
+                        runCatching { doneMarker.writeText("1") }
+                        return out
+                    }
+                }
+            }
+        }
+        throw (pyErr ?: IllegalStateException("Media track did not finish downloading"))
     }
 
-    private fun downloadDirectResilient(
+    private fun downloadPartResumable(
         url: String,
-        out: File,
+        partFile: File,
+        finalOut: File,
         headers: Map<String, String>,
         useRangeChunks: Boolean,
+        expectedBytes: Long,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long) -> Unit,
     ) {
-        fun newReq(rangeHeader: String?): okhttp3.Request {
+        val partMeta = UhMediaProbeCacheAndCheckpoints.readPartMeta(partFile)
+        var existingBytes = if (partFile.isFile) partFile.length().coerceAtLeast(0L) else 0L
+        var totalSize = partMeta.totalBytes.takeIf { it > 0L } ?: expectedBytes.takeIf { it > 0L } ?: -1L
+        var savedEtag = partMeta.etag
+        var savedLastMod = partMeta.lastModified
+
+        if (totalSize > 0L && existingBytes >= totalSize) {
+            promotePartToFinal(partFile, finalOut)
+            onProgress(finalOut.length(), finalOut.length())
+            return
+        }
+
+        fun buildReq(rangeHeader: String?): okhttp3.Request {
             val builder = okhttp3.Request.Builder().url(url).get()
+            var hasUa = false
             headers.forEach { (k, v) ->
-                if (v.isNotBlank() && !k.equals("Cookie", true) && !k.equals("Range", true)) {
+                if (v.isNotBlank() && !k.equals("Cookie", true) && !k.equals("Range", true) && !k.equals("If-Range", true)) {
+                    if (k.equals("User-Agent", true)) hasUa = true
                     builder.header(k, v)
                 }
             }
+            if (!hasUa) {
+                builder.header("User-Agent", UhHttpClient.DEFAULT_USER_AGENT)
+            }
             if (!rangeHeader.isNullOrBlank()) {
                 builder.header("Range", rangeHeader)
+                val token = savedEtag.takeIf { it.isNotBlank() && !it.startsWith("W/", true) } ?: savedLastMod
+                if (token.isNotBlank() && !useRangeChunks) {
+                    builder.header("If-Range", token)
+                }
             }
             return builder.build()
         }
 
         if (!useRangeChunks) {
-            downloadClient.newCall(newReq(null)).execute().use { resp ->
+            val rangeHdr = if (existingBytes > 0L) "bytes=$existingBytes-" else null
+            downloadClient.newCall(buildReq(rangeHdr)).execute().use { resp ->
+                if (resp.code == 416 && existingBytes > 0L) {
+                    val crTotal = parseTotalFromContentRange(resp.header("Content-Range")) ?: totalSize
+                    if (crTotal > 0L && existingBytes >= crTotal) {
+                        promotePartToFinal(partFile, finalOut)
+                        onProgress(finalOut.length(), crTotal)
+                        return
+                    }
+                    UhMediaProbeCacheAndCheckpoints.deletePartWithMeta(partFile)
+                    throw IllegalStateException("HTTP 416 range mismatch")
+                }
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+
+                val append = existingBytes > 0L && resp.code == 206
+                if (!append && existingBytes > 0L) {
+                    existingBytes = 0L
+                }
                 val body = resp.body ?: throw IllegalStateException("Empty media body")
-                val total = body.contentLength().coerceAtLeast(0L)
-                var copied = 0L
+                val lenHdr = body.contentLength().coerceAtLeast(0L)
+                val crTotal = parseTotalFromContentRange(resp.header("Content-Range"))
+                totalSize = crTotal ?: if (lenHdr > 0L) (if (append) existingBytes + lenHdr else lenHdr) else totalSize
+                savedEtag = resp.header("ETag")?.trim().orEmpty()
+                savedLastMod = resp.header("Last-Modified")?.trim().orEmpty()
+                UhMediaProbeCacheAndCheckpoints.writePartMeta(
+                    partFile,
+                    UhMediaProbeCacheAndCheckpoints.PartProgressMeta(totalSize.coerceAtLeast(0L), savedEtag, savedLastMod),
+                )
+
+                var copied = existingBytes
                 var lastMs = 0L
                 body.byteStream().use { input ->
-                    out.outputStream().use { output ->
+                    FileOutputStream(partFile, append).use { output ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             if (isCancelledOrPaused()) throw CancellationException("Download stopped")
@@ -852,35 +1157,44 @@ _uh_json = json.dumps(_info or {}, default=str)
                             val now = System.currentTimeMillis()
                             if (now - lastMs > 300L) {
                                 lastMs = now
-                                onProgress(copied, total)
+                                onProgress(copied, totalSize.coerceAtLeast(0L))
                             }
                         }
                         output.flush()
                     }
                 }
+                if (totalSize > 0L && copied < totalSize) {
+                    throw IllegalStateException("Truncated stream ($copied/$totalSize bytes)")
+                }
             }
+            promotePartToFinal(partFile, finalOut)
+            onProgress(finalOut.length(), finalOut.length())
             return
         }
 
-        var offset = 0L
-        var totalSize = -1L
+        var offset = existingBytes
         var lastMs = 0L
-        out.outputStream().use { output ->
+        FileOutputStream(partFile, offset > 0L).use { output ->
             while (true) {
                 if (isCancelledOrPaused()) throw CancellationException("Download stopped")
                 val end = offset + RANGE_CHUNK_BYTES - 1L
                 val rangeHdr = "bytes=$offset-$end"
                 var chunkRead = 0L
-                downloadClient.newCall(newReq(rangeHdr)).execute().use { resp ->
+                downloadClient.newCall(buildReq(rangeHdr)).execute().use { resp ->
                     if (resp.code == 416) {
                         chunkRead = -1L
                         return@use
                     }
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    if (totalSize < 0L) {
-                        val cr = resp.header("Content-Range").orEmpty()
-                        val crTotal = cr.substringAfter('/', "").toLongOrNull() ?: 0L
-                        totalSize = if (crTotal > 0L) crTotal else resp.body?.contentLength()?.coerceAtLeast(0L) ?: 0L
+                    if (totalSize <= 0L) {
+                        val crTotal = parseTotalFromContentRange(resp.header("Content-Range"))
+                        totalSize = crTotal ?: resp.body?.contentLength()?.coerceAtLeast(0L) ?: -1L
+                        if (totalSize > 0L) {
+                            UhMediaProbeCacheAndCheckpoints.writePartMeta(
+                                partFile,
+                                UhMediaProbeCacheAndCheckpoints.PartProgressMeta(totalSize, "", ""),
+                            )
+                        }
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty range chunk")
                     body.byteStream().use { input ->
@@ -909,7 +1223,17 @@ _uh_json = json.dumps(_info or {}, default=str)
             }
             output.flush()
         }
-        onProgress(out.length(), out.length())
+        promotePartToFinal(partFile, finalOut)
+        onProgress(finalOut.length(), finalOut.length())
+    }
+
+    private fun promotePartToFinal(partFile: File, finalOut: File) {
+        if (finalOut.exists()) finalOut.delete()
+        if (partFile.exists() && !partFile.renameTo(finalOut)) {
+            partFile.copyTo(finalOut, overwrite = true)
+            partFile.delete()
+        }
+        UhMediaProbeCacheAndCheckpoints.deletePartWithMeta(partFile)
     }
 
     private fun downloadWithPythonEngine(
@@ -948,7 +1272,7 @@ _uh_json = json.dumps(_info or {}, default=str)
                     break
                 }
                 val bytesNow = workDir.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith("$prefix.") }
+                    ?.filter { it.isFile && it.name.startsWith("$prefix.") && !it.name.endsWith(".partmeta") }
                     ?.sumOf { it.length() } ?: 0L
                 if (bytesNow > 0L) {
                     onProgress(bytesNow, expectedBytes)
@@ -978,6 +1302,7 @@ _opts = {
     "noplaylist": True,
     "format": _uh_fmt or "best",
     "outtmpl": _uh_out,
+    "continuedl": True,
     "retries": 5,
     "fragment_retries": 5,
     "concurrent_fragment_downloads": 4,
@@ -989,10 +1314,23 @@ if _uh_cookie:
     _opts["cookiefile"] = _uh_cookie
 if _uh_headers:
     _opts["http_headers"] = json.loads(_uh_headers)
+if _uh_qjs_path:
+    _opts["js_runtimes"] = {"quickjs": {"path": _uh_qjs_path}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb"]}}
-with yt_dlp.YoutubeDL(_opts) as _ydl:
-    _ydl.download([_uh_url])
+    if _uh_qjs_path:
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "tv_simply", "mweb"]}}
+    else:
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "android", "ios", "tv_simply"]}}
+try:
+    if _uh_is_yt and _uh_qjs_path:
+        _opts["remote_components"] = {"ejs": "github"}
+    with yt_dlp.YoutubeDL(_opts) as _ydl:
+        _ydl.download([_uh_url])
+except TypeError:
+    _opts.pop("js_runtimes", None)
+    _opts.pop("remote_components", None)
+    with yt_dlp.YoutubeDL(_opts) as _ydl:
+        _ydl.download([_uh_url])
 """.trimIndent()
 
             py.callAttr.invoke(py.builtins, "exec", arrayOf<Any?>(script, py.pyGlobals))
@@ -1010,9 +1348,9 @@ with yt_dlp.YoutubeDL(_opts) as _ydl:
 
         if (isCancelledOrPaused()) throw CancellationException("Download stopped")
         return workDir.listFiles()?.firstOrNull {
-            it.name.startsWith("$prefix.") && !it.name.endsWith(".part") && it.isFile && it.length() > 0L
+            it.name.startsWith("$prefix.") && !it.name.endsWith(".part") && !it.name.endsWith(".partmeta") && it.isFile && it.length() > 0L
         } ?: workDir.listFiles()?.firstOrNull {
-            it.name.startsWith("$prefix.") && it.isFile && it.length() > 0L
+            it.name.startsWith("$prefix.") && !it.name.endsWith(".partmeta") && it.isFile && it.length() > 0L
         } ?: throw IllegalStateException("Media track did not finish downloading")
     }
 
@@ -1048,11 +1386,15 @@ with yt_dlp.YoutubeDL(_opts) as _ydl:
             add("-i"); add(videoFile.absolutePath)
             audioFiles.forEach { (af, _) -> add("-i"); add(af.absolutePath) }
             add("-map"); add("0:v:0")
-            audioFiles.forEachIndexed { idx, _ -> add("-map"); add("${idx + 1}:a:0") }
-            audioFiles.forEachIndexed { idx, (_, meta) ->
-                if (meta.langCode.isNotBlank()) { add("-metadata:s:a:$idx"); add("language=${meta.langCode}") }
-                val cleanTitle = meta.label.substringBefore(" (").substringBefore(" •").trim()
-                if (cleanTitle.isNotBlank()) { add("-metadata:s:a:$idx"); add("title=$cleanTitle") }
+            if (audioFiles.isEmpty()) {
+                add("-map"); add("0:a?")
+            } else {
+                audioFiles.forEachIndexed { idx, _ -> add("-map"); add("${idx + 1}:a:0") }
+                audioFiles.forEachIndexed { idx, (_, meta) ->
+                    if (meta.langCode.isNotBlank()) { add("-metadata:s:a:$idx"); add("language=${meta.langCode}") }
+                    val cleanTitle = meta.label.substringBefore(" (").substringBefore(" •").trim()
+                    if (cleanTitle.isNotBlank()) { add("-metadata:s:a:$idx"); add("title=$cleanTitle") }
+                }
             }
         }
         val copyArgs = (baseArgs + listOf("-c", "copy")).toMutableList().apply {
@@ -1074,6 +1416,13 @@ with yt_dlp.YoutubeDL(_opts) as _ydl:
     }
 
     // --- Section: Helpers ---
+
+    private fun parseTotalFromContentRange(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash >= header.length - 1) return null
+        return header.substring(slash + 1).trim().toLongOrNull()?.takeIf { it > 0L }
+    }
 
     private fun resolveLanguageDisplay(lang: String): String {
         if (lang.isBlank()) return ""
@@ -1098,9 +1447,10 @@ with yt_dlp.YoutubeDL(_opts) as _ydl:
         note: String,
         codecTag: String,
         kbps: Int,
+        asrHz: Int,
     ): String {
         val cleanNote = note
-            .replace(Regex("""\b(tiny|low|medium|high|ultralow|audio only)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b(tiny|low|medium|high|ultralow|audio only|audio\s*\d+)\b""", RegexOption.IGNORE_CASE), "")
             .trim()
         val parts = ArrayList<String>()
         val mainName = langOrRole.ifBlank { cleanNote }.ifBlank { "Original" }
@@ -1110,7 +1460,11 @@ with yt_dlp.YoutubeDL(_opts) as _ydl:
         }
         if (codecTag.isNotBlank()) parts.add(codecTag)
         val joined = parts.joinToString(" • ")
-        return if (kbps > 0) "$joined ($kbps kbps)" else joined
+        return when {
+            kbps > 0 -> "$joined ($kbps kbps)"
+            asrHz > 0 -> "$joined (${asrHz / 1000} kHz)"
+            else -> joined
+        }
     }
 
     private fun parseJsonStringMap(obj: JSONObject?): Map<String, String> {

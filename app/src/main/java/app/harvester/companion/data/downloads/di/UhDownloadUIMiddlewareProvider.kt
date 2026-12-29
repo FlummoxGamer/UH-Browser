@@ -27,6 +27,7 @@ object UhDownloadUIMiddlewareProvider {
         onOpenSettings: () -> Unit,
     ): List<Middleware<UhDownloadUIState, UhDownloadUIAction>> {
         val components = (applicationContext as UHApp).components
+        app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints.initSourceUrlPrefs(applicationContext)
         val downloadFileUtils = DefaultDownloadFileUtils(applicationContext) {
             DownloadLocationResolver.resolveTargetDirectory(applicationContext)
         }

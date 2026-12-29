@@ -162,6 +162,7 @@ class MainMenuDialogFragment : BottomSheetDialogFragment() {
                                         showUpdateBadge = showUpdateBadge,
                                         onHistory = { navigateSafe(UhRoute.History) },
                                         onDownloads = { navigateSafe(UhRoute.Downloads) },
+                                        onMediaDownloader = { navigateSafe(UhRoute.MediaDownloader()) },
                                         onBookmarks = { navigateSafe(UhRoute.Bookmarks) },
                                         onNewPrivateTab = {
                                             dismissAllowingStateLoss()
@@ -247,6 +248,7 @@ class MainMenuDialogFragment : BottomSheetDialogFragment() {
                                         },
                                         onHistory = { navigateSafe(UhRoute.History) },
                                         onDownloads = { navigateSafe(UhRoute.Downloads) },
+                                        onMediaDownloader = { navigateSafe(UhRoute.MediaDownloader()) },
                                         onBookmarks = { navigateSafe(UhRoute.Bookmarks) },
                                         onNewPrivateTab = {
                                             dismissAllowingStateLoss()

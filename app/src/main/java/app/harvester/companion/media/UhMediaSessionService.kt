@@ -56,6 +56,7 @@ class UhMediaSessionService : Service() {
         const val ACTION_FORWARD_10 = "app.harvester.companion.media.FORWARD_10"
         const val ACTION_NEXT = "app.harvester.companion.media.NEXT"
         const val ACTION_STOP = "app.harvester.companion.media.STOP"
+        const val ACTION_DISMISS_PAUSED = "app.harvester.companion.media.DISMISS_PAUSED"
         const val EXTRA_STARTED_IN_FOREGROUND = "extra_started_in_foreground"
 
         @Volatile
@@ -120,7 +121,11 @@ class UhMediaSessionService : Service() {
 
         serviceScope.launch {
             UhMediaController.state.collect { snapshot ->
-                val eligible = snapshot.isActive && (
+                val suppressed = UhMediaController.isNotificationDismissed() &&
+                    !snapshot.isPlaying &&
+                    !snapshot.isBuffering &&
+                    !snapshot.isInPipMode
+                val eligible = !suppressed && snapshot.isActive && (
                     snapshot.isPlaying ||
                         snapshot.hasUserStartedPlayback ||
                         snapshot.audioOnly ||
@@ -143,6 +148,11 @@ class UhMediaSessionService : Service() {
             ACTION_PLAY_PAUSE -> UhMediaController.togglePlayPause()
             ACTION_FORWARD_10 -> UhMediaController.seekRelative(10L)
             ACTION_NEXT -> UhMediaController.nextTrack()
+            ACTION_DISMISS_PAUSED -> {
+                UhMediaController.onNotificationDismissed(fromPauseSwipe = true)
+                teardownNotificationAndStop()
+                return START_NOT_STICKY
+            }
             ACTION_STOP -> {
                 if (intent.getBooleanExtra(EXTRA_STARTED_IN_FOREGROUND, false) && !isForeground) {
                     promoteToForegroundSafely(buildNotification(UhMediaController.state.value))
@@ -159,7 +169,11 @@ class UhMediaSessionService : Service() {
             promoteToForegroundSafely(buildNotification(snap))
         }
 
-        if (snap.isActive) {
+        val suppressed = UhMediaController.isNotificationDismissed() &&
+            !snap.isPlaying &&
+            !snap.isBuffering &&
+            !snap.isInPipMode
+        if (snap.isActive && !suppressed) {
             renderSnapshot(snap)
         } else {
             teardownNotificationAndStop()
@@ -387,7 +401,11 @@ class UhMediaSessionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val deletePendingIntent = serviceActionIntent(ACTION_STOP, 106)
+        val keepOngoing = snapshot.isPlaying || snapshot.isBuffering || snapshot.isInPipMode
+        val deletePendingIntent = serviceActionIntent(
+            if (keepOngoing) ACTION_STOP else ACTION_DISMISS_PAUSED,
+            if (keepOngoing) 106 else 107,
+        )
 
         val prevAction = UhSystemIconHelper.notificationAction(
             this,
@@ -425,7 +443,6 @@ class UhMediaSessionService : Service() {
             snapshot.isBuffering -> "Buffering…"
             else -> snapshot.artist.ifBlank { "UH Browser" }
         }
-        val keepOngoing = snapshot.isPlaying || snapshot.isBuffering || snapshot.isInPipMode
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(
                 UhSystemIconHelper.notificationSmallIconRes(
@@ -441,6 +458,7 @@ class UhMediaSessionService : Service() {
                 else NotificationCompat.VISIBILITY_PUBLIC
             )
             .setOngoing(keepOngoing)
+            .setAutoCancel(false)
             .setSilent(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)

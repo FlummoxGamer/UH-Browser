@@ -90,6 +90,8 @@ internal interface UhDownloadDao {
 
     @Delete suspend fun delete(entity: UhDownloadEntity)
 
+    @Query("DELETE FROM downloads WHERE id = :id") suspend fun deleteById(id: String)
+
     @Query("DELETE FROM downloads") suspend fun deleteAllDownloads()
 
     @Query("SELECT * FROM downloads ORDER BY created_at DESC")
@@ -211,7 +213,7 @@ class UhDownloadStorage(context: Context) {
         downloadDao.getDownloadsPaged().map { entity -> entity.toDownloadState() }
 
     suspend fun remove(download: DownloadState) {
-        downloadDao.delete(download.toUhDownloadEntity())
+        downloadDao.deleteById(download.id)
     }
 
     suspend fun update(download: DownloadState) {

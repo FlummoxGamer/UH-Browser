@@ -127,6 +127,21 @@ object SettingsPrefs {
                 editor.putBoolean(K_VIDEO_FS_QUICK_STRIP, true)
             }
         }
+        if (currentVer < 8) {
+            // Migrate untouched subtitle defaults to Shadow + 125% for both Native Player and Web Override.
+            if (!prefs.getBoolean(K_USER_TOUCHED_SUB_BG_STYLE, false)) {
+                editor.putString(K_VIDEO_SUB_BG_STYLE, "shadow")
+            }
+            if (!prefs.getBoolean(K_USER_TOUCHED_SUB_FONT_SCALE, false)) {
+                editor.putInt(K_VIDEO_SUB_FONT_SCALE, 125)
+            }
+            if (!prefs.getBoolean(K_USER_TOUCHED_WEB_SUB_BG_STYLE, false)) {
+                editor.putString(K_WEB_SUB_BG_STYLE, "shadow")
+            }
+            if (!prefs.getBoolean(K_USER_TOUCHED_WEB_SUB_FONT_SCALE, false)) {
+                editor.putInt(K_WEB_SUB_FONT_SCALE, 125)
+            }
+        }
         editor.putInt(K_DEFAULTS_MIGRATION_VER, CURRENT_DEFAULTS_MIGRATION_VER)
         editor.apply()
     }
@@ -247,6 +262,8 @@ object SettingsPrefs {
         val edit = p(ctx).edit().putInt(key, v)
         if (key == K_ADV_DOH_PROVIDER) edit.putBoolean(K_USER_TOUCHED_DOH, true)
         if (key == K_TAB_SLEEP_SECONDS) edit.putBoolean(K_USER_TOUCHED_TAB_SLEEP, true)
+        if (key == K_VIDEO_SUB_FONT_SCALE) edit.putBoolean(K_USER_TOUCHED_SUB_FONT_SCALE, true)
+        if (key == K_WEB_SUB_FONT_SCALE) edit.putBoolean(K_USER_TOUCHED_WEB_SUB_FONT_SCALE, true)
         edit.apply()
         when (key) {
             K_ADDRESS_BAR_POSITION -> _addressBarBottomFlow.value = (v == 1)
@@ -266,6 +283,7 @@ object SettingsPrefs {
     fun setString(ctx: Context, key: String, v: String) {
         val edit = p(ctx).edit().putString(key, v)
         if (key == K_VIDEO_SUB_BG_STYLE) edit.putBoolean(K_USER_TOUCHED_SUB_BG_STYLE, true)
+        if (key == K_WEB_SUB_BG_STYLE) edit.putBoolean(K_USER_TOUCHED_WEB_SUB_BG_STYLE, true)
         edit.apply()
         if (key == "custom_download_uri") {
             _customDownloadUriFlow.value = v
@@ -640,7 +658,7 @@ object SettingsPrefs {
     const val K_PULL_TO_REFRESH = "pull_to_refresh"
 
     const val K_DEFAULTS_MIGRATION_VER = "defaults_migration_ver"
-    const val CURRENT_DEFAULTS_MIGRATION_VER = 7
+    const val CURRENT_DEFAULTS_MIGRATION_VER = 8
     private const val K_USER_TOUCHED_AUTO_HIDE = "user_touched_auto_hide_bar"
     private const val K_USER_TOUCHED_SWIPE_FULLSCREEN = "user_touched_swipe_fullscreen"
     private const val K_USER_TOUCHED_DOH = "user_touched_doh"
@@ -649,6 +667,9 @@ object SettingsPrefs {
     private const val K_USER_TOUCHED_VIDEO_NATIVE_PIP = "user_touched_video_native_pip"
     private const val K_USER_TOUCHED_SWIPE_BR_VOL = "user_touched_swipe_br_vol"
     private const val K_USER_TOUCHED_SUB_BG_STYLE = "user_touched_sub_bg_style"
+    private const val K_USER_TOUCHED_SUB_FONT_SCALE = "user_touched_sub_font_scale"
+    private const val K_USER_TOUCHED_WEB_SUB_BG_STYLE = "user_touched_web_sub_bg_style"
+    private const val K_USER_TOUCHED_WEB_SUB_FONT_SCALE = "user_touched_web_sub_font_scale"
     private const val K_USER_TOUCHED_TAB_SLEEP = "user_touched_tab_sleep"
 
     const val K_SEARCH_SUGGESTIONS = "search_suggestions"

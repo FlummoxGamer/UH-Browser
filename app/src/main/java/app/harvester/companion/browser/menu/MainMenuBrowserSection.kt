@@ -45,6 +45,7 @@ internal fun MainMenuBrowserContent(
     onShare: () -> Unit,
     onHistory: () -> Unit,
     onDownloads: () -> Unit,
+    onMediaDownloader: () -> Unit,
     onBookmarks: () -> Unit,
     onNewPrivateTab: () -> Unit,
     onTranslate: () -> Unit,
@@ -79,7 +80,9 @@ internal fun MainMenuBrowserContent(
             onNewPrivateTab = onNewPrivateTab
         )
 
-        // Row 2: Full-Width Settings Pill directly below top 4 icons
+        // Row 2: Media Downloader + Settings Pills
+        MenuMediaDownloaderRow(onClick = onMediaDownloader)
+
         MenuSettingsPillFooter(
             showUpdateBadge = showUpdateBadge,
             onClick = onSettings,

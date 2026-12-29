@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 @Composable
 fun UhDownloadsRouteScreen(
     onSettingsClick: () -> Unit,
+    onMediaDownloaderClick: () -> Unit = {},
     onBackClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -76,6 +77,7 @@ fun UhDownloadsRouteScreen(
     UhDownloadScreen(
         downloadsStore = downloadStore,
         onItemClick = { openDownloadItem(context, it) },
+        onMediaDownloaderClick = onMediaDownloaderClick,
         onSettingsClick = onSettingsClick,
         onBackClick = onBackClick,
     )

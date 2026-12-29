@@ -50,6 +50,11 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
             </intent-filter>
+            <intent-filter android:label="Download with UH">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <activity-alias
@@ -118,7 +123,8 @@
             android:name=".media.UhVideoPlayerActivity"
             android:exported="true"
             android:label="UH Player"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.harvester.companion.player"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"

@@ -31,6 +31,7 @@ import androidx.lifecycle.lifecycleScope
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.toolbar.UhGlobalToolbar
 import app.harvester.companion.capture.CaptureFloatingPill
+import app.harvester.companion.core.downloads.UhMediaDownloaderScreen
 import app.harvester.companion.data.downloads.ui.UhDownloadSettingsScreen
 import app.harvester.companion.data.downloads.ui.UhDownloadsRouteScreen
 import app.harvester.companion.home.host.HomeActivityNavHelper
@@ -270,6 +271,7 @@ class HomeActivity : AppCompatActivity() {
                             is UhRoute.Downloads -> {
                                 UhDownloadsRouteScreen(
                                     onSettingsClick = { appRouter.openLibrary(UhRoute.DownloadSettings) },
+                                    onMediaDownloaderClick = { appRouter.openLibrary(UhRoute.MediaDownloader()) },
                                     onBackClick = { appRouter.popBack() },
                                 )
                             }
@@ -277,6 +279,16 @@ class HomeActivity : AppCompatActivity() {
                             is UhRoute.DownloadSettings -> {
                                 UhDownloadSettingsScreen(
                                     onBack = { appRouter.popBack() },
+                                )
+                            }
+
+                            is UhRoute.MediaDownloader -> {
+                                val selectedTab = if (isCoreReady) app?.components?.store?.state?.selectedTab else null
+                                UhMediaDownloaderScreen(
+                                    initialUrl = currentRoute.initialUrl,
+                                    currentTabUrl = selectedTab?.content?.url.orEmpty(),
+                                    isCurrentTabPrivate = selectedTab?.content?.private == true,
+                                    onBackClick = { appRouter.popBack() },
                                 )
                             }
 

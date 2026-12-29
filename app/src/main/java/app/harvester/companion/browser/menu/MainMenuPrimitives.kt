@@ -324,3 +324,64 @@ internal fun MenuSettingsPillFooter(
         }
     }
 }
+
+@Composable
+internal fun MenuMediaDownloaderRow(
+    onClick: () -> Unit,
+) {
+    val pillShape = RoundedCornerShape(18.dp)
+    Surface(
+        shape = pillShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = menuCardBorder(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(pillShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = uhIconPainter(id = UhIconId.UH_IC_FILE_DOWNLOAD_24),
+                    contentDescription = "Media Downloader",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Media Downloader",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Paste any link to download video, audio, or files",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                painter = uhIconPainter(id = UhIconId.IC_FORWARD),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}

@@ -186,8 +186,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         preferredAudioLang = savedPlayerPrefs.preferredAudioLang
         preferredSubtitleLang = savedPlayerPrefs.preferredSubtitleLang
         subtitleConfigState.value = PlayerSubtitleConfig(
-            fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 100).coerceIn(60, 200),
-            bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "none"),
+            fontScalePercent = SettingsPrefs.getInt(this, SettingsPrefs.K_VIDEO_SUB_FONT_SCALE, 125).coerceIn(60, 200),
+            bgStyle = SettingsPrefs.getString(this, SettingsPrefs.K_VIDEO_SUB_BG_STYLE, "shadow"),
             textColor = savedPlayerPrefs.subtitleTextColor,
             bottomOffsetPercent = savedPlayerPrefs.subtitleBottomOffsetPct,
             offsetMs = savedPlayerPrefs.subtitleOffsetMs,
@@ -261,7 +261,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     holdBoostSpeed = holdBoostSpeed,
                     hardwareVolumePercent = hardwareVolumePercentState.intValue,
                     hardwareVolumeTick = hardwareVolumeTickState.longValue,
-                    onBack = { finish() },
+                    onBack = { finishAndRemoveTask() },
                     onTogglePlay = { if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play() },
                     onSeekTo = { seekAbsoluteMs(it) },
                     onSeekRelative = { seekRelativeMs(it) },
@@ -1074,7 +1074,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 playerState.value?.pause()
                 persistResumeProgress()
-                finish()
+                finishAndRemoveTask()
                 return
             }
             applyImmersiveFullscreen()

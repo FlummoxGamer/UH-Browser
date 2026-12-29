@@ -402,8 +402,8 @@
     function classifyMediaHint(url, type, mime) {
         const lower = String(url || "").toLowerCase();
         const m = String(mime || "").toLowerCase();
-        if (m.includes("mpegurl") || m.includes("x-mpegurl") || /\.m3u8(\?|#|$)/i.test(lower) || /\/m3u8(\/|\?|#|$)/i.test(lower)) return "hls";
-        if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower)) return "dash";
+        if (m.includes("mpegurl") || m.includes("x-mpegurl") || /\.m3u8(\?|#|$)/i.test(lower) || /\/m3u8(\/|\?|#|$)/i.test(lower) || /[?&](?:type|format|ext)=m3u8\b/i.test(lower)) return "hls";
+        if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower) || /[?&](?:type|format|ext)=mpd\b/i.test(lower)) return "dash";
         if (/\.vtt(\?|#|$)|\.srt(\?|#|$)|\.ttml(\?|#|$)|\.ass(\?|#|$)/i.test(lower) || m.startsWith("text/vtt")) return "subtitle";
         if (/\.(ts|m4s|cmf[av]|key)(\?|#|$)/i.test(lower)) return "";
         if (type !== "media" && /(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b/i.test(lower) && !m.includes("mpegurl") && !m.includes("dash")) return "";

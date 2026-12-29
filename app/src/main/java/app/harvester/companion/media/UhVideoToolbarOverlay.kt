@@ -85,6 +85,7 @@ fun UhWebVideoToolbar(
     tabUrl: String,
     isBarBottom: Boolean,
     isHtml5Fullscreen: Boolean,
+    surfaceTranslationYPx: Float = 0f,
 ) {
     val context = LocalContext.current
     val activity = context as? HomeActivity
@@ -193,8 +194,10 @@ fun UhWebVideoToolbar(
                 else -> 8.dp.toPx()
             }
         }
+        val topOffsetPx = surfaceTranslationYPx.coerceIn(0f, maxHeightPx * 0.5f)
+        val viewportHeightPx = (maxHeightPx - topOffsetPx).coerceAtLeast(120f)
         val autoY = if (vRect != null) {
-            (vRect.bottom * maxHeightPx + smartBelowOffsetPx)
+            (topOffsetPx + vRect.bottom * viewportHeightPx + smartBelowOffsetPx)
                 .coerceIn(topMinY, bottomMaxY)
         } else {
             bottomMaxY
@@ -337,14 +340,13 @@ fun UhWebVideoToolbar(
         }
 
         // In-place Audio-Only Player Overlay matches the exact video bounds directly when visible;
-        // falls back to a compact bottom strip when the user scrolls away or switches tabs.
+        // falls back to a compact bottom strip only when the video actually scrolls out of view.
         if (showAudioCard) {
             val inlineSlot = vRect?.takeIf {
                 it.bottom > 0.04f &&
                     it.top < 0.96f &&
                     (it.right - it.left) > 0.10f &&
-                    (it.bottom - it.top) > 0.06f &&
-                    !media.isScrolling
+                    (it.bottom - it.top) > 0.06f
             }
             if (inlineSlot != null) {
                 val clampedL = inlineSlot.left.coerceIn(0f, 1f)
@@ -352,23 +354,28 @@ fun UhWebVideoToolbar(
                 val clampedR = inlineSlot.right.coerceIn(clampedL, 1f)
                 val clampedB = inlineSlot.bottom.coerceIn(clampedT, 1f)
                 val slotLeftPx = (clampedL * maxWidthPx).roundToInt()
-                val slotTopPx = (clampedT * maxHeightPx).roundToInt()
+                val rawTopPx = (topOffsetPx + clampedT * viewportHeightPx).roundToInt()
+                val rawBottomPx = (topOffsetPx + clampedB * viewportHeightPx).roundToInt()
+                val slotTopPx = rawTopPx.coerceIn(0, maxHeightPx.roundToInt())
+                val slotHeightPx = (rawBottomPx - slotTopPx).coerceAtLeast(0)
                 val slotW = with(density) { ((clampedR - clampedL) * maxWidthPx).toDp() }
-                val slotH = with(density) { ((clampedB - clampedT) * maxHeightPx).toDp() }
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(slotLeftPx, slotTopPx) }
-                        .width(slotW)
-                        .height(slotH)
-                        .clipToBounds(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    UhAudioOnlyPlayerOverlay(
-                        media = media,
-                        currentHost = currentHost,
-                        inPlace = true,
-                        onReturnToVideo = { UhMediaController.exitAudioOnly() },
-                    )
+                val slotH = with(density) { slotHeightPx.toDp() }
+                if (slotHeightPx > 16) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(slotLeftPx, slotTopPx) }
+                            .width(slotW)
+                            .height(slotH)
+                            .clipToBounds(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UhAudioOnlyPlayerOverlay(
+                            media = media,
+                            currentHost = currentHost,
+                            inPlace = true,
+                            onReturnToVideo = { UhMediaController.exitAudioOnly() },
+                        )
+                    }
                 }
             } else {
                 Box(

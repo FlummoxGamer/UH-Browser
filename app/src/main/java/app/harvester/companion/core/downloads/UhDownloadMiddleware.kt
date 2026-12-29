@@ -113,11 +113,22 @@ class UhDownloadMiddleware(
     }
 
     private fun removeDownload(downloadToDelete: DownloadState, removeFromDisk: Boolean) {
+        removeStatusBarNotification(downloadToDelete)
+        UhMediaProbeCacheAndCheckpoints.clearCheckpoint(applicationContext, downloadToDelete.id)
         scope.launch {
             if (removeFromDisk) {
-                removeFileFromStorage(downloadToDelete)
+                runCatching { removeFileFromStorage(downloadToDelete) }
             }
-            downloadStorage.remove(downloadToDelete)
+            runCatching { UhDownloadFileWriter(applicationContext).deleteExistingPartial(downloadToDelete, android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q && !downloadToDelete.directoryPath.startsWith("content://")) }
+            runCatching { downloadStorage.remove(downloadToDelete) }
+        }
+    }
+
+    private fun removeStatusBarNotification(download: DownloadState) {
+        runCatching {
+            val nm = NotificationManagerCompat.from(applicationContext)
+            nm.cancel(UhDownloadNotification.notificationIdFor(download))
+            download.notificationId?.let { nm.cancel(it) }
         }
     }
 
@@ -130,19 +141,37 @@ class UhDownloadMiddleware(
     }
 
     private fun removeFileFromStorage(download: DownloadState) {
+        val fileName = download.fileName?.trim().orEmpty()
+        if (fileName.isBlank()) return
         if (download.directoryPath.startsWith("content://")) {
-            if (!DownloadLocationResolver.deleteSafFile(applicationContext, download.directoryPath, download.fileName)) {
-                app.harvester.companion.UHLog.w("download_warn", "Failed to delete SAF download file: ${download.fileName}")
-            }
+            DownloadLocationResolver.deleteSafFile(applicationContext, download.directoryPath, fileName)
+            UhDownloadMediaStoreHelper.deleteSafPartialFiles(applicationContext, download.directoryPath, fileName)
             return
         }
-        val fileExists = downloadFileUtils.fileExists(directoryPath = download.directoryPath, fileName = download.fileName)
-        if (!fileExists) return
-        downloadFileUtils.deleteMediaFile(
-            contentResolver = applicationContext.contentResolver,
-            directoryPath = download.directoryPath,
-            fileName = download.fileName,
-        )
+        val resolvedDir = UhDownloadMediaStoreHelper.resolveDirPath(download.directoryPath)
+        val rawFile = java.io.File(resolvedDir, fileName)
+        if (rawFile.exists() && rawFile.isFile) {
+            runCatching { rawFile.delete() }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            runCatching {
+                val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val relPath = UhDownloadMediaStoreHelper.resolveRelativePath(resolvedDir)
+                val entry = UhDownloadMediaStoreHelper.findExistingMediaEntry(applicationContext, collection, fileName, relPath)
+                if (entry != null) {
+                    applicationContext.contentResolver.delete(entry.uri, null, null)
+                }
+            }
+        }
+        if (downloadFileUtils.fileExists(directoryPath = download.directoryPath, fileName = fileName)) {
+            runCatching {
+                downloadFileUtils.deleteMediaFile(
+                    contentResolver = applicationContext.contentResolver,
+                    directoryPath = download.directoryPath,
+                    fileName = fileName,
+                )
+            }
+        }
     }
 
     private fun removeDownloads() = scope.launch {

@@ -62,6 +62,7 @@ fun BrowserOverlays(
     pendingUrlFlow: StateFlow<String>? = null,
     isEditingFlow: StateFlow<Boolean>? = null,
     isInPipModeFlow: StateFlow<Boolean>? = null,
+    surfaceTranslationYPxFlow: StateFlow<Float>? = null,
     onBeforeNavigation: () -> Unit = {},
     downloadAlertFlow: StateFlow<BrowserDownloadAlertState?>? = null,
     onDismissDownloadAlert: () -> Unit = {},
@@ -74,6 +75,7 @@ fun BrowserOverlays(
     val pendingUrl by (pendingUrlFlow?.collectAsState() ?: remember { mutableStateOf("") })
     val isEditing by (isEditingFlow?.collectAsState() ?: remember { mutableStateOf(false) })
     val isInPipMode by (isInPipModeFlow?.collectAsState() ?: remember { mutableStateOf(false) })
+    val surfaceTranslationYPx by (surfaceTranslationYPxFlow?.collectAsState() ?: remember { mutableStateOf(0f) })
     val liveNavTarget by UhNavigationCompatState.liveNavigationTarget.collectAsState()
     val blockedRedirect by UhShieldEngine.blockedRedirectEvent.collectAsState()
     val readerState by ReaderModeManager.state.collectAsState()
@@ -288,6 +290,7 @@ fun BrowserOverlays(
                 tabUrl = rawUrl.ifBlank { effectiveUrl },
                 isBarBottom = isBarBottom,
                 isHtml5Fullscreen = false,
+                surfaceTranslationYPx = surfaceTranslationYPx,
             )
         }
     }

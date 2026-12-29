@@ -1,13 +1,18 @@
 package app.harvester.companion.data.downloads.middleware
 
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.downloads.DownloadLocationResolver
+import app.harvester.companion.core.downloads.UhDownloadFileRouter
 import app.harvester.companion.core.downloads.UhDownloadService
+import app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints
 import app.harvester.companion.data.downloads.UhDownloadUIAction
 import app.harvester.companion.data.downloads.UhDownloadUIState
 import app.harvester.companion.data.downloads.UhFileItem
@@ -39,7 +44,7 @@ class UhDownloadDeleteMiddleware(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val deleteBehaviorProvider: () -> UhDeleteDownloadBehavior,
 ) : Middleware<UhDownloadUIState, UhDownloadUIAction> {
-    private var lastDeleteOperation: DeleteOperation? = null
+    private val pendingOperations = ArrayList<DeleteOperation>()
     private val coroutineScope = CoroutineScope(dispatcher)
 
     override fun invoke(
@@ -49,30 +54,42 @@ class UhDownloadDeleteMiddleware(
     ) {
         next(action)
         when (action) {
-            is UhDownloadUIAction.RequestDeleteMultiple -> handleCompletedDownloadDeleteRequest(store, action.items)
+            is UhDownloadUIAction.RequestDeleteMultiple -> handleMultiOrCompletedDeleteRequest(store, action.items)
             is UhDownloadUIAction.RequestDelete -> {
                 when (action.item.status) {
-                    is UhFileItem.Status.Completed -> handleCompletedDownloadDeleteRequest(store, setOf(action.item))
-                    else -> removeDownload(store, action.item.id, removeFromDisk = true)
+                    is UhFileItem.Status.Completed -> handleMultiOrCompletedDeleteRequest(store, setOf(action.item))
+                    else -> {
+                        if (action.isSwipe) {
+                            store.dispatch(UhDownloadUIAction.AddPendingDeletionSet(setOf(action.item), removeFromDisk = true))
+                        } else {
+                            removeDownload(store, action.item.id, removeFromDisk = true)
+                        }
+                    }
                 }
             }
             is UhDownloadUIAction.ConfirmMultiSelectDelete -> {
-                val removeFromDisk = deleteBehaviorProvider() == UhDeleteDownloadBehavior.DELETE_FROM_DEVICE
+                val removeFromDisk = action.removeFromDisk ?: (deleteBehaviorProvider() != UhDeleteDownloadBehavior.DELETE_FROM_HISTORY)
                 store.dispatch(UhDownloadUIAction.AddPendingDeletionSet(removeFromDisk = removeFromDisk, items = action.items))
             }
             is UhDownloadUIAction.AddPendingDeletionSet -> startDelayedRemoval(store, action.items, action.removeFromDisk, undoDelay)
-            is UhDownloadUIAction.UndoPendingDeletion -> lastDeleteOperation?.cancel()
+            is UhDownloadUIAction.UndoPendingDeletion -> {
+                pendingOperations.lastOrNull()?.cancel()
+            }
             else -> {}
         }
     }
 
-    private fun handleCompletedDownloadDeleteRequest(
+    private fun handleMultiOrCompletedDeleteRequest(
         store: Store<UhDownloadUIState, UhDownloadUIAction>,
         items: Set<UhFileItem>,
     ) {
         val deleteBehavior = deleteBehaviorProvider()
         if (deleteBehavior == UhDeleteDownloadBehavior.ASK_WHEN_DELETING) {
-            store.dispatch(UhDownloadUIAction.ShowDeleteDialog(items))
+            if (items.size > 1) {
+                store.dispatch(UhDownloadUIAction.ShowMultiSelectDeleteDialog(items))
+            } else {
+                store.dispatch(UhDownloadUIAction.ShowDeleteDialog(items))
+            }
         } else {
             if (items.size > 1) {
                 store.dispatch(UhDownloadUIAction.ShowMultiSelectDeleteDialog(items))
@@ -87,21 +104,23 @@ class UhDownloadDeleteMiddleware(
         store: Store<UhDownloadUIState, UhDownloadUIAction>,
         items: Set<UhFileItem>,
         removeFromDisk: Boolean,
-        delay: Long,
+        delayMs: Long,
     ) {
         val itemIds = items.map { it.id }.toSet()
+        lateinit var operation: DeleteOperation
         val job = coroutineScope.launch {
             try {
-                delay(delay)
+                delay(delayMs)
                 itemIds.forEach { removeDownload(store, it, removeFromDisk) }
                 store.dispatch(UhDownloadUIAction.FileItemDeletedSuccessfully)
-            } catch (e: CancellationException) {
+            } catch (_: CancellationException) {
                 store.dispatch(UhDownloadUIAction.UndoPendingDeletionSet(itemIds))
             } finally {
-                if (lastDeleteOperation?.items == itemIds) lastDeleteOperation = null
+                pendingOperations.remove(operation)
             }
         }
-        lastDeleteOperation = DeleteOperation(job, itemIds)
+        operation = DeleteOperation(job, itemIds)
+        pendingOperations.add(operation)
     }
 
     private fun removeDownload(
@@ -109,11 +128,11 @@ class UhDownloadDeleteMiddleware(
         id: String,
         removeFromDisk: Boolean,
     ) {
-        removeDownloadUseCase(id, removeFromDisk)
         store.dispatch(UhDownloadUIAction.CancelDownload(id))
+        removeDownloadUseCase(id, removeFromDisk)
     }
 
-    private data class DeleteOperation(
+    private class DeleteOperation(
         private val deleteJob: Job,
         val items: Set<String>,
     ) {
@@ -161,11 +180,54 @@ class UhDownloadUIShareMiddleware(
         next(action)
         when (action) {
             is UhDownloadUIAction.ShareUrlClicked -> {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, action.url)
+                val realUrl = UhMediaProbeCacheAndCheckpoints.resolveRealSourceUrl(action.url, action.referrerUrl)
+                if (realUrl.isBlank()) {
+                    Toast.makeText(applicationContext, "Source link unavailable for this download", Toast.LENGTH_SHORT).show()
+                } else {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, realUrl)
+                    }
+                    applicationContext.startActivity(
+                        Intent.createChooser(intent, "Share link").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
                 }
-                applicationContext.startActivity(Intent.createChooser(intent, "Share URL").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            is UhDownloadUIAction.CopyUrlClicked -> {
+                val realUrl = UhMediaProbeCacheAndCheckpoints.resolveRealSourceUrl(action.url, action.referrerUrl)
+                if (realUrl.isBlank()) {
+                    Toast.makeText(applicationContext, "Source link unavailable for this download", Toast.LENGTH_SHORT).show()
+                } else {
+                    val cm = applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Download link", realUrl))
+                    Toast.makeText(applicationContext, "Link copied", Toast.LENGTH_SHORT).show()
+                }
+            }
+            is UhDownloadUIAction.OpenWithClicked -> {
+                val fileName = action.item.fileName.orEmpty()
+                val uri = UhDownloadFileRouter.resolveUri(
+                    context = applicationContext,
+                    directoryPath = action.item.directoryPath,
+                    fileName = fileName,
+                )
+                if (uri == null) {
+                    Toast.makeText(applicationContext, "Downloaded file unavailable", Toast.LENGTH_SHORT).show()
+                } else {
+                    val mime = UhDownloadFileRouter.resolveMimeType(fileName, action.item.contentType)
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    runCatching {
+                        applicationContext.startActivity(
+                            Intent.createChooser(viewIntent, fileName.ifBlank { "Open with" })
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure { t ->
+                        UHLog.throwable("download_warn", "Open with chooser failed for $fileName", t)
+                        Toast.makeText(applicationContext, "No app found to open this file", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             is UhDownloadUIAction.ShareFileClicked -> {
                 val uri = if (action.directoryPath.startsWith("content://")) {
@@ -175,9 +237,12 @@ class UhDownloadUIShareMiddleware(
                         fileName = action.fileName,
                         directoryPath = action.directoryPath,
                     )
+                } ?: action.fileName?.takeIf { it.isNotBlank() }?.let {
+                    UhDownloadFileRouter.resolveUri(applicationContext, action.directoryPath, it)
                 }
                 if (uri == null) {
                     UHLog.w("download_warn", "Cannot share download file; URI not found for ${action.fileName}")
+                    Toast.makeText(applicationContext, "Downloaded file unavailable", Toast.LENGTH_SHORT).show()
                 } else {
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = action.contentType ?: "*/*"
@@ -238,9 +303,8 @@ class UhDownloadsServiceCommunicationMiddleware(private val context: Context) : 
                 context.startService(intent)
             }
         } catch (_: Exception) {
-            try {
-                ContextCompat.startForegroundService(context, intent)
-            } catch (_: Exception) {}
+            // Never escalate non-foreground control actions (PAUSE/CANCEL) into startForegroundService,
+            // because those branches stop rather than promote to foreground and would trigger RemoteServiceException.
         }
     }
 }

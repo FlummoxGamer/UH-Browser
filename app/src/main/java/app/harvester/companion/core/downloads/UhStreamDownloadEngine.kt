@@ -72,6 +72,7 @@ internal object UhStreamDownloadEngine {
             meta?.kind == "audio_extract"
         val isMultiAudioMkv = !isAudioOnly && (
             initialState.contentType.equals("video/x-matroska", ignoreCase = true) ||
+                initialState.fileName.orEmpty().endsWith(".mkv", ignoreCase = true) ||
                 (meta?.allAudioUrls?.size ?: 0) > 1 ||
                 (meta?.allAudioDashRepIds?.size ?: 0) > 1
             )
@@ -87,8 +88,8 @@ internal object UhStreamDownloadEngine {
             isMultiAudioMkv -> "mkv"
             else -> "mp4"
         }
-        val workDir = File(context.cacheDir, "uh_stream_${initialState.id.take(12)}_${System.currentTimeMillis() % 10000}")
-        workDir.mkdirs()
+        val workDir = UhMediaProbeCacheAndCheckpoints.checkpointWorkDir(context, initialState.id, initialState.private)
+        val remuxDoneMarker = File(workDir, ".remux_done")
 
         var latestState = initialState.copy(
             contentType = outMime,
@@ -110,8 +111,9 @@ internal object UhStreamDownloadEngine {
             if (tick % 3 == 0) onPostNotification(latestState, false)
         }
 
-        try {
-            val outputFile = File(workDir, "final_output.$outExt")
+        val outputFile = File(workDir, "final_output.$outExt")
+        if (!(remuxDoneMarker.isFile && outputFile.isFile && outputFile.length() > 0L)) {
+            remuxDoneMarker.delete()
             val isHls = UhMediaStreamDownloader.isHlsStream(initialState.url, initialState.contentType) || meta?.kind == "hls"
             val isDash = UhMediaStreamDownloader.isDashStream(initialState.url, initialState.contentType) || meta?.kind == "dash"
 
@@ -169,29 +171,30 @@ internal object UhStreamDownloadEngine {
             if (!outputFile.exists() || outputFile.length() <= 0L) {
                 throw IOException("Output media file was empty after local remux")
             }
-
-            val finalSize = outputFile.length()
-            val finalState = latestState.copy(
-                currentBytesCopied = finalSize,
-                contentLength = finalSize,
-                contentType = outMime,
-            )
-            uhWriter.useFileStream(
-                download = finalState,
-                append = false,
-                shouldUseScopedStorage = shouldUseScopedStorage,
-                onUpdateState = { updated ->
-                    latestState = updated
-                    onStateUpdate(updated)
-                },
-            ) { outStream: OutputStream ->
-                outputFile.inputStream().use { input -> input.copyTo(outStream, bufferSize = 64 * 1024) }
-                outStream.flush()
-            }
-            onCompleted(finalState, finalSize)
-        } finally {
-            runCatching { workDir.deleteRecursively() }
+            remuxDoneMarker.writeText("ok")
         }
+
+        if (isCancelledOrPaused()) throw CancellationException("User paused/cancelled stream download")
+        val finalSize = outputFile.length()
+        val finalState = latestState.copy(
+            currentBytesCopied = finalSize,
+            contentLength = finalSize,
+            contentType = outMime,
+        )
+        uhWriter.useFileStream(
+            download = finalState,
+            append = false,
+            shouldUseScopedStorage = shouldUseScopedStorage,
+            onUpdateState = { updated ->
+                latestState = updated
+                onStateUpdate(updated)
+            },
+        ) { outStream: OutputStream ->
+            outputFile.inputStream().use { input -> input.copyTo(outStream, bufferSize = 64 * 1024) }
+            outStream.flush()
+        }
+        onCompleted(finalState, finalSize)
+        UhMediaProbeCacheAndCheckpoints.clearCheckpoint(context, initialState.id)
     }
 
     // --- Section: HlsLocalDownloadAndDecryptPipeline ---
@@ -436,26 +439,53 @@ internal object UhStreamDownloadEngine {
         if (jobs.isEmpty()) throw IOException("HLS playlist contained no downloadable segments")
 
         val segDir = File(workDir, "${prefix}_segs").apply { mkdirs() }
+        val initFile = File(segDir, "init_map.bin")
         val initBytes: ByteArray? = mapUrl?.let { mUrl ->
-            fetchBytesResilient(mUrl, referer, userAgent, headers, mapByteRange)
-                ?: throw IOException("Could not download HLS init map")
+            if (initFile.isFile && initFile.length() > 0L) {
+                initFile.readBytes()
+            } else {
+                val downloadedInit = fetchBytesResilient(mUrl, referer, userAgent, headers, mapByteRange)
+                    ?: throw IOException("Could not download HLS init map")
+                initFile.writeBytes(downloadedInit)
+                downloadedInit
+            }
         }
 
         val totalSeg = jobs.size
-        val copiedBytes = AtomicLong(initBytes?.size?.toLong() ?: 0L)
-        val doneCount = AtomicInteger(0)
+        var preExistingBytes = initBytes?.size?.toLong() ?: 0L
+        var preExistingCount = 0
+        for (job in jobs) {
+            val existingSeg = File(segDir, String.format(Locale.US, "s_%06d.bin", job.index))
+            if (existingSeg.isFile && existingSeg.length() > 0L) {
+                preExistingBytes += existingSeg.length()
+                preExistingCount++
+            }
+        }
+        val copiedBytes = AtomicLong(preExistingBytes)
+        val doneCount = AtomicInteger(preExistingCount)
+        if (preExistingCount > 0) {
+            onProgress(preExistingBytes, 0L, preExistingCount)
+        }
         val sem = Semaphore(PARALLEL_WORKERS)
 
         coroutineScope {
             jobs.map { job ->
                 async(Dispatchers.IO) {
+                    val outSeg = File(segDir, String.format(Locale.US, "s_%06d.bin", job.index))
+                    if (outSeg.isFile && outSeg.length() > 0L) {
+                        return@async
+                    }
                     sem.withPermit {
                         if (isCancelledOrPaused()) throw CancellationException("Cancelled")
                         val rawBytes = fetchBytesResilient(job.url, referer, userAgent, headers, job.byteRange)
                             ?: throw IOException("Failed to fetch HLS segment #${job.index}")
                         val plainBytes = decryptHlsSegmentIfNeeded(rawBytes, job.keySpec, job.sequence)
-                        val outSeg = File(segDir, String.format(Locale.US, "s_%06d.bin", job.index))
-                        outSeg.writeBytes(plainBytes)
+                        val tmpSeg = File(segDir, String.format(Locale.US, "s_%06d.part", job.index))
+                        tmpSeg.writeBytes(plainBytes)
+                        if (!tmpSeg.renameTo(outSeg)) {
+                            outSeg.writeBytes(plainBytes)
+                            tmpSeg.delete()
+                        }
                         val done = doneCount.incrementAndGet()
                         val copied = copiedBytes.addAndGet(plainBytes.size.toLong())
                         // Pass 0L (unknown total) so notifications never fluctuate or show 100% mid-download.
@@ -476,7 +506,6 @@ internal object UhStreamDownloadEngine {
             for (i in 0 until totalSeg) {
                 val f = File(segDir, String.format(Locale.US, "s_%06d.bin", i))
                 f.inputStream().use { it.copyTo(out, 64 * 1024) }
-                f.delete()
             }
             out.flush()
         }
@@ -619,24 +648,51 @@ internal object UhStreamDownloadEngine {
             )
             return outFile
         }
-        val initBytes = track.initUrl?.let { u ->
-            fetchBytesResilient(u, referer, userAgent, headers, null)
-                ?: throw IOException("Could not download DASH init segment")
-        }
         val segDir = File(workDir, "dash_segs_${track.id.replace(Regex("[^a-zA-Z0-9]"), "_")}").apply { mkdirs() }
-        val total = track.segmentUrls.size.coerceAtLeast(1)
-        val copiedBytes = AtomicLong(initBytes?.size?.toLong() ?: 0L)
-        val doneCount = AtomicInteger(0)
+        val initFile = File(segDir, "init_map.bin")
+        val initBytes = track.initUrl?.let { u ->
+            if (initFile.isFile && initFile.length() > 0L) {
+                initFile.readBytes()
+            } else {
+                val downloadedInit = fetchBytesResilient(u, referer, userAgent, headers, null)
+                    ?: throw IOException("Could not download DASH init segment")
+                initFile.writeBytes(downloadedInit)
+                downloadedInit
+            }
+        }
+        var preExistingBytes = initBytes?.size?.toLong() ?: 0L
+        var preExistingCount = 0
+        for (idx in track.segmentUrls.indices) {
+            val f = File(segDir, String.format(Locale.US, "d_%06d.bin", idx))
+            if (f.isFile && f.length() > 0L) {
+                preExistingBytes += f.length()
+                preExistingCount++
+            }
+        }
+        val copiedBytes = AtomicLong(preExistingBytes)
+        val doneCount = AtomicInteger(preExistingCount)
+        if (preExistingCount > 0) {
+            onProgress(preExistingBytes, 0L, preExistingCount)
+        }
         val sem = Semaphore(PARALLEL_WORKERS)
 
         coroutineScope {
             track.segmentUrls.mapIndexed { idx, segUrl ->
                 async(Dispatchers.IO) {
+                    val outSeg = File(segDir, String.format(Locale.US, "d_%06d.bin", idx))
+                    if (outSeg.isFile && outSeg.length() > 0L) {
+                        return@async
+                    }
                     sem.withPermit {
                         if (isCancelledOrPaused()) throw CancellationException("Cancelled")
                         val bytes = fetchBytesResilient(segUrl, referer, userAgent, headers, null)
                             ?: throw IOException("Failed to fetch DASH segment #$idx")
-                        File(segDir, String.format(Locale.US, "d_%06d.bin", idx)).writeBytes(bytes)
+                        val tmpSeg = File(segDir, String.format(Locale.US, "d_%06d.part", idx))
+                        tmpSeg.writeBytes(bytes)
+                        if (!tmpSeg.renameTo(outSeg)) {
+                            outSeg.writeBytes(bytes)
+                            tmpSeg.delete()
+                        }
                         val done = doneCount.incrementAndGet()
                         val copied = copiedBytes.addAndGet(bytes.size.toLong())
                         onProgress(copied, 0L, done)
@@ -650,7 +706,6 @@ internal object UhStreamDownloadEngine {
             for (i in track.segmentUrls.indices) {
                 val f = File(segDir, String.format(Locale.US, "d_%06d.bin", i))
                 f.inputStream().use { it.copyTo(out, 64 * 1024) }
-                f.delete()
             }
             out.flush()
         }
@@ -840,15 +895,17 @@ internal object UhStreamDownloadEngine {
         onProgress: (Long, Long, Int) -> Unit,
     ) {
         val localInput = File(workDir, "direct_media_source.bin")
-        downloadDirectToFile(
-            url = url,
-            outFile = localInput,
-            referer = referer,
-            userAgent = userAgent,
-            headers = headers,
-            isCancelledOrPaused = isCancelledOrPaused,
-            onProgress = onProgress,
-        )
+        if (!(localInput.isFile && localInput.length() > 0L)) {
+            downloadDirectToFile(
+                url = url,
+                outFile = localInput,
+                referer = referer,
+                userAgent = userAgent,
+                headers = headers,
+                isCancelledOrPaused = isCancelledOrPaused,
+                onProgress = onProgress,
+            )
+        }
         remuxLocalFilesWithFfmpeg(
             primaryInput = localInput,
             secondaryAudioInputs = emptyList(),
@@ -1063,19 +1120,60 @@ internal object UhStreamDownloadEngine {
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ) {
+        if (outFile.isFile && outFile.length() > 0L) return
+        val partFile = File(outFile.parentFile, "${outFile.name}.part")
         val modes = listOf(false to false, true to false, false to true)
         var lastCode = 0
         for ((stripOrigin, minimal) in modes) {
-            val req = buildRequest(url, referer, userAgent, headers, null, stripOrigin, minimal)
+            val existingLen = if (partFile.isFile) partFile.length().coerceAtLeast(0L) else 0L
+            val partMeta = if (existingLen > 0L) UhMediaProbeCacheAndCheckpoints.readPartMeta(partFile) else UhMediaProbeCacheAndCheckpoints.PartProgressMeta()
+            val rangeHdr = if (existingLen > 0L) "bytes=$existingLen-" else null
+            val req = buildRequest(url, referer, userAgent, headers, rangeHdr, stripOrigin, minimal)
             streamClient.newCall(req).execute().use { resp ->
                 lastCode = resp.code
+                if (resp.code == 416 && existingLen > 0L) {
+                    val cr = resp.header("Content-Range").orEmpty()
+                    val crTotal = cr.substringAfter('/', "").toLongOrNull() ?: 0L
+                    if (crTotal in 1L..existingLen || (partMeta.totalBytes in 1L..existingLen)) {
+                        if (!partFile.renameTo(outFile)) {
+                            partFile.copyTo(outFile, overwrite = true)
+                            UhMediaProbeCacheAndCheckpoints.deletePartWithMeta(partFile)
+                        } else {
+                            File(partFile.parentFile, "${partFile.name}.partmeta").delete()
+                        }
+                        onProgress(outFile.length(), outFile.length(), 3)
+                        return
+                    }
+                    UhMediaProbeCacheAndCheckpoints.deletePartWithMeta(partFile)
+                    return@use
+                }
                 if (!resp.isSuccessful) return@use
                 val body = resp.body ?: throw IOException("Empty media body")
-                val totalLen = body.contentLength().coerceAtLeast(0L)
-                var copied = 0L
+                val isAppend = resp.code == 206 && existingLen > 0L
+                val remainingLen = body.contentLength().coerceAtLeast(0L)
+                val crTotal = resp.header("Content-Range").orEmpty().substringAfter('/', "").toLongOrNull() ?: 0L
+                val totalLen = when {
+                    isAppend && crTotal > 0L -> crTotal
+                    isAppend && remainingLen > 0L -> existingLen + remainingLen
+                    partMeta.totalBytes > 0L && isAppend -> partMeta.totalBytes
+                    else -> remainingLen
+                }
+                if (!isAppend && existingLen > 0L) {
+                    UhMediaProbeCacheAndCheckpoints.deletePartWithMeta(partFile)
+                }
+                UhMediaProbeCacheAndCheckpoints.writePartMeta(
+                    partFile,
+                    UhMediaProbeCacheAndCheckpoints.PartProgressMeta(
+                        totalBytes = totalLen,
+                        etag = resp.header("ETag").orEmpty(),
+                        lastModified = resp.header("Last-Modified").orEmpty(),
+                    ),
+                )
+                var copied = if (isAppend) existingLen else 0L
                 var tick = 0
+                if (isAppend) onProgress(copied, totalLen, 1)
                 body.byteStream().use { input ->
-                    outFile.outputStream().use { output ->
+                    FileOutputStream(partFile, isAppend).use { output ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             if (isCancelledOrPaused()) throw CancellationException("Cancelled")
@@ -1088,6 +1186,13 @@ internal object UhStreamDownloadEngine {
                         }
                         output.flush()
                     }
+                }
+                if (isCancelledOrPaused()) throw CancellationException("Cancelled")
+                if (!partFile.renameTo(outFile)) {
+                    partFile.copyTo(outFile, overwrite = true)
+                    UhMediaProbeCacheAndCheckpoints.deletePartWithMeta(partFile)
+                } else {
+                    File(partFile.parentFile, "${partFile.name}.partmeta").delete()
                 }
                 onProgress(copied, totalLen, 3)
                 return
