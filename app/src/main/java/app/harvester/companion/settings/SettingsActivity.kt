@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.harvester.companion.core.downloads.UhDownloaderSettingsScreen
 import app.harvester.companion.data.downloads.ui.UhDownloadSettingsScreen
 import app.harvester.companion.settings.accessibility.AccessibilityActivity
 import app.harvester.companion.settings.addons.ExtensionsActivity
@@ -54,6 +55,7 @@ class SettingsActivity : AppCompatActivity() {
             UHTheme {
                 val context = LocalContext.current
                 var showDownloadSettings by remember { mutableStateOf(false) }
+                var showUhDownloaderSettings by remember { mutableStateOf(false) }
                 val updateBadgeVisible by UpdateRepository.updateBadgeVisible.collectAsState()
                 val updateManifest by UpdateRepository.manifest.collectAsState()
                 val downloadState by UpdateRepository.downloadState.collectAsState()
@@ -61,6 +63,8 @@ class SettingsActivity : AppCompatActivity() {
 
                 if (showDownloadSettings) {
                     UhDownloadSettingsScreen(onBack = { showDownloadSettings = false })
+                } else if (showUhDownloaderSettings) {
+                    UhDownloaderSettingsScreen(onBack = { showUhDownloaderSettings = false })
                 } else {
                     UhSettingsScaffold(
                         title = "Settings",
@@ -142,6 +146,15 @@ class SettingsActivity : AppCompatActivity() {
                                 showChevron = true,
                                 insideCard = true,
                                 onClick = { showDownloadSettings = true }
+                            )
+                            UhSettingsDivider()
+                            SettingsRow(
+                                title = "UH Downloader",
+                                subtitle = "Default quality, container, audio, subtitles & speed",
+                                iconRes = UhIconId.UH_IC_FILE_DOWNLOAD_24,
+                                showChevron = true,
+                                insideCard = true,
+                                onClick = { showUhDownloaderSettings = true }
                             )
                             UhSettingsDivider()
                             SettingsRow(

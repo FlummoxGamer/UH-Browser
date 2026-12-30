@@ -6,15 +6,32 @@ import java.io.File
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+
+// --- Section: RecentScanModel ---
+
+internal data class RecentScanRecord(
+    val id: String,
+    val inputUrl: String,
+    val resolvedUrl: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnailUrl: String,
+    val sourceBadge: String,
+    val mediaTypeBadge: String,
+    val scannedAtMs: Long,
+)
 
 // --- Section: ProbeCacheStore ---
 
 /**
- * Coordinates the 10-minute partitioned media probe cache and persistent per-download
- * checkpoint storage (`.part` resume offsets, HLS/DASH segment resumption, and real
- * source URL recovery across retries and process restarts).
+ * Coordinates the 10-minute partitioned media probe cache, persistent Recent Scans drawer
+ * history (excluding Private tabs), and checkpoint storage (`.part` resume offsets, HLS/DASH
+ * segment resumption, and task metadata across retries and process restarts).
  */
 internal object UhMediaProbeCacheAndCheckpoints {
 
@@ -23,6 +40,8 @@ internal object UhMediaProbeCacheAndCheckpoints {
     private const val CHECKPOINTS_DIR = "uh_dl_checkpoints"
     private const val PRIVATE_CHECKPOINTS_DIR = "uh_dl_priv_checkpoints"
     private const val META_FILE = "task_meta.json"
+    private const val RECENT_SCANS_FILE = "uh_dl_recent_scans.json"
+    private const val MAX_RECENT_SCANS = 40
     private const val PART_META_SUFFIX = ".partmeta"
     private const val SOURCE_URL_PREFS = "uh_dl_source_urls"
     private const val MAX_PERSISTED_SOURCE_URLS = 200
@@ -30,6 +49,11 @@ internal object UhMediaProbeCacheAndCheckpoints {
     private var sourcePrefs: android.content.SharedPreferences? = null
     @Volatile
     private var sourcePrefsLoaded = false
+    @Volatile
+    private var recentLoaded = false
+
+    private val _recentScans = MutableStateFlow<List<RecentScanRecord>>(emptyList())
+    val recentScans: StateFlow<List<RecentScanRecord>> = _recentScans.asStateFlow()
 
     private data class CachedProbe(
         val media: UhExtractedMedia,
@@ -94,6 +118,101 @@ internal object UhMediaProbeCacheAndCheckpoints {
 
     fun clearPrivateCaches() {
         probeCache.entries.removeIf { it.value.isPrivate }
+    }
+
+    // --- Section: PersistentRecentScans ---
+
+    fun ensureRecentScansLoaded(context: Context) {
+        if (recentLoaded) return
+        val file = File(context.applicationContext.filesDir, RECENT_SCANS_FILE)
+        val parsed = if (file.isFile) {
+            runCatching {
+                val arr = JSONArray(file.readText())
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val url = obj.optString("inputUrl", "").trim()
+                        if (url.isBlank()) continue
+                        add(
+                            RecentScanRecord(
+                                id = obj.optString("id", "").ifBlank { url },
+                                inputUrl = url,
+                                resolvedUrl = obj.optString("resolvedUrl", url),
+                                title = obj.optString("title", "").ifBlank { url },
+                                subtitle = obj.optString("subtitle", ""),
+                                thumbnailUrl = obj.optString("thumbnailUrl", ""),
+                                sourceBadge = obj.optString("sourceBadge", ""),
+                                mediaTypeBadge = obj.optString("mediaTypeBadge", "Link"),
+                                scannedAtMs = obj.optLong("scannedAtMs", 0L),
+                            ),
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        _recentScans.value = parsed
+        recentLoaded = true
+    }
+
+    fun recordRecentScan(context: Context, card: ProbedLinkCard) {
+        if (card.isPrivate) return
+        ensureRecentScansLoaded(context)
+        val typeBadge = when {
+            card.extractedMedia?.videoFormats?.isNotEmpty() == true -> "Video"
+            card.extractedMedia?.audioTracks?.isNotEmpty() == true -> "Audio"
+            card.directAssets.any { it.category == LinkAssetCategory.VIDEO } -> "Video"
+            card.directAssets.any { it.category == LinkAssetCategory.AUDIO } -> "Audio"
+            card.directAssets.any { it.category == LinkAssetCategory.IMAGE } -> "Image"
+            card.directAssets.isNotEmpty() -> "File"
+            else -> "Link"
+        }
+        val entry = RecentScanRecord(
+            id = card.id,
+            inputUrl = card.inputUrl,
+            resolvedUrl = card.resolvedUrl,
+            title = card.title,
+            subtitle = card.subtitle,
+            thumbnailUrl = card.thumbnailUrl,
+            sourceBadge = card.sourceBadge,
+            mediaTypeBadge = typeBadge,
+            scannedAtMs = card.createdAtMs,
+        )
+        val key = canonicalUrlKey(entry.inputUrl)
+        val next = (listOf(entry) + _recentScans.value.filterNot { canonicalUrlKey(it.inputUrl) == key })
+            .take(MAX_RECENT_SCANS)
+        _recentScans.value = next
+        writeRecentScansFile(context, next)
+    }
+
+    fun removeRecentScans(context: Context, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        ensureRecentScansLoaded(context)
+        val next = _recentScans.value.filterNot { it.id in ids }
+        _recentScans.value = next
+        writeRecentScansFile(context, next)
+    }
+
+    fun clearRecentScans(context: Context) {
+        recentLoaded = true
+        _recentScans.value = emptyList()
+        writeRecentScansFile(context, emptyList())
+    }
+
+    private fun writeRecentScansFile(context: Context, items: List<RecentScanRecord>) {
+        runCatching {
+            val arr = JSONArray().apply {
+                items.forEach { item ->
+                    put(
+                        JSONObject().put("id", item.id).put("inputUrl", item.inputUrl)
+                            .put("resolvedUrl", item.resolvedUrl).put("title", item.title)
+                            .put("subtitle", item.subtitle).put("thumbnailUrl", item.thumbnailUrl)
+                            .put("sourceBadge", item.sourceBadge).put("mediaTypeBadge", item.mediaTypeBadge)
+                            .put("scannedAtMs", item.scannedAtMs),
+                    )
+                }
+            }
+            File(context.applicationContext.filesDir, RECENT_SCANS_FILE).writeText(arr.toString())
+        }
     }
 
     // --- Section: PersistentCheckpointWorkDirs ---
@@ -240,23 +359,20 @@ internal object UhMediaProbeCacheAndCheckpoints {
         recordSourceUrlMapping(taskUrl, meta.pageUrl, context = context, isPrivate = meta.isPrivate)
         runCatching {
             val dir = checkpointWorkDir(context, downloadId, meta.isPrivate)
-            val json = JSONObject().apply {
-                put("taskUrl", taskUrl)
-                put("pageUrl", meta.pageUrl)
-                put("outputExt", meta.outputExt)
-                put("outputMime", meta.outputMime)
-                put("isPrivate", meta.isPrivate)
-                put("videoFormat", encodeFormat(meta.videoFormat))
-                put(
-                    "audioTracks",
-                    JSONArray().apply {
-                        meta.selectedAudioTracks.forEach { put(encodeAudio(it)) }
-                    },
-                )
-                if (!meta.isPrivate && meta.headers.isNotEmpty()) {
-                    put("headers", encodeHeaders(meta.headers, includeCookie = false))
+            val json = JSONObject()
+                .put("taskUrl", taskUrl).put("pageUrl", meta.pageUrl)
+                .put("outputExt", meta.outputExt).put("outputMime", meta.outputMime)
+                .put("isPrivate", meta.isPrivate).put("videoFormat", encodeFormat(meta.videoFormat))
+                .put("audioTracks", JSONArray().apply { meta.selectedAudioTracks.forEach { put(encodeAudio(it)) } })
+                .put("subtitleTracks", JSONArray().apply { meta.selectedSubtitleTracks.forEach { put(encodeSubtitle(it)) } })
+                .put("embedThumbMeta", meta.embedThumbnailAndMetadata).put("thumbnailUrl", meta.thumbnailUrl)
+                .put("title", meta.title).put("uploader", meta.uploader)
+                .put("concurrentFragments", meta.concurrentFragments)
+                .apply {
+                    if (!meta.isPrivate && meta.headers.isNotEmpty()) {
+                        put("headers", encodeHeaders(meta.headers, includeCookie = false))
+                    }
                 }
-            }
             File(dir, META_FILE).writeText(json.toString())
         }.onFailure { t ->
             UHLog.w("media_dl", "Checkpoint meta write note: ${t.message}")
@@ -291,6 +407,12 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 val obj = tracksArr.optJSONObject(i) ?: continue
                 tracks.add(decodeAudio(obj))
             }
+            val subsArr = root.optJSONArray("subtitleTracks") ?: JSONArray()
+            val subs = ArrayList<UhExtractedSubtitleTrack>(subsArr.length())
+            for (i in 0 until subsArr.length()) {
+                val obj = subsArr.optJSONObject(i) ?: continue
+                subs.add(decodeSubtitle(obj))
+            }
             UhExtractorTaskMeta(
                 pageUrl = pageUrl,
                 videoFormat = decodeFormat(videoObj),
@@ -299,6 +421,12 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 outputMime = root.optString("outputMime", "video/mp4").ifBlank { "video/mp4" },
                 isPrivate = root.optBoolean("isPrivate", fallbackPrivate),
                 headers = decodeHeaders(root.optJSONObject("headers")),
+                selectedSubtitleTracks = subs,
+                embedThumbnailAndMetadata = root.optBoolean("embedThumbMeta", true),
+                thumbnailUrl = root.optString("thumbnailUrl", ""),
+                title = root.optString("title", ""),
+                uploader = root.optString("uploader", ""),
+                concurrentFragments = root.optInt("concurrentFragments", 4).coerceIn(1, 8),
             )
         }.getOrNull()
     }
@@ -361,73 +489,54 @@ internal object UhMediaProbeCacheAndCheckpoints {
         return out
     }
 
-    private fun encodeFormat(f: UhExtractedFormat): JSONObject = JSONObject().apply {
-        put("id", f.id)
-        put("label", f.label)
-        put("formatSelector", f.formatSelector)
-        put("directUrl", f.directUrl)
-        put("ext", f.ext)
-        put("mime", f.mime)
-        put("height", f.height)
-        put("fps", f.fps)
-        put("vcodecBadge", f.vcodecBadge)
-        put("bitrateBps", f.bitrateBps)
-        put("sizeBytes", f.sizeBytes)
-        put("isEstimatedSize", f.isEstimatedSize)
-        put("isAudioOnly", f.isAudioOnly)
-        put("isVideoOnly", f.isVideoOnly)
-        put("sourceEngine", f.sourceEngine)
-        put("httpHeaders", encodeHeaders(f.httpHeaders, includeCookie = false))
-    }
+    private fun encodeFormat(f: UhExtractedFormat): JSONObject = JSONObject()
+        .put("id", f.id).put("label", f.label).put("formatSelector", f.formatSelector)
+        .put("directUrl", f.directUrl).put("ext", f.ext).put("mime", f.mime)
+        .put("height", f.height).put("fps", f.fps).put("vcodecBadge", f.vcodecBadge)
+        .put("bitrateBps", f.bitrateBps).put("sizeBytes", f.sizeBytes)
+        .put("isEstimatedSize", f.isEstimatedSize).put("isAudioOnly", f.isAudioOnly)
+        .put("isVideoOnly", f.isVideoOnly).put("sourceEngine", f.sourceEngine)
+        .put("httpHeaders", encodeHeaders(f.httpHeaders, includeCookie = false))
 
     private fun decodeFormat(obj: JSONObject): UhExtractedFormat = UhExtractedFormat(
-        id = obj.optString("id", ""),
-        label = obj.optString("label", ""),
-        formatSelector = obj.optString("formatSelector", ""),
-        directUrl = obj.optString("directUrl", ""),
-        ext = obj.optString("ext", "mp4"),
-        mime = obj.optString("mime", "video/mp4"),
-        height = obj.optInt("height", 0),
-        fps = obj.optInt("fps", 0),
-        vcodecBadge = obj.optString("vcodecBadge", ""),
-        bitrateBps = obj.optLong("bitrateBps", 0L),
-        sizeBytes = obj.optLong("sizeBytes", 0L),
-        isEstimatedSize = obj.optBoolean("isEstimatedSize", false),
-        isAudioOnly = obj.optBoolean("isAudioOnly", false),
-        isVideoOnly = obj.optBoolean("isVideoOnly", false),
+        id = obj.optString("id", ""), label = obj.optString("label", ""),
+        formatSelector = obj.optString("formatSelector", ""), directUrl = obj.optString("directUrl", ""),
+        ext = obj.optString("ext", "mp4"), mime = obj.optString("mime", "video/mp4"),
+        height = obj.optInt("height", 0), fps = obj.optInt("fps", 0),
+        vcodecBadge = obj.optString("vcodecBadge", ""), bitrateBps = obj.optLong("bitrateBps", 0L),
+        sizeBytes = obj.optLong("sizeBytes", 0L), isEstimatedSize = obj.optBoolean("isEstimatedSize", false),
+        isAudioOnly = obj.optBoolean("isAudioOnly", false), isVideoOnly = obj.optBoolean("isVideoOnly", false),
         sourceEngine = obj.optString("sourceEngine", "alpha"),
         httpHeaders = decodeHeaders(obj.optJSONObject("httpHeaders")),
     )
 
-    private fun encodeAudio(a: UhExtractedAudioTrack): JSONObject = JSONObject().apply {
-        put("id", a.id)
-        put("label", a.label)
-        put("langCode", a.langCode)
-        put("formatSelector", a.formatSelector)
-        put("directUrl", a.directUrl)
-        put("ext", a.ext)
-        put("mime", a.mime)
-        put("bitrateBps", a.bitrateBps)
-        put("sizeBytes", a.sizeBytes)
-        put("isEstimatedSize", a.isEstimatedSize)
-        put("isDefault", a.isDefault)
-        put("sourceEngine", a.sourceEngine)
-        put("httpHeaders", encodeHeaders(a.httpHeaders, includeCookie = false))
-    }
+    private fun encodeAudio(a: UhExtractedAudioTrack): JSONObject = JSONObject()
+        .put("id", a.id).put("label", a.label).put("langCode", a.langCode)
+        .put("formatSelector", a.formatSelector).put("directUrl", a.directUrl)
+        .put("ext", a.ext).put("mime", a.mime).put("bitrateBps", a.bitrateBps)
+        .put("sizeBytes", a.sizeBytes).put("isEstimatedSize", a.isEstimatedSize)
+        .put("isDefault", a.isDefault).put("sourceEngine", a.sourceEngine)
+        .put("httpHeaders", encodeHeaders(a.httpHeaders, includeCookie = false))
 
     private fun decodeAudio(obj: JSONObject): UhExtractedAudioTrack = UhExtractedAudioTrack(
-        id = obj.optString("id", ""),
-        label = obj.optString("label", ""),
-        langCode = obj.optString("langCode", ""),
-        formatSelector = obj.optString("formatSelector", ""),
-        directUrl = obj.optString("directUrl", ""),
-        ext = obj.optString("ext", "m4a"),
-        mime = obj.optString("mime", "audio/mp4"),
-        bitrateBps = obj.optLong("bitrateBps", 0L),
-        sizeBytes = obj.optLong("sizeBytes", 0L),
-        isEstimatedSize = obj.optBoolean("isEstimatedSize", false),
-        isDefault = obj.optBoolean("isDefault", false),
+        id = obj.optString("id", ""), label = obj.optString("label", ""), langCode = obj.optString("langCode", ""),
+        formatSelector = obj.optString("formatSelector", ""), directUrl = obj.optString("directUrl", ""),
+        ext = obj.optString("ext", "m4a"), mime = obj.optString("mime", "audio/mp4"),
+        bitrateBps = obj.optLong("bitrateBps", 0L), sizeBytes = obj.optLong("sizeBytes", 0L),
+        isEstimatedSize = obj.optBoolean("isEstimatedSize", false), isDefault = obj.optBoolean("isDefault", false),
         sourceEngine = obj.optString("sourceEngine", "alpha"),
+        httpHeaders = decodeHeaders(obj.optJSONObject("httpHeaders")),
+    )
+
+    private fun encodeSubtitle(s: UhExtractedSubtitleTrack): JSONObject = JSONObject()
+        .put("id", s.id).put("langCode", s.langCode).put("label", s.label).put("url", s.url)
+        .put("ext", s.ext).put("isAutoGenerated", s.isAutoGenerated)
+        .put("httpHeaders", encodeHeaders(s.httpHeaders, includeCookie = false))
+
+    private fun decodeSubtitle(obj: JSONObject): UhExtractedSubtitleTrack = UhExtractedSubtitleTrack(
+        id = obj.optString("id", ""), langCode = obj.optString("langCode", ""),
+        label = obj.optString("label", ""), url = obj.optString("url", ""),
+        ext = obj.optString("ext", "vtt"), isAutoGenerated = obj.optBoolean("isAutoGenerated", false),
         httpHeaders = decodeHeaders(obj.optJSONObject("httpHeaders")),
     )
 }

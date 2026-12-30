@@ -384,11 +384,15 @@ class UhMediaSessionService : Service() {
     private fun buildNotification(snapshot: UhMediaSnapshot): Notification {
         val openIntent = if (snapshot.isNativePlayer) {
             Intent(this, UhVideoPlayerActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
         } else {
             Intent(this, HomeActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
                 if (snapshot.tabId.isNotBlank()) {
                     putExtra(HomeActivity.EXTRA_SELECT_TAB_ID, snapshot.tabId)
                 }

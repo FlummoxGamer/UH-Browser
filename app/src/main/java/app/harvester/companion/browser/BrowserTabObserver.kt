@@ -123,7 +123,11 @@ internal object BrowserTabObserver {
                                         engineSession = null,
                                     )
                                     runCatching { engineViewProvider()?.release() }
-                                    if (!navigatedHomeOnEmpty && fragment.isAdded) {
+                                    if (!navigatedHomeOnEmpty &&
+                                        fragment.isAdded &&
+                                        isHostVisibleProvider() &&
+                                        !AppSleepManager.isRestoringSnapshot()
+                                    ) {
                                         navigatedHomeOnEmpty = true
                                         (fragment.activity as? HomeActivity)?.appRouter?.navigateToHome()
                                     }

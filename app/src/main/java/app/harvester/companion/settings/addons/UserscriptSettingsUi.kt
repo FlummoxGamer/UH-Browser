@@ -269,7 +269,15 @@ internal fun PerScriptEditTextDialog(
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
-                    placeholder = { Text(placeholder) },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = placeholder,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

@@ -236,7 +236,7 @@ object UhMediaController {
                     val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 12_000L
                     val keepAliveInBackground = curSnap.isActive &&
                         !curSnap.isNativePlayer &&
-                        (curSnap.isPlaying || webCache.audioOnly || (curSnap.hasUserStartedPlayback && bgPlayEnabled))
+                        (curSnap.isPlaying || curSnap.audioOnly || webCache.audioOnly || (curSnap.hasUserStartedPlayback && bgPlayEnabled))
                     if (sel != null && ((webFresh && (webCache.playing || curSnap.isActive)) || keepAliveInBackground)) {
                         activeTabId = sel.id
                         reconcileFromWebOnly(sel)
@@ -422,6 +422,7 @@ object UhMediaController {
         val active = json.optBoolean("active", true)
         if (!active) {
             webCache = webCache.copy(playing = false, hasVideo = false, videoRect = null, audioOnly = false, lastUpdateMs = 0L)
+            appContext?.let { syncEngineBackgroundAudioLock(it, false) }
             val tab = findActiveTab()
             val geckoPlaying = tab?.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
             if (!geckoPlaying) {
@@ -765,9 +766,29 @@ object UhMediaController {
         }
         if (wasActive) {
             val ctx = appContext ?: return
+            syncEngineBackgroundAudioLock(ctx, false)
             try {
                 ctx.stopService(Intent(ctx, UhMediaSessionService::class.java))
             } catch (_: Exception) {}
+        }
+    }
+
+    private fun syncEngineBackgroundAudioLock(ctx: Context, audioOnlyActive: Boolean) {
+        val app = ctx.applicationContext as? app.harvester.companion.UHApp ?: return
+        val applyTask = {
+            try {
+                val bgPlay = app.harvester.companion.SettingsPrefs.getBool(
+                    app,
+                    app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
+                    true,
+                )
+                app.components.engine.settings.suspendMediaWhenInactive = !(bgPlay || audioOnlyActive)
+            } catch (_: Exception) {}
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyTask()
+        } else {
+            mainHandler.post { applyTask() }
         }
     }
 
@@ -922,6 +943,7 @@ object UhMediaController {
             dismissedMediaKey = ""
         }
         webCache = webCache.copy(audioOnly = next)
+        appContext?.let { syncEngineBackgroundAudioLock(it, next) }
         GeckoWebExtensionBridge.sendMediaControlAction(if (next) "TOGGLE_AUDIO_ONLY" else "EXIT_AUDIO_ONLY")
         val cur = _state.value
         publishSnapshot(cur.copy(audioOnly = next, updatedAtMs = System.currentTimeMillis()))
@@ -929,6 +951,7 @@ object UhMediaController {
 
     fun exitAudioOnly() {
         webCache = webCache.copy(audioOnly = false)
+        appContext?.let { syncEngineBackgroundAudioLock(it, false) }
         GeckoWebExtensionBridge.sendMediaControlAction("EXIT_AUDIO_ONLY")
         val cur = _state.value
         publishSnapshot(cur.copy(audioOnly = false, updatedAtMs = System.currentTimeMillis()))

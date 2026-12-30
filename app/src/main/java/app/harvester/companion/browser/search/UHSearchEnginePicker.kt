@@ -252,8 +252,8 @@ private fun CustomEngineEditorDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Search URL (use %s for query)") },
-                    placeholder = { Text("https://example.com/search?q=%s") },
+                    label = { Text("Search URL (use %s for query)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("https://example.com/search?q=%s", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

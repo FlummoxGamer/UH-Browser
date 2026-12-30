@@ -48,12 +48,19 @@ internal object UhExtractorUpdater {
     private const val TEMP_EJS_BUNDLE_FILE = "engine_ejs.whl.tmp"
     private const val EJS_VERSION_FILE = "engine_ejs_version.txt"
 
+    private const val QJS_BIN_FILE = "qjs"
+    private const val TEMP_QJS_BIN_FILE = "qjs.tmp"
+    private const val QJS_VERSION_FILE = "engine_qjs_version.txt"
+    private const val QJS_BLOCKED_FILE = "engine_qjs_wx_blocked"
+
     private const val PYPI_CORE_API_URL = "https://pypi.org/pypi/yt-dlp/json"
     private const val PYPI_EJS_API_URL = "https://pypi.org/pypi/yt-dlp-ejs/json"
+    private const val QUICKJS_RELEASE_API_URL = "https://api.github.com/repos/quickjs-ng/quickjs/releases/latest"
 
     private const val AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
     private const val MIN_VALID_CORE_BYTES = 500_000L
     private const val MIN_VALID_EJS_BYTES = 2_000L
+    private const val MIN_VALID_QJS_BYTES = 100_000L
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val updateLock = AtomicBoolean(false)
@@ -77,13 +84,15 @@ internal object UhExtractorUpdater {
         val lastMs = SettingsPrefs.getLong(appCtx, SettingsPrefs.K_EXTRACTOR_LAST_UPDATE_MS, 0L)
         val activeFile = bundleFile(appCtx)
         val hasUpdated = activeFile.isFile && activeFile.length() >= MIN_VALID_CORE_BYTES
+        val hasQjs = UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank()
+        val solverLabel = if (hasQjs) "JS solver ready" else "In-process JS solver"
         _state.value = _state.value.copy(
             currentVersion = version,
             lastCheckedMs = lastMs,
             statusText = when {
-                hasUpdated && version.isNotBlank() -> "Up to date ($version)"
-                hasUpdated -> "Updated core active"
-                else -> "Built-in default"
+                hasUpdated && version.isNotBlank() -> "Up to date ($version) • $solverLabel"
+                hasUpdated -> "Updated core active • $solverLabel"
+                else -> "Built-in default • $solverLabel"
             },
         )
     }
@@ -322,13 +331,22 @@ internal object UhExtractorUpdater {
                 }
             }
 
+            runCatching { syncQuickJsBinaryIfSupported(appCtx, dir) }.onFailure { t ->
+                UHLog.w("media_dl", "JS binary sync skipped: ${t.message}")
+            }
+
             val resolvedVer = finalCoreVer.ifBlank { coreMeta.version }
+            val solverLabel = if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank()) {
+                "JS solver ready"
+            } else {
+                "In-process JS solver"
+            }
             _state.value = _state.value.copy(
                 currentVersion = resolvedVer,
                 checking = false,
                 updating = false,
                 lastCheckedMs = now,
-                statusText = "Updated ($resolvedVer)",
+                statusText = "Updated ($resolvedVer) • $solverLabel",
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -336,6 +354,11 @@ internal object UhExtractorUpdater {
             UHLog.w("media_dl", "Media engine update check note: ${t.message}")
             val ver = currentVersion(appCtx)
             val hasBundle = activeBundlePath(appCtx) != null
+            val solverLabel = if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank()) {
+                "JS solver ready"
+            } else {
+                "In-process JS solver"
+            }
             _state.value = _state.value.copy(
                 currentVersion = ver,
                 checking = false,
@@ -343,13 +366,91 @@ internal object UhExtractorUpdater {
                 statusText = if (force) {
                     "Could not check right now — tap to retry"
                 } else if (hasBundle && ver.isNotBlank()) {
-                    "Up to date ($ver)"
+                    "Up to date ($ver) • $solverLabel"
                 } else {
-                    "Built-in default"
+                    "Built-in default • $solverLabel"
                 },
             )
         }
     }
+
+    private fun syncQuickJsBinaryIfSupported(appCtx: Context, dir: File) {
+        val blockedMarker = File(dir, QJS_BLOCKED_FILE)
+        if (blockedMarker.isFile) return
+        if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank()) return
+
+        val primaryAbi = android.os.Build.SUPPORTED_ABIS.firstOrNull()?.lowercase().orEmpty()
+        val assetName = when {
+            primaryAbi.contains("arm64") || primaryAbi.contains("aarch64") -> "qjs-linux-aarch64"
+            primaryAbi.contains("x86_64") -> "qjs-linux-x86_64"
+            else -> return
+        }
+
+        val req = Request.Builder()
+            .url(QUICKJS_RELEASE_API_URL)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", UhHttpClient.DEFAULT_USER_AGENT)
+            .get()
+            .build()
+        val releaseJson = updateClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return
+            JSONObject(resp.body?.string().orEmpty())
+        }
+        val tag = releaseJson.optString("tag_name", "").trim()
+        val installedVer = runCatching { File(dir, QJS_VERSION_FILE).takeIf { it.isFile }?.readText()?.trim() }.getOrNull().orEmpty()
+        val finalBin = File(dir, QJS_BIN_FILE)
+        if (finalBin.isFile && tag.isNotBlank() && installedVer == tag && UhAndroidJsRuntimeBridge.testQuickJsBinary(finalBin.absolutePath)) {
+            return
+        }
+
+        val assets = releaseJson.optJSONArray("assets") ?: return
+        var dlUrl = ""
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            if (a.optString("name", "").equals(assetName, ignoreCase = true)) {
+                dlUrl = a.optString("browser_download_url", "").trim()
+                break
+            }
+        }
+        if (dlUrl.isBlank()) return
+
+        val tmpBin = File(dir, TEMP_QJS_BIN_FILE)
+        if (tmpBin.exists()) tmpBin.delete()
+        val binReq = Request.Builder().url(dlUrl).header("User-Agent", UhHttpClient.DEFAULT_USER_AGENT).get().build()
+        updateClient.newCall(binReq).execute().use { resp ->
+            if (!resp.isSuccessful) return
+            val body = resp.body ?: return
+            body.byteStream().use { input ->
+                tmpBin.outputStream().use { output -> input.copyTo(output, 32 * 1024); output.flush() }
+            }
+        }
+        if (!tmpBin.isFile || tmpBin.length() < MIN_VALID_QJS_BYTES || !isValidElfBinary(tmpBin)) {
+            tmpBin.delete()
+            return
+        }
+        tmpBin.setExecutable(true, true)
+        if (!UhAndroidJsRuntimeBridge.testQuickJsBinary(tmpBin.absolutePath)) {
+            // Android W^X / dynamic-linker constraint prevented executing filesDir binary; rely on in-process JS solver.
+            tmpBin.delete()
+            runCatching { blockedMarker.writeText("1") }
+            return
+        }
+        if (finalBin.exists()) finalBin.delete()
+        if (!tmpBin.renameTo(finalBin)) {
+            tmpBin.copyTo(finalBin, overwrite = true)
+            tmpBin.delete()
+        }
+        finalBin.setExecutable(true, true)
+        if (tag.isNotBlank()) File(dir, QJS_VERSION_FILE).writeText(tag)
+        reloadPending.set(true)
+    }
+
+    private fun isValidElfBinary(file: File): Boolean = runCatching {
+        val magic = ByteArray(4)
+        file.inputStream().use { it.read(magic) } == 4 &&
+            magic[0] == 0x7F.toByte() && magic[1] == 'E'.code.toByte() &&
+            magic[2] == 'L'.code.toByte() && magic[3] == 'F'.code.toByte()
+    }.getOrDefault(false)
 
     private fun verifyCoreWheelStructure(file: File): Boolean = runCatching {
         ZipFile(file).use { zip ->

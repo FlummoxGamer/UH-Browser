@@ -155,7 +155,10 @@ fun BookmarksScreen(
                                     Text(
                                         text = "Search bookmarks…",
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 14.sp
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 inner()

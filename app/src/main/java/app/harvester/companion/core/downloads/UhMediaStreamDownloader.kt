@@ -42,6 +42,7 @@ data class UhStreamQualityVariant(
     val langCode: String = "",
     val allAudioUrls: List<Pair<String, String>> = emptyList(),
     val allAudioDashRepIds: List<Pair<String, String>> = emptyList(),
+    val subtitleTracks: List<UhExtractedSubtitleTrack> = emptyList(),
 ) {
     val isAudioTrack: Boolean get() = kind == "audio" || kind == "audio_extract"
 }
@@ -55,6 +56,11 @@ internal data class UhStreamTaskMeta(
     val headers: Map<String, String> = emptyMap(),
     val allAudioUrls: List<Pair<String, String>> = emptyList(),
     val allAudioDashRepIds: List<Pair<String, String>> = emptyList(),
+    val subtitleTracks: List<UhExtractedSubtitleTrack> = emptyList(),
+    val thumbnailUrl: String = "",
+    val title: String = "",
+    val uploader: String = "",
+    val embedThumbnailAndMetadata: Boolean = true,
 )
 
 // --- Section: ProactiveStreamSnifferCacheAndProber ---
@@ -152,6 +158,38 @@ object UhMediaStreamDownloader {
             headers = variant.headers,
             allAudioUrls = variant.allAudioUrls,
             allAudioDashRepIds = variant.allAudioDashRepIds,
+            subtitleTracks = variant.subtitleTracks,
+        )
+    }
+
+    internal fun registerSelectedVariantWithExtras(
+        variant: UhStreamQualityVariant,
+        selectedSubtitleTracks: List<UhExtractedSubtitleTrack>,
+        thumbnailUrl: String,
+        title: String,
+        uploader: String,
+        embedThumbnailAndMetadata: Boolean,
+    ) {
+        if (variant.headers.isNotEmpty()) {
+            recordCapturedHeaders(variant.url, variant.headers)
+        }
+        if (selectedTaskMetaCache.size >= MAX_CACHE_ENTRIES) {
+            selectedTaskMetaCache.clear()
+        }
+        selectedTaskMetaCache[variant.url] = UhStreamTaskMeta(
+            kind = variant.kind,
+            pairedAudioUrl = variant.pairedAudioUrl,
+            dashVideoRepId = variant.dashVideoRepId,
+            dashAudioRepId = variant.dashAudioRepId,
+            referer = variant.referer,
+            headers = variant.headers,
+            allAudioUrls = variant.allAudioUrls,
+            allAudioDashRepIds = variant.allAudioDashRepIds,
+            subtitleTracks = selectedSubtitleTracks,
+            thumbnailUrl = thumbnailUrl,
+            title = title,
+            uploader = uploader,
+            embedThumbnailAndMetadata = embedThumbnailAndMetadata,
         )
     }
 
@@ -480,6 +518,10 @@ object UhMediaStreamDownloader {
             )
         }
 
+        val collectedSubs = allVariants
+            .flatMap { it.subtitleTracks }
+            .distinctBy { "${it.langCode}|${it.url}" }
+
         if (videoFormats.isEmpty() && audioTracks.isEmpty()) return@withContext null
         UhExtractedMedia(
             pageUrl = pageUrl,
@@ -490,6 +532,7 @@ object UhMediaStreamDownloader {
             sourceEngine = "native",
             videoFormats = videoFormats,
             audioTracks = audioTracks,
+            subtitleTracks = collectedSubs,
         )
     }
 
@@ -741,21 +784,47 @@ object UhMediaStreamDownloader {
         val allDiscoveredAudios = ArrayList<Pair<String, String>>()
         var defaultAudioUrl = ""
 
-        // Pass 1: Collect ALL #EXT-X-MEDIA audio renditions and language group mappings
+        val discoveredSubtitles = ArrayList<UhExtractedSubtitleTrack>()
+
+        // Pass 1: Collect #EXT-X-MEDIA audio and subtitle renditions
         for (raw in lines) {
             val line = raw.trim()
-            if (!line.startsWith("#EXT-X-MEDIA:", ignoreCase = true) ||
-                !line.contains("TYPE=AUDIO", ignoreCase = true)
-            ) {
-                continue
-            }
+            if (!line.startsWith("#EXT-X-MEDIA:", ignoreCase = true)) continue
+            val isAudio = line.contains("TYPE=AUDIO", ignoreCase = true)
+            val isSubs = line.contains("TYPE=SUBTITLES", ignoreCase = true)
+            if (!isAudio && !isSubs) continue
+
             val uri = Regex("""URI="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1)
             val resolved = uri?.let { resolveRelativeUrl(masterUrl, it) } ?: continue
             val groupId = Regex("""GROUP-ID="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1).orEmpty()
             val lang = Regex("""LANGUAGE="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1).orEmpty().lowercase(Locale.ROOT)
             val rawName = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE).find(line)?.groupValues?.getOrNull(1).orEmpty().trim()
             val displayLang = if (lang.isNotBlank()) Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH).ifBlank { lang.uppercase(Locale.ROOT) } else ""
-            val label = rawName.ifBlank { displayLang.ifBlank { "Audio Track" } }
+            val label = rawName.ifBlank { displayLang.ifBlank { if (isSubs) "Subtitles" else "Audio Track" } }
+            if (headers.isNotEmpty()) recordCapturedHeaders(resolved, headers)
+
+            if (isSubs) {
+                val subExt = when {
+                    resolved.contains(".srt", true) -> "srt"
+                    resolved.contains(".ass", true) -> "ass"
+                    else -> "vtt"
+                }
+                if (discoveredSubtitles.none { it.url == resolved }) {
+                    discoveredSubtitles.add(
+                        UhExtractedSubtitleTrack(
+                            id = "hls_sub_${discoveredSubtitles.size}_$lang",
+                            langCode = lang,
+                            label = if (displayLang.isNotBlank() && !label.contains(displayLang, true)) "$label ($displayLang)" else label,
+                            url = resolved,
+                            ext = subExt,
+                            isAutoGenerated = false,
+                            httpHeaders = headers,
+                        ),
+                    )
+                }
+                continue
+            }
+
             val tag = if (lang.isNotBlank()) "$lang|$label" else label
             val isDefault = line.contains("DEFAULT=YES", ignoreCase = true)
             if (groupId.isNotBlank()) {
@@ -766,7 +835,6 @@ object UhMediaStreamDownloader {
             }
             if (allDiscoveredAudios.none { it.first == resolved }) allDiscoveredAudios.add(resolved to tag)
             if (defaultAudioUrl.isBlank() || isDefault) defaultAudioUrl = resolved
-            if (headers.isNotEmpty()) recordCapturedHeaders(resolved, headers)
             out.add(
                 UhStreamQualityVariant(
                     id = UUID.randomUUID().toString(),
@@ -782,7 +850,7 @@ object UhMediaStreamDownloader {
             )
         }
 
-        // Pass 2: Collect #EXT-X-STREAM-INF video variants with paired audio track(s)
+        // Pass 2: Collect #EXT-X-STREAM-INF video variants with paired audio track(s) and subtitles
         var pendingInf: String? = null
         for (raw in lines) {
             val line = raw.trim()
@@ -822,6 +890,7 @@ object UhMediaStreamDownloader {
                         isEstimatedSize = estBytes > 0L,
                         formatBadge = if (isMultiAudio) "MKV" else "HLS",
                         allAudioUrls = if (isMultiAudio) groupAudios.toList() else emptyList(),
+                        subtitleTracks = discoveredSubtitles.toList(),
                     ),
                 )
             }
@@ -843,6 +912,7 @@ object UhMediaStreamDownloader {
         }
         val audioCandidates = ArrayList<UhStreamQualityVariant>()
         val videoCandidates = ArrayList<UhStreamQualityVariant>()
+        val subtitleCandidates = ArrayList<UhExtractedSubtitleTrack>()
         val adaptRegex = Regex("""<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>""", RegexOption.IGNORE_CASE)
         val repRegex = Regex("""<Representation\b([^>]*)>([\s\S]*?)</Representation>""", RegexOption.IGNORE_CASE)
         val audioCodecRegex = Regex("""^(mp4a|opus|vorbis|ec-3|ac-3|flac|aac).*""", RegexOption.IGNORE_CASE)
@@ -876,6 +946,30 @@ object UhMediaStreamDownloader {
                     manifestUrl
                 }
                 if (headers.isNotEmpty()) recordCapturedHeaders(targetUrl, headers)
+                val isTextSub = mime.startsWith("text/", true) ||
+                    mime.contains("ttml", true) ||
+                    mime.contains("vtt", true) ||
+                    adaptType.equals("text", true)
+                if (isTextSub && !targetUrl.contains(".mpd", true)) {
+                    val langName = if (lang.isNotBlank()) Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH).ifBlank { lang.uppercase(Locale.ROOT) } else "Subtitles"
+                    val subExt = when {
+                        mime.contains("ttml", true) || targetUrl.contains(".ttml", true) -> "ttml"
+                        targetUrl.contains(".srt", true) -> "srt"
+                        else -> "vtt"
+                    }
+                    subtitleCandidates.add(
+                        UhExtractedSubtitleTrack(
+                            id = "dash_sub_${subtitleCandidates.size}_$lang",
+                            langCode = lang,
+                            label = langName,
+                            url = targetUrl,
+                            ext = subExt,
+                            isAutoGenerated = false,
+                            httpHeaders = headers,
+                        ),
+                    )
+                    continue
+                }
                 val isDirectBase = !hasTemplate && baseUrlRaw != null && !targetUrl.contains(".mpd", true)
                 val isAudio = mime.startsWith("audio/", true) ||
                     adaptType.equals("audio", true) ||
@@ -941,6 +1035,7 @@ object UhMediaStreamDownloader {
             emptyList()
         }
         val bestAudio = dedupedAudiosByLang.maxByOrNull { it.bandwidthBps }
+        val subsList = subtitleCandidates.distinctBy { "${it.langCode}|${it.url}" }
         val pairedVideos = videoCandidates.map { v ->
             if (bestAudio != null && (v.url != bestAudio.url || v.dashVideoRepId != bestAudio.dashAudioRepId)) {
                 v.copy(
@@ -951,9 +1046,10 @@ object UhMediaStreamDownloader {
                     pairedAudioUrl = bestAudio.url,
                     formatBadge = if (isMultiAudio && allRepPairs.size > 1) "MKV" else "DASH",
                     allAudioDashRepIds = allRepPairs,
+                    subtitleTracks = subsList,
                 )
             } else {
-                v
+                v.copy(subtitleTracks = subsList)
             }
         }
         return (pairedVideos + dedupedAudiosByLang).distinctBy { "${it.height}_${it.kind}_${it.url}_${it.dashVideoRepId}_${it.dashAudioRepId}_${it.label}" }

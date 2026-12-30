@@ -63,11 +63,13 @@ object HomeIntentRouter {
                 data = uri
             }
             addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             putExtra(EXTRA_INTERNAL_ROUTE_TOKEN, token)
         }
     }

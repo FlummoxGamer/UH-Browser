@@ -68,6 +68,7 @@ class HomeActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SELECT_TAB_ID = "uh_extra_select_tab_id"
+        private const val KEY_WAS_ON_BROWSER = "uh_was_on_browser"
     }
 
     val appRouter = UhAppRouter()
@@ -88,6 +89,7 @@ class HomeActivity : AppCompatActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var launchUpdateChecked = false
     private var backgroundedAtMs = 0L
+    private var restoreBrowserAfterKill by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         ThemePrefs.applyNightModeOnly(this)
@@ -127,7 +129,11 @@ class HomeActivity : AppCompatActivity() {
         val app = application as? UHApp
         isCoreReady = app?.isCoreInitialized() == true
         UpdateRepository.onFreshAppLaunch(this)
-        showComposeSplash = effectiveSavedState == null && HomeStartupController.shouldShowColdSplash(app, intent)
+        restoreBrowserAfterKill = !HomeStartupController.hasDirectActionIntent(intent) && (
+            effectiveSavedState?.getBoolean(KEY_WAS_ON_BROWSER, false) == true ||
+                SettingsPrefs.getBool(this, SettingsPrefs.K_LAST_ACTIVE_ROUTE_BROWSER, false)
+            )
+        showComposeSplash = effectiveSavedState == null && HomeStartupController.shouldShowColdSplash(app, intent, restoreBrowserAfterKill)
         mountHostLayers = !showComposeSplash
         pendingStartupIntent = intent
 
@@ -223,11 +229,17 @@ class HomeActivity : AppCompatActivity() {
                 }
             }
 
-            LaunchedEffect(isCoreReady, mountHostLayers, pendingStartupIntent) {
+            LaunchedEffect(isCoreReady, mountHostLayers, pendingStartupIntent, restoreBrowserAfterKill) {
                 val pending = pendingStartupIntent
-                if (isCoreReady && mountHostLayers && pending != null) {
-                    pendingStartupIntent = null
-                    HomeIntentRouter.handleIntent(this@HomeActivity, pending, appRouter, browserViewModel)
+                if (isCoreReady && mountHostLayers) {
+                    if (pending != null) {
+                        pendingStartupIntent = null
+                        restoreBrowserAfterKill = false
+                        HomeIntentRouter.handleIntent(this@HomeActivity, pending, appRouter, browserViewModel)
+                    } else if (restoreBrowserAfterKill) {
+                        restoreBrowserAfterKill = false
+                        HomeStartupController.restoreBrowserRouteAfterProcessKillIfNeeded(app, appRouter, intent, true)
+                    }
                 }
             }
 
@@ -268,20 +280,12 @@ class HomeActivity : AppCompatActivity() {
 
                         // Layer 3 (Top): Pure Compose Library screens (zero NavHostFragment)
                         when (currentRoute) {
-                            is UhRoute.Downloads -> {
-                                UhDownloadsRouteScreen(
-                                    onSettingsClick = { appRouter.openLibrary(UhRoute.DownloadSettings) },
-                                    onMediaDownloaderClick = { appRouter.openLibrary(UhRoute.MediaDownloader()) },
-                                    onBackClick = { appRouter.popBack() },
-                                )
-                            }
-
-                            is UhRoute.DownloadSettings -> {
-                                UhDownloadSettingsScreen(
-                                    onBack = { appRouter.popBack() },
-                                )
-                            }
-
+                            is UhRoute.Downloads -> UhDownloadsRouteScreen(
+                                onSettingsClick = { appRouter.openLibrary(UhRoute.DownloadSettings) },
+                                onMediaDownloaderClick = { appRouter.openLibrary(UhRoute.MediaDownloader()) },
+                                onBackClick = { appRouter.popBack() },
+                            )
+                            is UhRoute.DownloadSettings -> UhDownloadSettingsScreen(onBack = { appRouter.popBack() })
                             is UhRoute.MediaDownloader -> {
                                 val selectedTab = if (isCoreReady) app?.components?.store?.state?.selectedTab else null
                                 UhMediaDownloaderScreen(
@@ -291,28 +295,15 @@ class HomeActivity : AppCompatActivity() {
                                     onBackClick = { appRouter.popBack() },
                                 )
                             }
-
-                            is UhRoute.History -> {
-                                HistoryScreen(
-                                    onNavigateBack = { appRouter.popBack() },
-                                    onOpenUrl = { url ->
-                                        appRouter.navigateToBrowser(url = url)
-                                    },
-                                )
-                            }
-
-                            is UhRoute.Bookmarks -> {
-                                BookmarksScreen(
-                                    onNavigateBack = { appRouter.popBack() },
-                                    onOpenUrl = { url ->
-                                        appRouter.navigateToBrowser(url = url)
-                                    },
-                                )
-                            }
-
-                            is UhRoute.Home,
-                            is UhRoute.Browser,
-                            -> Unit
+                            is UhRoute.History -> HistoryScreen(
+                                onNavigateBack = { appRouter.popBack() },
+                                onOpenUrl = { url -> appRouter.navigateToBrowser(url = url) },
+                            )
+                            is UhRoute.Bookmarks -> BookmarksScreen(
+                                onNavigateBack = { appRouter.popBack() },
+                                onOpenUrl = { url -> appRouter.navigateToBrowser(url = url) },
+                            )
+                            is UhRoute.Home, is UhRoute.Browser -> Unit
                         }
 
                         if (!isInPipMode) {
@@ -371,6 +362,12 @@ class HomeActivity : AppCompatActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        val onBrowser = appRouter.currentRoute is UhRoute.Browser || browserViewModel.isHoldingHomeForFirstPaint.value
+        outState.putBoolean(KEY_WAS_ON_BROWSER, onBrowser)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
         if (::navHelper.isInitialized) navHelper.unregister()
         if (::pipController.isInitialized) pipController.unregister()
@@ -379,46 +376,27 @@ class HomeActivity : AppCompatActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val isHtml5Fs = ::windowController.isInitialized && windowController.isHtml5Fullscreen.value
-        if (isHtml5Fs && !isInPipMode) {
-            if (UhWebFullscreenGestureController.onDispatchTouchEvent(
-                    activity = this,
-                    ev = ev,
-                    isHtml5Fullscreen = true,
-                    isInPipMode = false,
-                    onCancelUnderlyingTouch = { cancelEv -> super.dispatchTouchEvent(cancelEv) },
-                )
-            ) {
-                return true
-            }
-        }
-        if (::gestureTracker.isInitialized) {
-            val isOnBrowser = appRouter.currentRoute is UhRoute.Browser &&
-                !browserViewModel.isHoldingHomeForFirstPaint.value
-            gestureTracker.onTouchEvent(
-                ev = ev,
-                isOnBrowser = isOnBrowser,
-                isInPipMode = isInPipMode,
-                isHtml5VideoFullscreen = isHtml5Fs,
+        if (isHtml5Fs && !isInPipMode && UhWebFullscreenGestureController.onDispatchTouchEvent(
+                activity = this, ev = ev, isHtml5Fullscreen = true, isInPipMode = false,
+                onCancelUnderlyingTouch = { cancelEv -> super.dispatchTouchEvent(cancelEv) },
             )
+        ) return true
+        if (::gestureTracker.isInitialized) {
+            val isOnBrowser = appRouter.currentRoute is UhRoute.Browser && !browserViewModel.isHoldingHomeForFirstPaint.value
+            gestureTracker.onTouchEvent(ev, isOnBrowser, isInPipMode, isHtml5Fs)
         }
         return super.dispatchTouchEvent(ev)
     }
 
     fun toggleFullscreenOrientation() {
-        if (::windowController.isInitialized) {
-            windowController.toggleManualFullscreenOrientation()
-        }
+        if (::windowController.isInitialized) windowController.toggleManualFullscreenOrientation()
     }
 
     fun requestWebPipOnly() {
-        if (::pipController.isInitialized) {
-            pipController.tryEnterPipIfVideoPlaying(isOnBrowserDestination = true, isManualRequest = true)
-        }
+        if (::pipController.isInitialized) pipController.tryEnterPipIfVideoPlaying(true, isManualRequest = true)
     }
 
-    fun requestVideoPipNow() {
-        requestWebPipOnly()
-    }
+    fun requestVideoPipNow() = requestWebPipOnly()
 
     fun isPersistentBrowserVisible(): Boolean =
         if (::navHelper.isInitialized) navHelper.isBrowserFragmentAttachedAndVisible() else isBrowserFragmentVisible

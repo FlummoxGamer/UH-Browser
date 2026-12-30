@@ -6,6 +6,7 @@ import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.ThemePrefs
 import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
+import app.harvester.companion.media.UhMediaController
 import mozilla.components.browser.engine.gecko.util.EngineDownloadDelegate
 import mozilla.components.concept.engine.DefaultSettings
 import mozilla.components.concept.engine.Engine
@@ -59,7 +60,7 @@ internal object UhGeckoEngineSettings {
             // Decouple OS accessibility font scale so web player captions match mainstream browsers.
             automaticFontSizeAdjustment = false,
             fontInflationEnabled = false,
-            suspendMediaWhenInactive = !backgroundPlay,
+            suspendMediaWhenInactive = !(backgroundPlay || UhMediaController.state.value.audioOnly),
             forceUserScalableContent = true,
             loginAutofillEnabled = false,
             enterpriseRootsEnabled = false,
@@ -192,7 +193,7 @@ internal object UhGeckoEngineSettings {
                 s.queryParameterStripping = if (activeTabIsPrivate) true else (clearUrls && !pausedActive && !shieldOffActive)
                 s.queryParameterStrippingPrivateBrowsing = true
                 s.javascriptEnabled = true
-                s.suspendMediaWhenInactive = !backgroundPlay
+                s.suspendMediaWhenInactive = !(backgroundPlay || UhMediaController.state.value.audioOnly)
                 s.preferredColorScheme = buildPreferredColorScheme(app)
                 val runtimeSettings = (app as? UHApp)?.components?.runtime?.settings
                 UhAntiFingerprintPolicy.applyOverridesToRuntime(

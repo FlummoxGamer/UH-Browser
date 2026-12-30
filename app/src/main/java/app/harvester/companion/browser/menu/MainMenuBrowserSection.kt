@@ -80,7 +80,7 @@ internal fun MainMenuBrowserContent(
             onNewPrivateTab = onNewPrivateTab
         )
 
-        // Row 2: Media Downloader + Settings Pills
+        // Row 2: UH Downloader + Settings Pills
         MenuMediaDownloaderRow(onClick = onMediaDownloader)
 
         MenuSettingsPillFooter(

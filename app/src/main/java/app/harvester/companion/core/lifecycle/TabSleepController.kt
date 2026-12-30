@@ -2,7 +2,6 @@ package app.harvester.companion.core.lifecycle
 
 import android.app.Application
 import android.content.ComponentCallbacks2
-import android.os.Build
 import android.os.SystemClock
 import app.harvester.companion.GeckoWebExtensionBridge
 import app.harvester.companion.SessionService
@@ -235,17 +234,12 @@ internal class TabSleepController(
     fun handleTrimMemory(level: Int, startedActivities: Int) {
         val isUiHidden = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         @Suppress("DEPRECATION")
-        val isSevereBgTrim = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        val isSevereBgTrim = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         @Suppress("DEPRECATION")
-        val isModerateBgTrim = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
-        } else {
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        }
+        val isModerateBgTrim = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND &&
+            level < ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         @Suppress("DEPRECATION")
-        val isCriticalRunningTrim = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val isCriticalRunningTrim = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
         when {
             isSevereBgTrim || isCriticalRunningTrim -> {

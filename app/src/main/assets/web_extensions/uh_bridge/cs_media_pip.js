@@ -43,6 +43,7 @@
     let userOrBridgePausedAtMs = 0;
     let lastPlayControlTapAtMs = 0;
     let audioOnlyBgResumeAtMs = 0;
+    let audioOnlyUserPaused = false;
     let webSubDomObserver = null;
     let webSubDomTimer = 0;
     let cachedTopFrameBox = null; // { left, top, right, bottom, atMs }
@@ -1222,6 +1223,7 @@
                 activeMediaEl = t;
                 if (evt === "play" || evt === "playing") {
                     if (!t.error) startedMediaSet.add(t);
+                    audioOnlyUserPaused = false;
                     lastInteractedAtMs = Date.now();
                     resumeAudioBoostContextIfSuspended(t);
                     if (evt === "playing") {
@@ -1230,16 +1232,24 @@
                     if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
                         rebindPipVideo(t);
                     }
-                } else if (evt === "pause" && audioOnlyMode && document.hidden && !t.ended) {
+                } else if (evt === "pause" && audioOnlyMode && !t.ended) {
                     const now = Date.now();
-                    const userTriggeredPause = (now - userOrBridgePausedAtMs) < 1200 || (now - lastPlayControlTapAtMs) < 1200;
-                    if (!userTriggeredPause && (now - audioOnlyBgResumeAtMs) > 650) {
+                    const userTriggeredPause = !document.hidden ||
+                        (now - userOrBridgePausedAtMs) < 1500 ||
+                        (now - lastPlayControlTapAtMs) < 1500;
+                    if (userTriggeredPause) {
+                        audioOnlyUserPaused = true;
+                    } else if (!audioOnlyUserPaused && (now - audioOnlyBgResumeAtMs) > 450) {
                         audioOnlyBgResumeAtMs = now;
                         setTimeout(() => {
-                            if (audioOnlyMode && document.hidden && t.isConnected && t.paused && !t.ended) {
+                            if (audioOnlyMode && !audioOnlyUserPaused && document.hidden && t.isConnected && t.paused && !t.ended) {
                                 t.play().catch(() => {});
                             }
                         }, 60);
+                    }
+                } else if (evt === "ended") {
+                    if (audioOnlyMode) {
+                        audioOnlyUserPaused = false;
                     }
                 } else if (evt === "loadedmetadata") {
                     if (t.tagName === "VIDEO" && currentAspectMode !== "fit") {
@@ -1263,12 +1273,19 @@
 
     document.addEventListener("visibilitychange", () => {
         if (!activeMediaEl || !activeMediaEl.isConnected) return;
-        if (document.hidden && audioOnlyMode && activeMediaEl.paused && !activeMediaEl.ended) {
-            const now = Date.now();
-            if ((now - userOrBridgePausedAtMs) > 1200 && (now - lastPlayControlTapAtMs) > 1200 && (now - audioOnlyBgResumeAtMs) > 650) {
-                audioOnlyBgResumeAtMs = now;
-                activeMediaEl.play().catch(() => {});
-            }
+        if (document.hidden && audioOnlyMode && !audioOnlyUserPaused && !activeMediaEl.ended) {
+            const ensureBgPlaying = () => {
+                if (!document.hidden || !audioOnlyMode || audioOnlyUserPaused || !activeMediaEl || !activeMediaEl.isConnected) return;
+                if (activeMediaEl.paused && !activeMediaEl.ended) {
+                    const now = Date.now();
+                    if ((now - audioOnlyBgResumeAtMs) > 400) {
+                        audioOnlyBgResumeAtMs = now;
+                        activeMediaEl.play().catch(() => {});
+                    }
+                }
+            };
+            ensureBgPlaying();
+            setTimeout(ensureBgPlaying, 240);
         } else if (!document.hidden) {
             if (audioOnlyMode) applyAudioOnlyMode(activeMediaEl, true);
             scheduleRafRectReport();
@@ -1541,10 +1558,18 @@
             for (let i = 0; i < marked.length; i++) {
                 marked[i].removeAttribute("data-uh-audio-container");
             }
+            const hiddenVideos = document.querySelectorAll("[data-uh-audio-only='1']");
+            for (let i = 0; i < hiddenVideos.length; i++) {
+                const hv = hiddenVideos[i];
+                hv.removeAttribute("data-uh-audio-only");
+                hv.style.removeProperty("visibility");
+                hv.style.removeProperty("opacity");
+            }
             const cssEl = document.getElementById("__uh_audio_only_css");
             if (cssEl) cssEl.remove();
         } catch (_e) {}
         audioOnlyContainerEl = null;
+        audioOnlyUserPaused = false;
     }
 
     function applyAudioOnlyMode(el, enable) {
@@ -1552,6 +1577,9 @@
         if (!el || el.tagName !== "VIDEO") {
             if (!audioOnlyMode) clearAudioOnlyDomMarkers();
             return;
+        }
+        if (audioOnlyMode && !el.paused) {
+            audioOnlyUserPaused = false;
         }
         const yt = getYtPlayer(el);
         try {
@@ -1721,17 +1749,21 @@
         try {
             switch (msg.command) {
                 case "PLAY":
+                    audioOnlyUserPaused = false;
                     el.play().catch(() => {});
                     break;
                 case "PAUSE":
                     userOrBridgePausedAtMs = Date.now();
+                    audioOnlyUserPaused = true;
                     el.pause();
                     break;
                 case "TOGGLE_PLAY_PAUSE":
                     if (el.paused) {
+                        audioOnlyUserPaused = false;
                         el.play().catch(() => {});
                     } else {
                         userOrBridgePausedAtMs = Date.now();
+                        audioOnlyUserPaused = true;
                         el.pause();
                     }
                     break;
@@ -1739,9 +1771,11 @@
                     el.muted = !el.muted;
                     break;
                 case "TOGGLE_AUDIO_ONLY":
+                    audioOnlyUserPaused = false;
                     applyAudioOnlyMode(el, !audioOnlyMode);
                     break;
                 case "EXIT_AUDIO_ONLY":
+                    audioOnlyUserPaused = false;
                     applyAudioOnlyMode(el, false);
                     break;
                 case "SET_RATE": {

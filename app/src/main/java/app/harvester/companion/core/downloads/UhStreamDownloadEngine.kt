@@ -3,8 +3,6 @@ package app.harvester.companion.core.downloads
 import android.content.Context
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.network.UhHttpClient
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -40,7 +38,6 @@ import okhttp3.Request
  */
 internal object UhStreamDownloadEngine {
 
-    private const val PARALLEL_WORKERS = 6
     private const val MAX_SEGMENT_RETRIES = 3
 
     private val streamClient by lazy {
@@ -88,6 +85,9 @@ internal object UhStreamDownloadEngine {
             isMultiAudioMkv -> "mkv"
             else -> "mp4"
         }
+        val prefs = UhDownloaderPrefs.load(context)
+        val workerThreads = prefs.concurrentFragments
+        val embedMeta = meta?.embedThumbnailAndMetadata ?: prefs.embedThumbnailAndMetadata
         val workDir = UhMediaProbeCacheAndCheckpoints.checkpointWorkDir(context, initialState.id, initialState.private)
         val remuxDoneMarker = File(workDir, ".remux_done")
 
@@ -111,6 +111,25 @@ internal object UhStreamDownloadEngine {
             if (tick % 3 == 0) onPostNotification(latestState, false)
         }
 
+        val subtitleFiles = if (!isAudioOnly && !meta?.subtitleTracks.isNullOrEmpty()) {
+            UhMediaMuxHelper.downloadSubtitleFiles(
+                workDir = workDir,
+                tracks = meta!!.subtitleTracks,
+                defaultHeaders = capturedHdrs,
+                client = streamClient,
+                isCancelledOrPaused = isCancelledOrPaused,
+            )
+        } else {
+            emptyList()
+        }
+        val coverFile = if (embedMeta && !meta?.thumbnailUrl.isNullOrBlank()) {
+            UhMediaMuxHelper.downloadCoverArtwork(workDir, meta!!.thumbnailUrl, capturedHdrs, streamClient)
+        } else {
+            null
+        }
+        val titleMeta = if (embedMeta) meta?.title.orEmpty() else ""
+        val artistMeta = if (embedMeta) meta?.uploader.orEmpty() else ""
+
         val outputFile = File(workDir, "final_output.$outExt")
         if (!(remuxDoneMarker.isFile && outputFile.isFile && outputFile.length() > 0L)) {
             remuxDoneMarker.delete()
@@ -130,6 +149,11 @@ internal object UhStreamDownloadEngine {
                         referer = referer,
                         userAgent = userAgent,
                         headers = capturedHdrs,
+                        workerThreads = workerThreads,
+                        subtitleFiles = subtitleFiles,
+                        coverFile = coverFile,
+                        titleMeta = titleMeta,
+                        artistMeta = artistMeta,
                         isCancelledOrPaused = isCancelledOrPaused,
                         onProgress = progressUpdate,
                     )
@@ -147,12 +171,19 @@ internal object UhStreamDownloadEngine {
                         referer = referer,
                         userAgent = userAgent,
                         headers = capturedHdrs,
+                        workerThreads = workerThreads,
+                        subtitleFiles = subtitleFiles,
+                        coverFile = coverFile,
+                        titleMeta = titleMeta,
+                        artistMeta = artistMeta,
                         isCancelledOrPaused = isCancelledOrPaused,
                         onProgress = progressUpdate,
                     )
                 }
                 isAudioOnly -> {
                     executeDirectAudioExtractPipeline(
+                        context = context,
+                        isPrivate = initialState.private,
                         url = initialState.url,
                         workDir = workDir,
                         outputFile = outputFile,
@@ -160,6 +191,9 @@ internal object UhStreamDownloadEngine {
                         referer = referer,
                         userAgent = userAgent,
                         headers = capturedHdrs,
+                        coverFile = coverFile,
+                        titleMeta = titleMeta,
+                        artistMeta = artistMeta,
                         isCancelledOrPaused = isCancelledOrPaused,
                         onProgress = progressUpdate,
                     )
@@ -229,6 +263,11 @@ internal object UhStreamDownloadEngine {
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
+        workerThreads: Int,
+        subtitleFiles: List<LocalSubtitleArtifact>,
+        coverFile: File?,
+        titleMeta: String,
+        artistMeta: String,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ) {
@@ -261,16 +300,17 @@ internal object UhStreamDownloadEngine {
                 referer = referer,
                 userAgent = userAgent,
                 headers = headers,
+                workerThreads = workerThreads,
                 isCancelledOrPaused = isCancelledOrPaused,
                 onProgress = onProgress,
             )
-            remuxLocalFilesWithFfmpeg(
-                primaryInput = localAudio.file,
-                secondaryAudioInputs = emptyList(),
+            UhMediaMuxHelper.applyCoverAndMetadataToAudio(
+                inputAudio = localAudio.file,
+                coverFile = coverFile,
+                title = titleMeta,
+                artist = artistMeta,
                 outputFile = outputFile,
-                outExt = outExt,
-                isAudioOnly = true,
-                primaryIsTs = localAudio.isMpegTs,
+                targetExt = outExt,
             )
             return
         }
@@ -283,6 +323,7 @@ internal object UhStreamDownloadEngine {
             referer = referer,
             userAgent = userAgent,
             headers = headers,
+            workerThreads = workerThreads,
             isCancelledOrPaused = isCancelledOrPaused,
             onProgress = onProgress,
         )
@@ -309,6 +350,7 @@ internal object UhStreamDownloadEngine {
                     referer = referer,
                     userAgent = userAgent,
                     headers = headers,
+                    workerThreads = workerThreads,
                     isCancelledOrPaused = isCancelledOrPaused,
                     onProgress = { _, _, _ -> },
                 )
@@ -316,12 +358,15 @@ internal object UhStreamDownloadEngine {
             if (artifact != null) audioArtifacts.add(artifact.file to tag)
         }
 
-        remuxLocalFilesWithFfmpeg(
-            primaryInput = localVideo.file,
-            secondaryAudioInputs = audioArtifacts,
+        UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
+            videoFile = localVideo.file,
+            audioFiles = audioArtifacts,
+            subtitleFiles = subtitleFiles,
+            coverFile = coverFile,
+            title = titleMeta,
+            artist = artistMeta,
             outputFile = outputFile,
-            outExt = outExt,
-            isAudioOnly = false,
+            outputExt = outExt,
             primaryIsTs = localVideo.isMpegTs,
         )
     }
@@ -360,6 +405,7 @@ internal object UhStreamDownloadEngine {
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
+        workerThreads: Int,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): LocalTrackArtifact {
@@ -466,7 +512,7 @@ internal object UhStreamDownloadEngine {
         if (preExistingCount > 0) {
             onProgress(preExistingBytes, 0L, preExistingCount)
         }
-        val sem = Semaphore(PARALLEL_WORKERS)
+        val sem = Semaphore(workerThreads.coerceIn(1, 8))
 
         coroutineScope {
             jobs.map { job ->
@@ -536,6 +582,11 @@ internal object UhStreamDownloadEngine {
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
+        workerThreads: Int,
+        subtitleFiles: List<LocalSubtitleArtifact>,
+        coverFile: File?,
+        titleMeta: String,
+        artistMeta: String,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ) {
@@ -562,16 +613,17 @@ internal object UhStreamDownloadEngine {
                 referer = referer,
                 userAgent = userAgent,
                 headers = headers,
+                workerThreads = workerThreads,
                 isCancelledOrPaused = isCancelledOrPaused,
                 onProgress = onProgress,
             )
-            remuxLocalFilesWithFfmpeg(
-                primaryInput = localAudio,
-                secondaryAudioInputs = emptyList(),
+            UhMediaMuxHelper.applyCoverAndMetadataToAudio(
+                inputAudio = localAudio,
+                coverFile = coverFile,
+                title = titleMeta,
+                artist = artistMeta,
                 outputFile = outputFile,
-                outExt = outExt,
-                isAudioOnly = true,
-                primaryIsTs = false,
+                targetExt = outExt,
             )
             return
         }
@@ -587,6 +639,7 @@ internal object UhStreamDownloadEngine {
             referer = referer,
             userAgent = userAgent,
             headers = headers,
+            workerThreads = workerThreads,
             isCancelledOrPaused = isCancelledOrPaused,
             onProgress = onProgress,
         )
@@ -609,6 +662,7 @@ internal object UhStreamDownloadEngine {
                     referer = referer,
                     userAgent = userAgent,
                     headers = headers,
+                    workerThreads = workerThreads,
                     isCancelledOrPaused = isCancelledOrPaused,
                     onProgress = { _, _, _ -> },
                 )
@@ -616,12 +670,15 @@ internal object UhStreamDownloadEngine {
             if (af != null) audioArtifacts.add(af to tag)
         }
 
-        remuxLocalFilesWithFfmpeg(
-            primaryInput = localVideo,
-            secondaryAudioInputs = audioArtifacts,
+        UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
+            videoFile = localVideo,
+            audioFiles = audioArtifacts,
+            subtitleFiles = subtitleFiles,
+            coverFile = coverFile,
+            title = titleMeta,
+            artist = artistMeta,
             outputFile = outputFile,
-            outExt = outExt,
-            isAudioOnly = false,
+            outputExt = outExt,
             primaryIsTs = false,
         )
     }
@@ -633,6 +690,7 @@ internal object UhStreamDownloadEngine {
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
+        workerThreads: Int,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): File {
@@ -674,7 +732,7 @@ internal object UhStreamDownloadEngine {
         if (preExistingCount > 0) {
             onProgress(preExistingBytes, 0L, preExistingCount)
         }
-        val sem = Semaphore(PARALLEL_WORKERS)
+        val sem = Semaphore(workerThreads.coerceIn(1, 8))
 
         coroutineScope {
             track.segmentUrls.mapIndexed { idx, segUrl ->
@@ -883,7 +941,9 @@ internal object UhStreamDownloadEngine {
 
     // --- Section: DirectAudioExtractAndLocalFfmpegMux ---
 
-    private fun executeDirectAudioExtractPipeline(
+    private suspend fun executeDirectAudioExtractPipeline(
+        context: Context,
+        isPrivate: Boolean,
         url: String,
         workDir: File,
         outputFile: File,
@@ -891,149 +951,69 @@ internal object UhStreamDownloadEngine {
         referer: String?,
         userAgent: String?,
         headers: Map<String, String>,
+        coverFile: File?,
+        titleMeta: String,
+        artistMeta: String,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ) {
         val localInput = File(workDir, "direct_media_source.bin")
         if (!(localInput.isFile && localInput.length() > 0L)) {
-            downloadDirectToFile(
-                url = url,
-                outFile = localInput,
-                referer = referer,
-                userAgent = userAgent,
-                headers = headers,
-                isCancelledOrPaused = isCancelledOrPaused,
-                onProgress = onProgress,
-            )
-        }
-        remuxLocalFilesWithFfmpeg(
-            primaryInput = localInput,
-            secondaryAudioInputs = emptyList(),
-            outputFile = outputFile,
-            outExt = outExt,
-            isAudioOnly = true,
-            primaryIsTs = false,
-        )
-    }
-
-    private fun remuxLocalFilesWithFfmpeg(
-        primaryInput: File,
-        secondaryAudioInputs: List<Pair<File, String>>,
-        outputFile: File,
-        outExt: String,
-        isAudioOnly: Boolean,
-        primaryIsTs: Boolean,
-    ) {
-        val useFastStart = outExt.equals("mp4", true) || outExt.equals("m4a", true)
-        val wantOpus = outExt.equals("opus", true)
-        val attempts = buildList<Array<String>> {
-            if (isAudioOnly) {
-                if (wantOpus) {
-                    add(
-                        arrayOf(
-                            "-y", "-protocol_whitelist", "file",
-                            "-i", primaryInput.absolutePath,
-                            "-vn", "-c:a", "libopus", "-b:a", "160k",
-                            outputFile.absolutePath,
-                        ),
-                    )
-                } else {
-                    if (primaryIsTs) {
-                        add(
-                            arrayOf(
-                                "-y", "-protocol_whitelist", "file",
-                                "-i", primaryInput.absolutePath,
-                                "-vn", "-c:a", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart",
-                                outputFile.absolutePath,
-                            ),
+            val firstTry = runCatching {
+                downloadDirectToFile(
+                    url = url,
+                    outFile = localInput,
+                    referer = referer,
+                    userAgent = userAgent,
+                    headers = headers,
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    onProgress = onProgress,
+                )
+            }
+            if (firstTry.isFailure) {
+                val err = firstTry.exceptionOrNull()
+                if (err is CancellationException) throw err
+                val pageSrc = referer.orEmpty()
+                val msg = err?.message.orEmpty()
+                if ((msg.contains("403") || msg.contains("410")) && pageSrc.startsWith("http", true)) {
+                    val fresh = UhMediaExtractorEngine.extractMediaInfo(
+                        context = context,
+                        pageUrl = pageSrc,
+                        fallbackTitle = titleMeta,
+                        fallbackArtwork = "",
+                        fallbackDurationSec = 0L,
+                        isPrivate = isPrivate,
+                        headers = headers,
+                        forceRefresh = true,
+                    ).getOrNull()
+                    val bestAudio = fresh?.audioTracks?.maxByOrNull { it.bitrateBps }
+                    val fbUrl = bestAudio?.directUrl.orEmpty()
+                    if (fbUrl.startsWith("http", true)) {
+                        downloadDirectToFile(
+                            url = fbUrl,
+                            outFile = localInput,
+                            referer = pageSrc,
+                            userAgent = null,
+                            headers = bestAudio?.httpHeaders.orEmpty(),
+                            isCancelledOrPaused = isCancelledOrPaused,
+                            onProgress = onProgress,
                         )
+                    } else {
+                        throw (err ?: IOException("Direct media fetch failed"))
                     }
-                    add(
-                        arrayOf(
-                            "-y", "-protocol_whitelist", "file",
-                            "-i", primaryInput.absolutePath,
-                            "-vn", "-c:a", "copy", "-movflags", "+faststart",
-                            outputFile.absolutePath,
-                        ),
-                    )
-                    add(
-                        arrayOf(
-                            "-y", "-protocol_whitelist", "file",
-                            "-i", primaryInput.absolutePath,
-                            "-vn", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-                            outputFile.absolutePath,
-                        ),
-                    )
+                } else {
+                    throw (err ?: IOException("Direct media fetch failed"))
                 }
-            } else if (secondaryAudioInputs.isNotEmpty()) {
-                val base = ArrayList<String>().apply {
-                    add("-y"); add("-protocol_whitelist"); add("file")
-                    add("-i"); add(primaryInput.absolutePath)
-                    secondaryAudioInputs.forEach { (f, _) -> add("-i"); add(f.absolutePath) }
-                    add("-map"); add("0:v:0")
-                    secondaryAudioInputs.forEachIndexed { idx, _ -> add("-map"); add("${idx + 1}:a:0") }
-                    secondaryAudioInputs.forEachIndexed { idx, (_, tag) ->
-                        val parts = tag.split('|', limit = 2)
-                        val lang = if (parts.size == 2) parts[0].trim() else ""
-                        val title = (if (parts.size == 2) parts[1] else parts[0]).trim()
-                        if (lang.isNotBlank()) { add("-metadata:s:a:$idx"); add("language=$lang") }
-                        if (title.isNotBlank()) { add("-metadata:s:a:$idx"); add("title=$title") }
-                    }
-                }
-                val copyCmd = (base + listOf("-c", "copy", "-shortest")).toMutableList().apply {
-                    if (useFastStart) { add("-movflags"); add("+faststart") }
-                    add(outputFile.absolutePath)
-                }.toTypedArray()
-                val transcodeCmd = (base + listOf("-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest")).toMutableList().apply {
-                    if (useFastStart) { add("-movflags"); add("+faststart") }
-                    add(outputFile.absolutePath)
-                }.toTypedArray()
-                add(copyCmd)
-                add(transcodeCmd)
-            } else {
-                if (primaryIsTs) {
-                    add(
-                        buildList {
-                            add("-y"); add("-protocol_whitelist"); add("file")
-                            add("-i"); add(primaryInput.absolutePath)
-                            add("-c"); add("copy"); add("-bsf:a"); add("aac_adtstoasc")
-                            if (useFastStart) { add("-movflags"); add("+faststart") }
-                            add(outputFile.absolutePath)
-                        }.toTypedArray(),
-                    )
-                }
-                add(
-                    buildList {
-                        add("-y"); add("-protocol_whitelist"); add("file")
-                        add("-i"); add(primaryInput.absolutePath)
-                        add("-c"); add("copy")
-                        if (useFastStart) { add("-movflags"); add("+faststart") }
-                        add(outputFile.absolutePath)
-                    }.toTypedArray(),
-                )
-                add(
-                    buildList {
-                        add("-y"); add("-protocol_whitelist"); add("file")
-                        add("-i"); add(primaryInput.absolutePath)
-                        add("-c:v"); add("copy"); add("-c:a"); add("aac"); add("-b:a"); add("192k")
-                        if (useFastStart) { add("-movflags"); add("+faststart") }
-                        add(outputFile.absolutePath)
-                    }.toTypedArray(),
-                )
             }
         }
-
-        var lastError = ""
-        for (cmd in attempts) {
-            if (outputFile.exists()) outputFile.delete()
-            val session = FFmpegKit.executeWithArguments(cmd)
-            if (ReturnCode.isSuccess(session.returnCode) && outputFile.exists() && outputFile.length() > 0L) {
-                return
-            }
-            lastError = session.failStackTrace ?: session.output?.takeLast(240).orEmpty()
-            UHLog.w("download_warn", "Local FFmpeg attempt failed (${session.returnCode}): $lastError")
-        }
-        throw IOException("Local stream remux failed: $lastError")
+        UhMediaMuxHelper.applyCoverAndMetadataToAudio(
+            inputAudio = localInput,
+            coverFile = coverFile,
+            title = titleMeta,
+            artist = artistMeta,
+            outputFile = outputFile,
+            targetExt = outExt,
+        )
     }
 
     // --- Section: ResilientHttpAndCryptoHelpers ---

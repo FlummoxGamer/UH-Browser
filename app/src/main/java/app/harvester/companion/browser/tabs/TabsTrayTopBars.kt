@@ -243,7 +243,9 @@ internal fun TabsSearchTopBar(
                                 color = palette.onSurfaceSubtle,
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         inner()

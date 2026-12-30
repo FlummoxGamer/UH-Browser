@@ -147,6 +147,9 @@ internal class UpdateDownloadEngine(
                     if (isHardHttpError && streamResult != "HTTP 416 range mismatch") {
                         break
                     }
+                    if (UpdateMirrorResolver.isMirrorSkipped(candidate)) {
+                        break
+                    }
                     if (attempt < MAX_RETRIES_PER_MIRROR) {
                         delay(200L * attempt)
                     }
@@ -190,7 +193,7 @@ internal class UpdateDownloadEngine(
         isAutoDownload: Boolean,
         onGuardPause: (String) -> Unit,
     ): String? {
-        return try {
+        try {
             val savedMeta = readMeta(meta)
             val existingBytes = if (part.exists()) part.length() else 0L
             val canAttemptRange = existingBytes > 0L
@@ -275,10 +278,13 @@ internal class UpdateDownloadEngine(
                         output.flush()
                     }
                 }
-                null
+                return null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
-            e.message ?: "Network error"
+            UpdateMirrorResolver.reportMirrorFailure(url, e)
+            return e.message ?: "Network error"
         }
     }
 

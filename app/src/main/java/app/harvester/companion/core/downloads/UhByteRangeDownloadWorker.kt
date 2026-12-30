@@ -181,7 +181,12 @@ internal class UhByteRangeDownloadWorker(
                     }
                     onDetachForeground()
                 } catch (e: Exception) {
-                    UHLog.throwable("download_error", "Media extractor download failed for ${initial.fileName}", e)
+                    val shortMsg = e.message?.lineSequence()?.firstOrNull()?.take(160) ?: e::class.java.simpleName
+                    if (e is IOException || e is IllegalStateException) {
+                        UHLog.w("download_error", "Media download failed for ${initial.fileName}: $shortMsg")
+                    } else {
+                        UHLog.throwable("download_error", "Media download failed for ${initial.fileName}", e)
+                    }
                     val preserved = maxOf(
                         latestState.currentBytesCopied,
                         UhMediaProbeCacheAndCheckpoints.inspectCheckpointBytes(context, downloadId, initial.private),
@@ -229,7 +234,12 @@ internal class UhByteRangeDownloadWorker(
                     }
                     onDetachForeground()
                 } catch (e: Exception) {
-                    UHLog.throwable("download_error", "Stream download failed for ${initial.fileName}", e)
+                    val shortMsg = e.message?.lineSequence()?.firstOrNull()?.take(160) ?: e::class.java.simpleName
+                    if (e is IOException || e is IllegalStateException) {
+                        UHLog.w("download_error", "Stream download failed for ${initial.fileName}: $shortMsg")
+                    } else {
+                        UHLog.throwable("download_error", "Stream download failed for ${initial.fileName}", e)
+                    }
                     val preserved = maxOf(
                         latestState.currentBytesCopied,
                         UhMediaProbeCacheAndCheckpoints.inspectCheckpointBytes(context, downloadId, initial.private),

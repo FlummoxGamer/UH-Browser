@@ -49,8 +49,10 @@ internal object UpdateManifestClient {
             calls.add(call)
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
+                    val markedDead = UpdateMirrorResolver.reportMirrorFailure(url, e)
                     if (!call.isCanceled()) {
-                        UHLog.w("update", "Manifest mirror failed ($url): ${e.message}")
+                        val suffix = if (markedDead) " (circuit-broken for session)" else ""
+                        UHLog.w("update", "Manifest mirror failed ($url)$suffix: ${e.message}")
                     }
                     if (remaining.decrementAndGet() == 0) {
                         completeLatch.countDown()
@@ -314,7 +316,9 @@ internal object UpdateManifestClient {
                         if (cl > 0L) return cl
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                UpdateMirrorResolver.reportMirrorFailure(candidate, e)
+            }
         }
         return 0L
     }

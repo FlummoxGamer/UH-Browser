@@ -359,6 +359,7 @@ internal class SessionSnapshotManager(
      */
     fun onTaskRemoved() {
         try {
+            SettingsPrefs.setBool(app, SettingsPrefs.K_LAST_ACTIVE_ROUTE_BROWSER, false)
             val performMainCleanup = {
                 val state = components.store.state
                 val hasPrivate = state.tabs.any { it.content.private }

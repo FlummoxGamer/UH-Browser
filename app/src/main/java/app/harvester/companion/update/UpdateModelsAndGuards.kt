@@ -9,6 +9,9 @@ import android.os.BatteryManager
 import android.os.Build
 import app.harvester.companion.BuildConfig
 import java.io.File
+import java.net.URI
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -396,6 +399,33 @@ internal object UpdateMirrorResolver {
         "https://mirror.ghproxy.com/",
     )
 
+    private val deadProxyHosts = ConcurrentHashMap.newKeySet<String>()
+    private val KNOWN_PROXY_HOSTS = setOf("gh-proxy.com", "ghfast.top", "mirror.ghproxy.com")
+
+    fun isMirrorSkipped(url: String): Boolean {
+        val host = extractHost(url) ?: return false
+        return host in KNOWN_PROXY_HOSTS && host in deadProxyHosts
+    }
+
+    fun reportMirrorFailure(url: String, error: Throwable?): Boolean {
+        val host = extractHost(url) ?: return false
+        if (host !in KNOWN_PROXY_HOSTS) return false
+        val isDnsFailure = generateSequence(error) { it.cause }.any { cause ->
+            cause is UnknownHostException ||
+                cause.message.orEmpty().contains("Unable to resolve host", ignoreCase = true) ||
+                cause.message.orEmpty().contains("No address associated with hostname", ignoreCase = true)
+        }
+        return if (isDnsFailure) {
+            deadProxyHosts.add(host)
+        } else {
+            false
+        }
+    }
+
+    private fun extractHost(url: String): String? = runCatching {
+        URI(url).host?.lowercase()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
     fun isFlavorDev(): Boolean =
         BuildConfig.VERSION_NAME.contains("-dev", ignoreCase = true) ||
             BuildConfig.APPLICATION_ID.endsWith(".dev")
@@ -409,7 +439,7 @@ internal object UpdateMirrorResolver {
             directRaw,
             "https://gh-proxy.com/$directRaw",
             "https://ghfast.top/$directRaw",
-        )
+        ).filterNot(::isMirrorSkipped)
     }
 
     const val DELTA_STORAGE_TAG = "uh-delta-storage"
@@ -466,7 +496,8 @@ internal object UpdateMirrorResolver {
         if (trimmed != canonical) {
             candidates.add(trimmed)
         }
-        return candidates.toList()
+        val active = candidates.filterNot(::isMirrorSkipped)
+        return if (active.isNotEmpty()) active else candidates.toList()
     }
 
     fun proxyPrefixForUrl(url: String): String {

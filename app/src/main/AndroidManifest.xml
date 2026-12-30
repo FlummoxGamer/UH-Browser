@@ -50,7 +50,7 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
             </intent-filter>
-            <intent-filter android:label="Download with UH">
+            <intent-filter android:label="UH Downloader">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -79,12 +79,14 @@
         <activity
             android:name=".safemode.SafeModeActivity"
             android:exported="false"
+            android:excludeFromRecents="true"
             android:process=":safemode"
             android:theme="@style/Theme.UHCompanion" />
 
         <activity
             android:name="app.harvester.companion.utils.phoenix.PhoenixActivity"
             android:exported="false"
+            android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
@@ -124,7 +126,7 @@
             android:exported="true"
             android:label="UH Player"
             android:launchMode="singleTask"
-            android:taskAffinity="app.harvester.companion.player"
+            android:excludeFromRecents="true"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
@@ -139,10 +141,15 @@
                 <data android:mimeType="audio/*" />
             </intent-filter>
         </activity>
-        <activity android:name=".ImagePreviewActivity" android:exported="false" android:theme="@style/Theme.UHCompanion" />
+        <activity
+            android:name=".ImagePreviewActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.UHCompanion" />
         <activity
             android:name=".core.downloads.UhLocalFileViewerActivity"
             android:exported="false"
+            android:excludeFromRecents="true"
             android:label="File Viewer"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize"

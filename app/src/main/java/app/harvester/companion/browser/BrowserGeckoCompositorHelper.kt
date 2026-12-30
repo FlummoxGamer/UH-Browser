@@ -40,7 +40,7 @@ internal class BrowserGeckoCompositorHelper(
         private const val COVER_FAILSAFE_MS = 900L
         private const val RECOVERY_COOLDOWN_MS = 2_500L
         private const val RENDER_COALESCE_MS = 60L
-        private const val PENDING_SESSION_GRACE_MS = 1_200L
+        private const val PENDING_SESSION_GRACE_MS = 320L
         private const val SESSION_WAIT_TIMEOUT_MS = 4_000L
 
         private val geckoSessionField: Field? by lazy {
@@ -327,7 +327,9 @@ internal class BrowserGeckoCompositorHelper(
         app.harvester.companion.GeckoWebExtensionBridge.ensureExtensionsHealthy(components.runtime)
 
         val wasCrashed = tab.engineState.crashed
-        val shouldReloadAfterAttach = forceReload || wasCrashed || tab.engineState.engineSessionState == null
+        val isProcessKillReason = reason.contains("kill", ignoreCase = true) ||
+            reason.contains("crash", ignoreCase = true)
+        val shouldReloadAfterAttach = forceReload || wasCrashed || isProcessKillReason || tab.engineState.engineSessionState == null
 
         recoveryJob?.cancel()
         recoveryJob = scope.launch(Dispatchers.Main) {
@@ -337,6 +339,18 @@ internal class BrowserGeckoCompositorHelper(
                     runCatching { ev.release() }
                 }
                 components.store.dispatch(CrashAction.RestoreCrashedSessionAction(tabId))
+            } else if (isProcessKillReason && tab.engineState.engineSession != null) {
+                // Content process died without marking crashed=true; detach dead EngineSession so a fresh one spawns.
+                engineViewProvider()?.let { ev ->
+                    clearCover(ev)
+                    runCatching { ev.release() }
+                }
+                components.store.dispatch(EngineAction.SuspendEngineSessionAction(tabId))
+                withTimeoutOrNull(250L) {
+                    components.store.stateFlow
+                        .map { state -> state.tabs.firstOrNull { it.id == tabId }?.engineState?.engineSession }
+                        .firstOrNull { it == null }
+                }
             }
 
             val latestBeforeCreate = components.store.state.tabs.firstOrNull { it.id == tabId }
@@ -381,15 +395,6 @@ internal class BrowserGeckoCompositorHelper(
                 lastRenderedTabId = tabId
                 lastRenderedSession = resolvedSession
                 lastEnsureAtMs = SystemClock.elapsedRealtime()
-                val currentLatest = components.store.state.tabs.firstOrNull { it.id == tabId }
-                val targetUrl = currentLatest?.content?.url.orEmpty()
-                val canSilentlyReload = shouldReloadAfterAttach &&
-                    targetUrl.isNotBlank() &&
-                    targetUrl != "about:blank" &&
-                    currentLatest?.content?.loading != true
-                if (canSilentlyReload) {
-                    components.useCases.sessionUseCases.reload(tabId)
-                }
                 onFrameRendered?.invoke(resolvedSession)
             }
 
@@ -397,6 +402,18 @@ internal class BrowserGeckoCompositorHelper(
                 surfaceHelper.runWhenSurfaceReady(attachAndReload)
             } else {
                 attachAndReload()
+            }
+
+            if (shouldReloadAfterAttach) {
+                delay(180L)
+                val currentLatest = components.store.state.tabs.firstOrNull { it.id == tabId }
+                val targetUrl = currentLatest?.content?.url.orEmpty()
+                val canSilentlyReload = targetUrl.isNotBlank() &&
+                    targetUrl != "about:blank" &&
+                    currentLatest?.content?.loading != true
+                if (canSilentlyReload) {
+                    components.useCases.sessionUseCases.reload(tabId)
+                }
             }
         }
     }

@@ -140,8 +140,8 @@ internal fun SecureDnsPickerDialog(
                     OutlinedTextField(
                         value = draftCustomUrl,
                         onValueChange = { draftCustomUrl = it },
-                        label = { Text("Custom DoH URL") },
-                        placeholder = { Text("https://dns.example.com/dns-query") },
+                        label = { Text("Custom DoH URL", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                        placeholder = { Text("https://dns.example.com/dns-query", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

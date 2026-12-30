@@ -272,7 +272,7 @@ fun UhDownloadScreen(
                                 IconButton(onClick = onMediaDownloaderClick) {
                                     Icon(
                                         painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24),
-                                        contentDescription = "Media Downloader",
+                                        contentDescription = "UH Downloader",
                                         tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 }

@@ -338,6 +338,14 @@ object SettingsPrefs {
     const val K_EXTRACTOR_LAST_UPDATE_MS = "media_extractor_last_update_ms"
     const val K_EXTRACTOR_AUTO_UPDATE = "media_extractor_auto_update"
     const val K_EXTRACTOR_VERSION = "media_extractor_version"
+    const val K_DL_DEFAULT_QUALITY = "uh_dl_default_quality" // 0 = Auto/Best, 2160, 1440, 1080, 720, 480, 360
+    const val K_DL_DEFAULT_CONTAINER = "uh_dl_default_container" // "auto" | "mp4" | "mkv" | "webm"
+    const val K_DL_DEFAULT_AUDIO_FORMAT = "uh_dl_default_audio_format" // "auto" | "m4a" | "opus" | "mp3"
+    const val K_DL_DEFAULT_AUDIO_BITRATE = "uh_dl_default_audio_bitrate" // 0 = Best, 320, 192, 128, 96
+    const val K_DL_SUB_MODE = "uh_dl_sub_mode" // "all" | "preferred" | "off"
+    const val K_DL_SUB_LANG = "uh_dl_sub_lang" // "auto" | ISO code ("en", "ja", ...)
+    const val K_DL_EMBED_THUMB_META = "uh_dl_embed_thumb_meta"
+    const val K_DL_CONCURRENT_FRAGS = "uh_dl_concurrent_frags" // 1..8 (default 4)
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
     const val K_TEXT_SCALE = "text_scale"
@@ -697,4 +705,5 @@ object SettingsPrefs {
     const val K_TAB_JUMP_TO_PARENT = "tab_jump_to_parent" // true = jump to opener/parent tab on close
     const val K_TAB_OPEN_NEXT_TO_CURRENT = "tab_open_next_to_current" // true (default) = next to active tab
     const val K_TAB_RECENTLY_CLOSED_ENABLED = "tab_recently_closed_enabled" // true (default) = save recently closed normal tabs
+    const val K_LAST_ACTIVE_ROUTE_BROWSER = "last_active_route_browser" // restores active tab instead of bouncing Home after background OS kill
 }

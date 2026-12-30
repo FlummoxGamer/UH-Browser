@@ -9,12 +9,14 @@ import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
 import app.harvester.companion.HomeActivity
+import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.ThemePrefs
 import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
 import app.harvester.companion.browser.BrowserFragment
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.tabs.TabMetaStore
+import app.harvester.companion.core.lifecycle.AppSleepManager
 import app.harvester.companion.home.HomeFragment
 import app.harvester.companion.safemode.SafeModeActivity
 import app.harvester.companion.startup.StartupSessionState
@@ -25,7 +27,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import mozilla.components.browser.state.selector.selectedTab
 import mozilla.components.concept.engine.EngineSession
 import java.util.concurrent.atomic.AtomicLong
 
@@ -301,6 +306,7 @@ internal class HomeActivityNavHelper(
 
         when (route) {
             is UhRoute.Home -> {
+                SettingsPrefs.setBool(activity, SettingsPrefs.K_LAST_ACTIVE_ROUTE_BROWSER, false)
                 cancelPendingBrowserHide()
                 cancelFirstPaintHold()
                 ensurePersistentHomeCreated()
@@ -345,6 +351,11 @@ internal class HomeActivityNavHelper(
                     }
                 }
 
+                val isPrivateTab = (activity.application as? UHApp)?.takeIf { it.isCoreInitialized() }
+                    ?.components?.store?.state?.selectedTab?.content?.private == true
+                if (!isPrivateTab) {
+                    SettingsPrefs.setBool(activity, SettingsPrefs.K_LAST_ACTIVE_ROUTE_BROWSER, true)
+                }
                 browserContainer?.visibility = View.VISIBLE
                 browser?.setHostVisible(true)
 
@@ -373,6 +384,7 @@ internal class HomeActivityNavHelper(
             is UhRoute.History,
             is UhRoute.Bookmarks,
             -> {
+                SettingsPrefs.setBool(activity, SettingsPrefs.K_LAST_ACTIVE_ROUTE_BROWSER, false)
                 cancelPendingBrowserHide()
                 cancelFirstPaintHold()
                 browserViewModel.setHomeLayerActive(false)
@@ -632,9 +644,13 @@ internal object HomeStartupController {
             url.startsWith("https://", ignoreCase = true)
     }
 
-    fun shouldShowColdSplash(app: UHApp?, intent: Intent?): Boolean {
+    fun shouldShowColdSplash(
+        app: UHApp?,
+        intent: Intent?,
+        restoreToBrowserAfterKill: Boolean = false,
+    ): Boolean {
         if (!StartupSessionState.shouldShowColdSplash()) return false
-        if (app?.isCoreInitialized() == true) {
+        if (app?.isCoreInitialized() == true || restoreToBrowserAfterKill) {
             StartupSessionState.markColdSplashShown()
             return false
         }
@@ -643,5 +659,30 @@ internal object HomeStartupController {
             return false
         }
         return true
+    }
+
+    suspend fun restoreBrowserRouteAfterProcessKillIfNeeded(
+        app: UHApp?,
+        router: UhAppRouter,
+        intent: Intent?,
+        shouldRestoreBrowser: Boolean,
+    ) {
+        if (!shouldRestoreBrowser || app == null || hasDirectActionIntent(intent)) return
+        if (router.currentRoute !is UhRoute.Home) return
+        val store = app.components.store
+        if (store.state.selectedTab == null && AppSleepManager.isRestoringSnapshot()) {
+            withTimeoutOrNull(2_500L) {
+                store.stateFlow.firstOrNull { state ->
+                    state.selectedTab != null || !AppSleepManager.isRestoringSnapshot()
+                }
+            }
+        }
+        val restored = store.state.selectedTab
+        if (restored != null && router.currentRoute is UhRoute.Home) {
+            router.navigateToBrowser(
+                deferRevealUntilFirstPaint = false,
+                targetTabId = restored.id,
+            )
+        }
     }
 }
