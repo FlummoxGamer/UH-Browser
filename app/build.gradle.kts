@@ -69,7 +69,7 @@ android {
         resValue("string", "app_name", "UH Preview")
         buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "true")
         ndk {
-            abiFilters += listOf("x86_64", "arm64-v8a")
+            abiFilters += listOf("x86_64")
         }
     }
 }
