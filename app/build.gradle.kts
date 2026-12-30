@@ -68,11 +68,15 @@ android {
     if (isAiStudioAndroid) {
         resValue("string", "app_name", "UH Preview")
         buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "true")
+        ndk {
+            abiFilters += listOf("x86_64", "arm64-v8a")
+        }
     }
 }
 
     if (isAiStudioAndroid) {
-        sourceSets.getByName("main").java.srcDir("src/stable/java")
+        sourceSets.getByName("main").kotlin.srcDir("src/stable/java")
+        sourceSets.getByName("debug").manifest.srcFile("src/aistudio/AndroidManifest.xml")
     } else {
         flavorDimensions += "version"
         productFlavors {
