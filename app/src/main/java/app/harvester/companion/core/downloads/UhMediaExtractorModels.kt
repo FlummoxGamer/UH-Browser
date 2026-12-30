@@ -13,7 +13,7 @@ internal const val SUB_MODE_ALL = "all"
 internal const val SUB_MODE_PREFERRED = "preferred"
 internal const val SUB_MODE_OFF = "off"
 
-internal data class UhExtractedSubtitleTrack(
+data class UhExtractedSubtitleTrack(
     val id: String,
     val langCode: String,
     val label: String,

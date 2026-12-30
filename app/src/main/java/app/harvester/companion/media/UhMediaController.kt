@@ -7,7 +7,11 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Rational
 import app.harvester.companion.GeckoWebExtensionBridge
+import app.harvester.companion.SettingsPrefs
+import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
+import app.harvester.companion.core.downloads.UhMediaStreamDownloader
+import app.harvester.companion.safeStartForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -227,11 +231,7 @@ object UhMediaController {
                         browserState.selectedTab ?: trackedTab
                     }
                     val bgPlayEnabled = appContext?.let {
-                        app.harvester.companion.SettingsPrefs.getBool(
-                            it,
-                            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
-                            true,
-                        )
+                        SettingsPrefs.getBool(it, SettingsPrefs.K_BACKGROUND_PLAY, true)
                     } ?: true
                     val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 12_000L
                     val keepAliveInBackground = curSnap.isActive &&
@@ -408,7 +408,7 @@ object UhMediaController {
         }
         detectedItem?.let { item ->
             if (item.headers.isNotEmpty()) {
-                app.harvester.companion.core.downloads.UhMediaStreamDownloader.recordCapturedHeaders(item.url, item.headers)
+                UhMediaStreamDownloader.recordCapturedHeaders(item.url, item.headers)
             }
         }
         if (nativeBridge == null && _state.value.isActive) {
@@ -734,7 +734,7 @@ object UhMediaController {
                 action = UhMediaSessionService.ACTION_SYNC_STATE
                 putExtra(UhMediaSessionService.EXTRA_STARTED_IN_FOREGROUND, true)
             }
-            app.harvester.companion.safeStartForegroundService(ctx, intent, "media")
+            safeStartForegroundService(ctx, intent, "media")
         } catch (e: Exception) {
             UHLog.w("media", "Failed starting UhMediaSessionService: ${e.message}")
         }
@@ -774,15 +774,11 @@ object UhMediaController {
     }
 
     private fun syncEngineBackgroundAudioLock(ctx: Context, audioOnlyActive: Boolean) {
-        val app = ctx.applicationContext as? app.harvester.companion.UHApp ?: return
+        val uhApp = ctx.applicationContext as? UHApp ?: return
         val applyTask = {
             try {
-                val bgPlay = app.harvester.companion.SettingsPrefs.getBool(
-                    app,
-                    app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
-                    true,
-                )
-                app.components.engine.settings.suspendMediaWhenInactive = !(bgPlay || audioOnlyActive)
+                val bgPlay = SettingsPrefs.getBool(uhApp, SettingsPrefs.K_BACKGROUND_PLAY, true)
+                uhApp.components.engine.settings.suspendMediaWhenInactive = !(bgPlay || audioOnlyActive)
             } catch (_: Exception) {}
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -1064,11 +1060,7 @@ object UhMediaController {
         val snap = _state.value
         if (!snap.isActive || snap.isNativePlayer || snap.tabId != tabId) return false
         if (snap.isInPipMode || snap.audioOnly) return true
-        val bgPlay = app.harvester.companion.SettingsPrefs.getBool(
-            ctx,
-            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
-            true,
-        )
+        val bgPlay = SettingsPrefs.getBool(ctx, SettingsPrefs.K_BACKGROUND_PLAY, true)
         return bgPlay && (snap.isPlaying || snap.isBuffering)
     }
 
@@ -1076,11 +1068,7 @@ object UhMediaController {
         val snap = _state.value
         if (!snap.isActive || snap.isNativePlayer) return false
         if (snap.isInPipMode || snap.audioOnly) return true
-        val bgPlay = app.harvester.companion.SettingsPrefs.getBool(
-            ctx,
-            app.harvester.companion.SettingsPrefs.K_BACKGROUND_PLAY,
-            true,
-        )
+        val bgPlay = SettingsPrefs.getBool(ctx, SettingsPrefs.K_BACKGROUND_PLAY, true)
         return bgPlay && (snap.isPlaying || snap.isBuffering)
     }
 

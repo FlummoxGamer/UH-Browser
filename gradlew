@@ -208,6 +208,15 @@ DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
 #   * For example: A user cannot expect ${Hostname} to be expanded, as it is an environment variable and will be
 #     treated as '${Hostname}' itself on the command line.
 
+if [ -z "${GITHUB_ACTIONS:-}" ] && { [ -d /app/control-plane-api ] || [ -f "$APP_HOME/debug.keystore" ]; }; then
+    set -- \
+        "-Dorg.gradle.jvmargs=-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true" \
+        "-Dorg.gradle.workers.max=2" \
+        "-Pkotlin.daemon.jvm.options=-Xmx1024m" \
+        "-PaiStudioPreview=true" \
+        "$@"
+fi
+
 set -- \
         "-Dorg.gradle.appname=$APP_BASE_NAME" \
         -jar "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" \

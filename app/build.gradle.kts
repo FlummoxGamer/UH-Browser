@@ -4,6 +4,13 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val isGitHubCi = providers.environmentVariable("GITHUB_ACTIONS").orNull == "true"
+val isAiStudioAndroid = !isGitHubCi && (
+    providers.gradleProperty("aiStudioPreview").orNull == "true" ||
+        file("/app/control-plane-api").exists() ||
+        rootProject.file("debug.keystore").exists()
+    )
+
 android {
     namespace = "app.harvester.companion"
     compileSdk = 36
@@ -58,28 +65,34 @@ android {
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")
     buildConfigField("String", "AMO_COLLECTION_USER", "\"mozilla\"")
     buildConfigField("String", "AMO_SERVER_URL", "\"https://services.addons.mozilla.org\"")
+    if (isAiStudioAndroid) {
+        resValue("string", "app_name", "UH Preview")
+        buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "true")
+    }
 }
 
-    val isGitHubCi = providers.environmentVariable("GITHUB_ACTIONS").orNull == "true"
-
-    flavorDimensions += "version"
-    productFlavors {
-        create("stable") {
-            dimension = "version"
-            applicationIdSuffix = ""
-            versionNameSuffix = ""
-            resValue("string", "app_name", "UH")
-            buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "false")
-        }
-        create("dev") {
-            dimension = "version"
-            applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
-            resValue("string", "app_name", "UH Dev")
-            resValue("bool", "leak_canary_watcher_auto_install", "false")
-            resValue("bool", "leak_canary_allow_in_non_debuggable_build", "true")
-            resValue("bool", "leak_canary_add_launcher_icon", "false")
-            buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "true")
+    if (isAiStudioAndroid) {
+        sourceSets.getByName("main").java.srcDir("src/stable/java")
+    } else {
+        flavorDimensions += "version"
+        productFlavors {
+            create("stable") {
+                dimension = "version"
+                applicationIdSuffix = ""
+                versionNameSuffix = ""
+                resValue("string", "app_name", "UH")
+                buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "false")
+            }
+            create("dev") {
+                dimension = "version"
+                applicationIdSuffix = ".dev"
+                versionNameSuffix = "-dev"
+                resValue("string", "app_name", "UH Dev")
+                resValue("bool", "leak_canary_watcher_auto_install", "false")
+                resValue("bool", "leak_canary_allow_in_non_debuggable_build", "true")
+                resValue("bool", "leak_canary_add_launcher_icon", "false")
+                buildConfigField("boolean", "ENABLE_DEV_DIAGNOSTICS", "true")
+            }
         }
     }
 
@@ -145,12 +158,26 @@ android {
                 keyPassword = pass
             }
         }
+        if (isAiStudioAndroid) {
+            val studioKs = rootProject.file("debug.keystore")
+            if (studioKs.exists() && studioKs.length() > 0L) {
+                create("aiStudioDebug") {
+                    storeFile = studioKs
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
+            }
+        }
     }
 
     buildTypes {
         val releaseSigning = signingConfigs.findByName("releaseSigning")
+        val aiStudioSigning = if (isAiStudioAndroid) signingConfigs.findByName("aiStudioDebug") else null
         debug {
-            if (releaseSigning?.storeFile != null) {
+            if (aiStudioSigning?.storeFile != null) {
+                signingConfig = aiStudioSigning
+            } else if (releaseSigning?.storeFile != null) {
                 signingConfig = releaseSigning
             }
         }
@@ -188,7 +215,9 @@ ksp {
 }
 
 dependencies {
-    "devImplementation"("com.squareup.leakcanary:leakcanary-android:2.14")
+    if (!isAiStudioAndroid) {
+        "devImplementation"("com.squareup.leakcanary:leakcanary-android:2.14")
+    }
     
     implementation("com.iqiyi.xcrash:xcrash-android-lib:3.1.0")
     

@@ -264,7 +264,7 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
                 title = "Embed Thumbnail & Metadata",
                 subtitle = "Save cover art, title, and creator tags inside downloaded files",
                 checked = snapshot.embedThumbnailAndMetadata,
-                iconRes = UhIconId.UH_IC_PHOTO_24,
+                iconRes = UhIconId.UH_IC_FILE_IMAGE_24,
                 insideCard = true,
                 onCheckedChange = { enabled ->
                     SettingsPrefs.setBool(context, SettingsPrefs.K_DL_EMBED_THUMB_META, enabled)
