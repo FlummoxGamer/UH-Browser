@@ -43,4 +43,20 @@ class PrivacyAndUrlCleanerTest {
         assertFalse(UhDohConfig.isValidCustomDohUrl("https://user:pass@dns.quad9.net/dns-query"))
         assertFalse(UhDohConfig.isValidCustomDohUrl("not-a-url"))
     }
+
+    @Test
+    fun ispRecovery_doesNotReloadSearchPageWhenTargetHostDiffers() {
+        assertFalse(
+            IspBlockRecoveryState.shouldReloadInPlace(
+                committedTabUrl = "https://duckduckgo.com/?q=anizone",
+                targetUrl = "https://anizone.to/",
+            ),
+        )
+        assertTrue(
+            IspBlockRecoveryState.shouldReloadInPlace(
+                committedTabUrl = "https://anizone.to/home",
+                targetUrl = "https://www.anizone.to/anime/123",
+            ),
+        )
+    }
 }

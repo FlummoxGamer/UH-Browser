@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import mozilla.components.browser.state.selector.selectedTab
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -29,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object IspBlockRecoveryState {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val sessionDohEnabled = AtomicBoolean(false)
 
     private val sessionBlockedHosts = ConcurrentHashMap.newKeySet<String>()
@@ -62,11 +63,14 @@ object IspBlockRecoveryState {
         "PR_END_OF_FILE_ERROR",
     )
 
-    private val DOH_PROBE_ENDPOINTS = listOf(
-        "https://1.1.1.1/dns-query?name=%s&type=A",
-        "https://9.9.9.9:5053/dns-query?name=%s&type=A",
-        "https://8.8.8.8/resolve?name=%s&type=A",
+    private val DOH_PROVIDER_PROBES = listOf(
+        DohProvider.CLOUDFLARE to "https://1.1.1.1/dns-query?name=%s&type=A",
+        DohProvider.QUAD9 to "https://9.9.9.9:5053/dns-query?name=%s&type=A",
+        DohProvider.GOOGLE to "https://8.8.8.8/resolve?name=%s&type=A",
+        DohProvider.ADGUARD to "https://94.140.14.14/resolve?name=%s&type=A",
     )
+
+    private val DOH_PROBE_ENDPOINTS = DOH_PROVIDER_PROBES.map { it.second }
 
     fun isSessionDohActive(): Boolean = sessionDohEnabled.get()
 
@@ -122,12 +126,36 @@ object IspBlockRecoveryState {
         activeWatchdogs.remove(host)?.cancel()
 
         val dohCode = SettingsPrefs.getInt(appCtx, SettingsPrefs.K_ADV_DOH_PROVIDER, DohProvider.DEFAULT_PROVIDER.code)
-        // If DoH is already active (configured or session) and still hitting DNS/timeout failure,
-        // auto-failover to a healthy secondary DoH resolver instead of leaking to ISP DNS.
+        // If DoH is already active and still hitting DNS/timeout failure, verify a healthy resolver
+        // first (or fall back to OS DNS if all DoH endpoints are blocked on the network), and load
+        // the intended destination URL rather than reloading a stale search results page.
         if (dohCode != DohProvider.OFF.code || sessionDohEnabled.get()) {
             if (upperErr.contains("UNKNOWN_HOST") || upperErr.contains("NET_TIMEOUT") || upperErr.contains("NET_RESET")) {
-                UhDohConfig.advanceFailover(appCtx) {
-                    reloadCurrentTab(appCtx, url)
+                val now = System.currentTimeMillis()
+                val prevAttempt = recentlyReloadedHosts[host] ?: 0L
+                if (now - prevAttempt < 8_000L) return
+                scope.launch {
+                    val currentProvider = UhDohConfig.resolve(appCtx).provider
+                    val healthyDoh = findHealthyDohProviderExcluding(host, currentProvider)
+                    if (healthyDoh != null) {
+                        recentlyReloadedHosts[host] = System.currentTimeMillis()
+                        UhDohConfig.switchToVerifiedProvider(appCtx, healthyDoh) {
+                            reloadOrLoadTarget(appCtx, url)
+                        }
+                    } else {
+                        val osIps = resolveOsIpsFast(host)
+                        if (osIps.any { !isSinkholeIp(it) }) {
+                            recentlyReloadedHosts[host] = System.currentTimeMillis()
+                            UhDohConfig.switchToVerifiedProvider(appCtx, DohProvider.OFF) {
+                                reloadOrLoadTarget(appCtx, url)
+                            }
+                        } else if (!isCurrentDohHealthy(currentProvider)) {
+                            recentlyReloadedHosts[host] = System.currentTimeMillis()
+                            UhDohConfig.advanceFailover(appCtx) {
+                                reloadOrLoadTarget(appCtx, url)
+                            }
+                        }
+                    }
                 }
             }
             return
@@ -151,19 +179,39 @@ object IspBlockRecoveryState {
         val firstActivation = sessionDohEnabled.compareAndSet(false, true)
         UHLog.i("dns", "Silent ISP-block recovery ($reason) for $host -> session DoH active (first=$firstActivation)")
         UhPrivacyController.applyAllToEngine(ctx) {
-            reloadCurrentTab(ctx, url)
+            reloadOrLoadTarget(ctx, url)
         }
     }
 
-    private fun reloadCurrentTab(ctx: Context, fallbackUrl: String) {
+    /**
+     * Prevents bouncing back to search results when a newly tapped outbound link fails mid-handshake
+     * before committing: if the selected tab still points to another URL (such as the search page),
+     * load [targetUrl] directly instead of reloading the prior committed entry.
+     */
+    internal fun shouldReloadInPlace(committedTabUrl: String, targetUrl: String): Boolean {
+        val cleanTarget = targetUrl.trim()
+        if (cleanTarget.isBlank()) return true
+        val committedHost = UhShieldEngine.normalizeHost(committedTabUrl)
+        val targetHost = UhShieldEngine.normalizeHost(cleanTarget)
+        if (committedHost.isBlank() || targetHost.isBlank()) return false
+        return committedHost.equals(targetHost, ignoreCase = true)
+    }
+
+    private fun reloadOrLoadTarget(ctx: Context, targetUrl: String) {
         mainHandler.postDelayed({
             try {
                 val components = (ctx.applicationContext as? UHApp)?.components ?: return@postDelayed
-                val selectedId = components.store.state.selectedTabId
+                val selectedTab = components.store.state.selectedTab
+                val selectedId = selectedTab?.id
+                val committedUrl = selectedTab?.content?.url.orEmpty()
                 if (!selectedId.isNullOrBlank()) {
-                    components.useCases.sessionUseCases.reload(selectedId)
-                } else if (fallbackUrl.isNotBlank()) {
-                    components.useCases.sessionUseCases.loadUrl(fallbackUrl)
+                    if (shouldReloadInPlace(committedUrl, targetUrl)) {
+                        components.useCases.sessionUseCases.reload(selectedId)
+                    } else {
+                        components.useCases.sessionUseCases.loadUrl(targetUrl, selectedId)
+                    }
+                } else if (targetUrl.isNotBlank()) {
+                    components.useCases.sessionUseCases.loadUrl(targetUrl)
                 }
             } catch (e: Exception) {
                 UHLog.w("dns", "Auto-reload after DoH switch skipped: ${e.message}")
@@ -179,33 +227,52 @@ object IspBlockRecoveryState {
         }
     }
 
+    private fun isCurrentDohHealthy(provider: DohProvider): Boolean {
+        val template = DOH_PROVIDER_PROBES.firstOrNull { it.first == provider }?.second
+            ?: DOH_PROBE_ENDPOINTS.first()
+        return probeEndpoint(template, "example.com")
+    }
+
+    private fun findHealthyDohProviderExcluding(host: String, exclude: DohProvider): DohProvider? {
+        for ((provider, template) in DOH_PROVIDER_PROBES) {
+            if (provider == exclude) continue
+            if (probeEndpoint(template, host)) return provider
+        }
+        return null
+    }
+
     private fun probeDohReachable(host: String): Boolean {
         for (template in DOH_PROBE_ENDPOINTS) {
-            try {
-                val req = Request.Builder()
-                    .url(String.format(template, host))
-                    .header("Accept", "application/dns-json")
-                    .get()
-                    .build()
-                probeClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) continue
-                    val body = resp.body?.string().orEmpty()
-                    if (body.isBlank()) continue
-                    val json = JSONObject(body)
-                    if (json.optInt("Status", -1) != 0) continue
-                    val answers = json.optJSONArray("Answer") ?: continue
-                    for (i in 0 until answers.length()) {
-                        val data = answers.optJSONObject(i)?.optString("data").orEmpty()
-                        if (data.isNotBlank() && !isSinkholeIp(data)) {
-                            return true
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Try next DoH probe endpoint
-            }
+            if (probeEndpoint(template, host)) return true
         }
         return false
+    }
+
+    private fun probeEndpoint(template: String, host: String): Boolean {
+        return try {
+            val req = Request.Builder()
+                .url(String.format(template, host))
+                .header("Accept", "application/dns-json")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return false
+                val json = JSONObject(body)
+                if (json.optInt("Status", -1) != 0) return false
+                val answers = json.optJSONArray("Answer") ?: return false
+                for (i in 0 until answers.length()) {
+                    val data = answers.optJSONObject(i)?.optString("data").orEmpty()
+                    if (data.isNotBlank() && !isSinkholeIp(data)) {
+                        return true
+                    }
+                }
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isHttpUrl(url: String): Boolean =

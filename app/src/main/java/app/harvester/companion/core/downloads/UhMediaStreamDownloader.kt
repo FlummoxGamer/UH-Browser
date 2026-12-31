@@ -460,70 +460,12 @@ object UhMediaStreamDownloader {
             )
         }
 
-        if (audioTracks.isEmpty() && primarySource != null) {
-            val m4aVar = UhStreamQualityVariant(
-                id = UUID.randomUUID().toString(),
-                label = "Original Audio • M4A",
-                url = primarySource.pairedAudioUrl.ifBlank { primarySource.url },
-                bandwidthBps = 0L,
-                kind = "audio_extract",
-                mime = "audio/x-uh-extract-m4a",
-                referer = primarySource.referer,
-                headers = primarySource.headers,
-                dashAudioRepId = primarySource.dashAudioRepId,
-                contentLength = 0L,
-                isEstimatedSize = false,
-                formatBadge = "M4A",
-            )
-            val opusVar = m4aVar.copy(
-                id = UUID.randomUUID().toString(),
-                label = "Original Audio • Opus",
-                bandwidthBps = 0L,
-                mime = "audio/x-uh-extract-opus",
-                contentLength = 0L,
-                isEstimatedSize = false,
-                formatBadge = "Opus",
-            )
-            audioTracks.add(
-                UhExtractedAudioTrack(
-                    id = "nat_a_m4a",
-                    label = m4aVar.label,
-                    directUrl = m4aVar.url,
-                    ext = "m4a",
-                    mime = m4aVar.mime,
-                    bitrateBps = 0L,
-                    sizeBytes = 0L,
-                    isEstimatedSize = false,
-                    isDefault = true,
-                    httpHeaders = m4aVar.headers,
-                    sourceEngine = "native",
-                    nativeVariant = m4aVar,
-                ),
-            )
-            audioTracks.add(
-                UhExtractedAudioTrack(
-                    id = "nat_a_opus",
-                    label = opusVar.label,
-                    directUrl = opusVar.url,
-                    ext = "opus",
-                    mime = opusVar.mime,
-                    bitrateBps = 0L,
-                    sizeBytes = 0L,
-                    isEstimatedSize = false,
-                    isDefault = false,
-                    httpHeaders = opusVar.headers,
-                    sourceEngine = "native",
-                    nativeVariant = opusVar,
-                ),
-            )
-        }
-
         val collectedSubs = allVariants
             .flatMap { it.subtitleTracks }
             .distinctBy { "${it.langCode}|${it.url}" }
 
         if (videoFormats.isEmpty() && audioTracks.isEmpty()) return@withContext null
-        UhExtractedMedia(
+        val baseMedia = UhExtractedMedia(
             pageUrl = pageUrl,
             title = media.title.ifBlank { "Video" },
             uploader = "",
@@ -534,6 +476,8 @@ object UhMediaStreamDownloader {
             audioTracks = audioTracks,
             subtitleTracks = collectedSubs,
         )
+        val hdrs = primarySource?.headers.orEmpty()
+        return@withContext UhMediaLinkDiscoveryHelper.probeMissingExtractedFormatSizes(baseMedia, hdrs)
     }
 
     internal fun extensionForVariant(v: UhStreamQualityVariant): String = when {
@@ -583,7 +527,7 @@ object UhMediaStreamDownloader {
     // --- Section: CandidateCollectionAndSorting ---
 
     private fun mergeAndAppendAudioOption(list: List<UhStreamQualityVariant>): List<UhStreamQualityVariant> {
-        val sorted = list
+        return list
             .distinctBy { "${it.kind}|${it.url}|${it.height}|${it.dashVideoRepId}|${it.dashAudioRepId}|${it.label}" }
             .sortedWith(
                 compareBy<UhStreamQualityVariant> { if (it.isAudioTrack) 1 else 0 }
@@ -591,26 +535,6 @@ object UhMediaStreamDownloader {
                     .thenByDescending { it.bandwidthBps }
                     .thenByDescending { it.contentLength },
             )
-            .toMutableList()
-
-        val hasAudio = sorted.any { it.isAudioTrack }
-        val primaryVideo = sorted.firstOrNull { !it.isAudioTrack }
-        if (!hasAudio && primaryVideo != null) {
-            sorted.add(
-                UhStreamQualityVariant(
-                    id = UUID.randomUUID().toString(),
-                    label = "Extract Audio Track",
-                    url = primaryVideo.pairedAudioUrl.ifBlank { primaryVideo.url },
-                    kind = "audio_extract",
-                    mime = "audio/x-uh-extract-m4a",
-                    referer = primaryVideo.referer,
-                    headers = primaryVideo.headers,
-                    dashAudioRepId = primaryVideo.dashAudioRepId,
-                    formatBadge = "M4A",
-                ),
-            )
-        }
-        return sorted
     }
 
     private fun classifyKind(url: String, kindHint: String, mime: String): String {
@@ -862,8 +786,11 @@ object UhMediaStreamDownloader {
                 pendingInf = null
                 val resolvedUrl = resolveRelativeUrl(masterUrl, line) ?: continue
                 if (headers.isNotEmpty()) recordCapturedHeaders(resolvedUrl, headers)
-                val bw = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+                val avgBw = Regex("""AVERAGE-BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
                     .find(attrs)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val peakBw = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(attrs)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val bw = if (avgBw > 0L) avgBw else peakBw
                 val resMatch = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE).find(attrs)
                 val width = resMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
                 val height = resMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
@@ -1073,12 +1000,30 @@ object UhMediaStreamDownloader {
             val finalUrl = resp.request.url.toString()
             val body = resp.body?.string().orEmpty()
             cacheManifestText(hls.url, finalUrl, body)
-            if (!body.contains("#EXT-X-STREAM-INF", ignoreCase = true) &&
-                !body.contains("#EXT-X-MEDIA:", ignoreCase = true)
+            if (body.contains("#EXT-X-STREAM-INF", ignoreCase = true) ||
+                body.contains("#EXT-X-MEDIA:", ignoreCase = true)
             ) {
-                return emptyList()
+                return parseHlsMasterPlaylistText(finalUrl, body, hls.referer.ifBlank { pageUrl }, hdrs, durationSec)
             }
-            return parseHlsMasterPlaylistText(finalUrl, body, hls.referer.ifBlank { pageUrl }, hdrs, durationSec)
+            if (body.contains("#EXTINF:", ignoreCase = true)) {
+                val byteRangeTotal = Regex("""#EXT-X-BYTERANGE:(\d+)""", RegexOption.IGNORE_CASE)
+                    .findAll(body)
+                    .sumOf { it.groupValues[1].toLongOrNull() ?: 0L }
+                val extInfDur = Regex("""#EXTINF:([\d.]+)""", RegexOption.IGNORE_CASE)
+                    .findAll(body)
+                    .sumOf { it.groupValues[1].toDoubleOrNull() ?: 0.0 }
+                    .toLong()
+                val effectiveDur = if (durationSec > 0L) durationSec else extInfDur
+                val estLen = if (byteRangeTotal > 0L) byteRangeTotal else estimateBytes(hls.bandwidthBps, effectiveDur)
+                return listOf(
+                    hls.copy(
+                        url = finalUrl,
+                        contentLength = estLen.takeIf { it > 0L } ?: hls.contentLength,
+                        isEstimatedSize = byteRangeTotal <= 0L && (estLen > 0L || hls.isEstimatedSize),
+                    ),
+                )
+            }
+            return emptyList()
         }
     }
 

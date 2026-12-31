@@ -163,8 +163,9 @@ class BrowserFragment : Fragment() {
             compositorHelper?.applyNativeCover(
                 context = ctx,
                 selectedTab = activeTab,
-                forceCoverUntilPaint = true,
+                forceCoverUntilPaint = false,
             )
+            compositorHelper?.clearCover(engineViewRef)
         }
         if (activeTab != null && canReuseBlank) {
             components.useCases.sessionUseCases.loadUrl(cleanUrl, activeTab.id)

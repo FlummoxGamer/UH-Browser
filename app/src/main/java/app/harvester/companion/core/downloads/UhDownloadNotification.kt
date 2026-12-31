@@ -28,37 +28,11 @@ internal object UhDownloadNotification {
 
     private const val LEGACY_NOTIFICATION_CHANNEL_ID = "uh_downloads_channel"
     private const val NOTIFICATION_CHANNEL_ID = "uh_downloads_channel_v2"
-    private const val NOTIFICATION_GROUP_KEY = "uh_downloads_group"
     internal const val NOTIFICATION_DOWNLOAD_GROUP_ID = 100
     internal const val PERCENTAGE_MULTIPLIER = 100
     private const val MAX_FILENAME_LENGTH = 25
     @Volatile
     private var channelCreated = false
-
-    internal fun createDownloadGroupNotification(
-        context: Context,
-        fileSizeFormatter: UhFileSizeFormatter,
-        notifications: List<DownloadState>,
-        notificationAccentColor: Int,
-    ): Notification {
-        val allDownloadsHaveFinished = notifications.all { it.status != DownloadState.Status.DOWNLOADING }
-        val iconId = if (allDownloadsHaveFinished) UhIconId.UH_IC_DOWNLOAD_COMPLETE_24 else UhIconId.UH_IC_DOWNLOAD_ONGOING_24
-
-        val summaryList = getSummaryList(context, fileSizeFormatter, notifications)
-        val summaryLine1 = summaryList.firstOrNull() ?: ""
-        val summaryLine2 = if (summaryList.size > 1) summaryList[1] else ""
-
-        return NotificationCompat.Builder(context, ensureChannelExists(context))
-            .setSmallIcon(UhSystemIconHelper.notificationSmallIconRes(iconId))
-            .setColor(ContextCompat.getColor(context, notificationAccentColor))
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(summaryList.joinToString("\n"))
-            .setStyle(NotificationCompat.InboxStyle().addLine(summaryLine1).addLine(summaryLine2))
-            .setGroup(NOTIFICATION_GROUP_KEY)
-            .setGroupSummary(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .build()
-    }
 
     internal fun notificationIdFor(download: DownloadState): Int {
         val id = download.notificationId ?: download.id.hashCode()

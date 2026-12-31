@@ -426,7 +426,10 @@ internal fun UhWebVideoOverflowMenu(
                         }
                         putExtra(Intent.EXTRA_TEXT, shareText)
                     }
-                    HomeIntentRouter.suppressAutoPipForContext(context)
+                    HomeIntentRouter.suppressAutoPipForContext(context, 8_000L)
+                    if (media.isInPipMode) {
+                        UhMediaController.pause()
+                    }
                     runCatching {
                         context.startActivity(Intent.createChooser(sendIntent, "Share video"))
                     }

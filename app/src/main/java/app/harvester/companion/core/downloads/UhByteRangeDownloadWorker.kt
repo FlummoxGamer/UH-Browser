@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -87,9 +88,12 @@ internal class UhByteRangeDownloadWorker(
     }
 
     fun startOrResume(downloadId: String, isFreshStart: Boolean) {
-        cancelActiveTransfer(downloadId, clearMetadata = false)
+        val previousJob = activeJobs.remove(downloadId)
+        activeCalls.remove(downloadId)?.cancel()
+        previousJob?.cancel()
         userStoppedIds.remove(downloadId)
         val job = workerScope.launch {
+            previousJob?.runCatching { cancelAndJoin() }
             val initial = store.state.downloads[downloadId] ?: return@launch
             val shouldScoped = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 !initial.directoryPath.startsWith("content://")

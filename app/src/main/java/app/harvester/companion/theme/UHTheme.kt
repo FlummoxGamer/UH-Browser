@@ -227,3 +227,143 @@ fun UHTheme(
         MaterialTheme(colorScheme = colorScheme, content = content)
     }
 }
+
+object UhPlayerMonochromePalette {
+    val DarkBg = Color(0xFF101012)
+    val DarkSurface = Color(0xFF161618)
+    val DarkSurfaceVariant = Color(0xFF222226)
+    val DarkBorder = Color(0xFF323238)
+    val DarkText = Color(0xFFF5F5F5)
+    val DarkSubtext = Color(0xFFA4A4AA)
+
+    val AmoledBg = Color(0xFF000000)
+    val AmoledSurface = Color(0xFF000000)
+    val AmoledSurfaceVariant = Color(0xFF121212)
+    val AmoledBorder = Color(0xFF282828)
+    val AmoledText = Color(0xFFFFFFFF)
+    val AmoledSubtext = Color(0xFFA0A0A0)
+
+    val LightBg = Color(0xFFFFFFFF)
+    val LightSurface = Color(0xFFF6F6F7)
+    val LightSurfaceVariant = Color(0xFFE9E9EC)
+    val LightBorder = Color(0xFFD2D2D8)
+    val LightText = Color(0xFF0C0C0E)
+    val LightSubtext = Color(0xFF5A5A60)
+
+    fun isNeutralMonochrome(c: Color): Boolean {
+        val maxC = maxOf(c.red, c.green, c.blue)
+        val minC = minOf(c.red, c.green, c.blue)
+        return (maxC - minC) <= 0.04f
+    }
+}
+
+private val PlayerMonochromeDarkScheme = darkColorScheme(
+    primary = Color.White,
+    onPrimary = Color.Black,
+    primaryContainer = Color(0xFF2C2C30),
+    onPrimaryContainer = Color.White,
+    secondary = Color(0xFFD4D4D8),
+    onSecondary = Color.Black,
+    secondaryContainer = UhPlayerMonochromePalette.DarkSurfaceVariant,
+    onSecondaryContainer = UhPlayerMonochromePalette.DarkText,
+    tertiary = Color(0xFFA1A1AA),
+    onTertiary = Color.Black,
+    background = UhPlayerMonochromePalette.DarkBg,
+    onBackground = UhPlayerMonochromePalette.DarkText,
+    surface = UhPlayerMonochromePalette.DarkSurface,
+    onSurface = UhPlayerMonochromePalette.DarkText,
+    surfaceVariant = UhPlayerMonochromePalette.DarkSurfaceVariant,
+    onSurfaceVariant = UhPlayerMonochromePalette.DarkSubtext,
+    surfaceContainerLowest = UhPlayerMonochromePalette.DarkBg,
+    surfaceContainerLow = UhPlayerMonochromePalette.DarkSurface,
+    surfaceContainer = UhPlayerMonochromePalette.DarkSurfaceVariant,
+    surfaceContainerHigh = Color(0xFF2A2A2E),
+    surfaceContainerHighest = Color(0xFF323236),
+    inverseSurface = UhPlayerMonochromePalette.LightSurface,
+    inverseOnSurface = UhPlayerMonochromePalette.LightText,
+    inversePrimary = Color.Black,
+    outline = UhPlayerMonochromePalette.DarkBorder,
+    outlineVariant = UhPlayerMonochromePalette.DarkBorder,
+)
+
+private val PlayerMonochromeAmoledScheme = darkColorScheme(
+    primary = Color.White,
+    onPrimary = Color.Black,
+    primaryContainer = Color(0xFF222222),
+    onPrimaryContainer = Color.White,
+    secondary = Color(0xFFD4D4D4),
+    onSecondary = Color.Black,
+    secondaryContainer = UhPlayerMonochromePalette.AmoledSurfaceVariant,
+    onSecondaryContainer = UhPlayerMonochromePalette.AmoledText,
+    tertiary = Color(0xFFA3A3A3),
+    onTertiary = Color.Black,
+    background = UhPlayerMonochromePalette.AmoledBg,
+    onBackground = UhPlayerMonochromePalette.AmoledText,
+    surface = UhPlayerMonochromePalette.AmoledSurface,
+    onSurface = UhPlayerMonochromePalette.AmoledText,
+    surfaceVariant = UhPlayerMonochromePalette.AmoledSurfaceVariant,
+    onSurfaceVariant = UhPlayerMonochromePalette.AmoledSubtext,
+    surfaceContainerLowest = UhPlayerMonochromePalette.AmoledBg,
+    surfaceContainerLow = Color(0xFF0A0A0A),
+    surfaceContainer = UhPlayerMonochromePalette.AmoledSurfaceVariant,
+    surfaceContainerHigh = Color(0xFF1A1A1A),
+    surfaceContainerHighest = Color(0xFF222222),
+    inverseSurface = UhPlayerMonochromePalette.LightSurface,
+    inverseOnSurface = UhPlayerMonochromePalette.LightText,
+    inversePrimary = Color.Black,
+    outline = UhPlayerMonochromePalette.AmoledBorder,
+    outlineVariant = UhPlayerMonochromePalette.AmoledBorder,
+)
+
+private val PlayerMonochromeLightScheme = lightColorScheme(
+    primary = Color(0xFF0C0C0E),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE4E4E7),
+    onPrimaryContainer = Color(0xFF0C0C0E),
+    secondary = Color(0xFF3F3F46),
+    onSecondary = Color.White,
+    secondaryContainer = UhPlayerMonochromePalette.LightSurfaceVariant,
+    onSecondaryContainer = UhPlayerMonochromePalette.LightText,
+    tertiary = Color(0xFF52525B),
+    onTertiary = Color.White,
+    background = UhPlayerMonochromePalette.LightBg,
+    onBackground = UhPlayerMonochromePalette.LightText,
+    surface = UhPlayerMonochromePalette.LightSurface,
+    onSurface = UhPlayerMonochromePalette.LightText,
+    surfaceVariant = UhPlayerMonochromePalette.LightSurfaceVariant,
+    onSurfaceVariant = UhPlayerMonochromePalette.LightSubtext,
+    surfaceContainerLowest = UhPlayerMonochromePalette.LightBg,
+    surfaceContainerLow = UhPlayerMonochromePalette.LightSurface,
+    surfaceContainer = UhPlayerMonochromePalette.LightSurfaceVariant,
+    surfaceContainerHigh = Color(0xFFE0E0E4),
+    surfaceContainerHighest = Color(0xFFD8D8DD),
+    inverseSurface = UhPlayerMonochromePalette.DarkSurface,
+    inverseOnSurface = UhPlayerMonochromePalette.DarkText,
+    inversePrimary = Color.White,
+    outline = UhPlayerMonochromePalette.LightBorder,
+    outlineVariant = UhPlayerMonochromePalette.LightBorder,
+)
+
+fun resolvePlayerMonochromeColorScheme(isDark: Boolean, isAmoled: Boolean) = when {
+    isAmoled -> PlayerMonochromeAmoledScheme
+    isDark -> PlayerMonochromeDarkScheme
+    else -> PlayerMonochromeLightScheme
+}
+
+@Composable
+fun UhPlayerMonochromeTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val mode by ThemePrefs.modeFlow(context).collectAsState()
+    val amoledEnabled by SettingsPrefs.enhanceDarkFlow(context).collectAsState()
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (mode) {
+        ThemePrefs.MODE_DARK -> true
+        ThemePrefs.MODE_LIGHT -> false
+        else -> systemDark
+    }
+    val isAmoled = isDark && amoledEnabled
+    val colorScheme = resolvePlayerMonochromeColorScheme(isDark = isDark, isAmoled = isAmoled)
+    CompositionLocalProvider(LocalUhThemeApplied provides true) {
+        MaterialTheme(colorScheme = colorScheme, content = content)
+    }
+}

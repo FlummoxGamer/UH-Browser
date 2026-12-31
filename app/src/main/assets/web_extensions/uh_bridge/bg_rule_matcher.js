@@ -474,6 +474,9 @@
                 return (reqType === "ping" || reqType === "beacon") ? REDIRECT_DATA_URLS.gif : REDIRECT_DATA_URLS.emptyJson;
             }
             if (reqType === "ping" || reqType === "beacon") return REDIRECT_DATA_URLS.empty;
+            if (VIDEO_AD_SCRIPT_NOOP_RE.test(lowerUrl) || TRACKER_SCRIPT_NOOP_RE.test(lowerUrl)) {
+                return lowerUrl.includes(".js") ? REDIRECT_DATA_URLS.noopjs : REDIRECT_DATA_URLS.emptyJson;
+            }
             return null;
         }
         if (reqType === "image") {

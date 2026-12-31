@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,14 +19,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +57,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -149,6 +154,7 @@ private fun MediaDownloadSheetBody(
     val dlPrefs = remember { UhDownloaderPrefs.load(context) }
 
     val sheetKey = "${pageUrl}|${media.streamUrl}"
+    var selectedEngineMode by remember(sheetKey) { mutableStateOf(UhExtractorEngineMode.AUTO) }
     var loading by remember(sheetKey) { mutableStateOf(true) }
     var retryNonce by remember(sheetKey) { mutableIntStateOf(0) }
     var extracted by remember(sheetKey) { mutableStateOf<UhExtractedMedia?>(null) }
@@ -194,19 +200,69 @@ private fun MediaDownloadSheetBody(
 
     val hasNativeStreams = media.streamUrl.startsWith("http", true) || media.detectedStreams.isNotEmpty()
 
-    LaunchedEffect(sheetKey, retryNonce) {
+    LaunchedEffect(sheetKey, retryNonce, selectedEngineMode) {
         loading = true
         errorMsg = null
-        if (retryNonce > 0) extracted = null
+        extracted = null
 
         var lastError: String? = null
-        var resolvedMedia: UhExtractedMedia? = if (hasNativeStreams && !UhMediaExtractorEngine.isYouTubeUrl(pageUrl)) {
-            coroutineScope {
-                val nativeDeferred = async {
+        var resolvedMedia: UhExtractedMedia? = when (selectedEngineMode) {
+            UhExtractorEngineMode.STREAM -> {
+                if (hasNativeStreams) {
                     UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
+                        .also { if (it == null) lastError = "Stream Engine could not parse the captured stream — try Auto or Alpha." }
+                } else {
+                    lastError = "No captured video stream on this page yet — play briefly or switch to Auto/Alpha."
+                    null
                 }
-                val alphaDeferred = async {
-                    UhMediaExtractorEngine.extractMediaInfo(
+            }
+
+            UhExtractorEngineMode.ALPHA,
+            UhExtractorEngineMode.BETA -> {
+                val res = UhMediaExtractorEngine.extractMediaInfo(
+                    context = context,
+                    pageUrl = pageUrl,
+                    fallbackTitle = media.title,
+                    fallbackArtwork = media.artworkUrl,
+                    fallbackDurationSec = (media.durationMs / 1000L).coerceAtLeast(0L),
+                    isPrivate = media.isPrivate,
+                    headers = headers,
+                    forceRefresh = retryNonce > 0,
+                    engineMode = selectedEngineMode,
+                    timeoutMs = 20_000L,
+                )
+                lastError = res.exceptionOrNull()?.message
+                res.getOrNull()
+            }
+
+            UhExtractorEngineMode.AUTO -> {
+                if (hasNativeStreams && !UhMediaExtractorEngine.isYouTubeUrl(pageUrl)) {
+                    coroutineScope {
+                        val nativeDeferred = async {
+                            UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
+                        }
+                        val alphaDeferred = async {
+                            UhMediaExtractorEngine.extractMediaInfo(
+                                context = context,
+                                pageUrl = pageUrl,
+                                fallbackTitle = media.title,
+                                fallbackArtwork = media.artworkUrl,
+                                fallbackDurationSec = (media.durationMs / 1000L).coerceAtLeast(0L),
+                                isPrivate = media.isPrivate,
+                                headers = headers,
+                                forceRefresh = retryNonce > 0,
+                                timeoutMs = 7_500L,
+                            )
+                        }
+                        val nativeRes = nativeDeferred.await()
+                        val alphaWaitMs = if (nativeRes != null && nativeRes.videoFormats.isNotEmpty()) 2_200L else 7_500L
+                        val alphaRes = withTimeoutOrNull(alphaWaitMs) { alphaDeferred.await() }
+                        if (alphaDeferred.isActive) alphaDeferred.cancel()
+                        lastError = alphaRes?.exceptionOrNull()?.message
+                        alphaRes?.getOrNull() ?: nativeRes
+                    }
+                } else {
+                    val res = UhMediaExtractorEngine.extractMediaInfo(
                         context = context,
                         pageUrl = pageUrl,
                         fallbackTitle = media.title,
@@ -215,41 +271,24 @@ private fun MediaDownloadSheetBody(
                         isPrivate = media.isPrivate,
                         headers = headers,
                         forceRefresh = retryNonce > 0,
-                        timeoutMs = 6_000L,
                     )
+                    lastError = res.exceptionOrNull()?.message
+                    res.getOrNull() ?: if (hasNativeStreams) {
+                        UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
+                    } else null
                 }
-                val nativeRes = nativeDeferred.await()
-                val alphaWaitMs = if (nativeRes != null && nativeRes.videoFormats.isNotEmpty()) 1_800L else 6_000L
-                val alphaRes = withTimeoutOrNull(alphaWaitMs) { alphaDeferred.await() }
-                if (alphaDeferred.isActive) alphaDeferred.cancel()
-                lastError = alphaRes?.exceptionOrNull()?.message
-                alphaRes?.getOrNull() ?: nativeRes
             }
-        } else {
-            val res = UhMediaExtractorEngine.extractMediaInfo(
-                context = context,
-                pageUrl = pageUrl,
-                fallbackTitle = media.title,
-                fallbackArtwork = media.artworkUrl,
-                fallbackDurationSec = (media.durationMs / 1000L).coerceAtLeast(0L),
-                isPrivate = media.isPrivate,
-                headers = headers,
-                forceRefresh = retryNonce > 0,
-            )
-            lastError = res.exceptionOrNull()?.message
-            res.getOrNull() ?: if (hasNativeStreams) {
-                UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
-            } else null
         }
 
         if (resolvedMedia != null) {
-            resolvedMedia = ensureSyntheticAudioTracksIfEmpty(resolvedMedia, pageUrl)
+            resolvedMedia = UhMediaLinkDiscoveryHelper.probeMissingExtractedFormatSizes(resolvedMedia, headers)
             extracted = resolvedMedia
             val resolvedTitle = resolvedMedia.title.trim()
             if (!hasEditedName && resolvedTitle.isNotBlank() && !resolvedTitle.equals("Video", ignoreCase = true)) {
                 fileBaseName = sanitizeMediaFileBaseName(resolvedTitle)
             }
             containerFilter = dlPrefs.defaultContainer
+            showAllFormats = false
             selectedVideo = UhMediaSelectionHelpers.pickDefaultVideoFormat(resolvedMedia.videoFormats, dlPrefs)
             selectedAudioOnly = UhMediaSelectionHelpers.pickDefaultAudioTracks(resolvedMedia.audioTracks, dlPrefs)
                 .firstOrNull() ?: resolvedMedia.audioTracks.firstOrNull()
@@ -263,7 +302,7 @@ private fun MediaDownloadSheetBody(
                 dlPrefs,
                 preferredLang,
             ).map { it.id }.toSet()
-            if (resolvedMedia.videoFormats.isEmpty() && resolvedMedia.audioTracks.isNotEmpty()) activeTab = 1
+            activeTab = if (resolvedMedia.videoFormats.isEmpty() && resolvedMedia.audioTracks.isNotEmpty()) 1 else 0
         } else {
             errorMsg = lastError ?: "Could not detect playable streams yet"
         }
@@ -332,266 +371,303 @@ private fun MediaDownloadSheetBody(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (isLandscape) Modifier.fillMaxHeight() else Modifier)
-            .padding(horizontal = 18.dp)
-            .padding(top = if (isLandscape) 16.dp else 0.dp, bottom = 16.dp),
+            .then(if (isLandscape) Modifier.fillMaxHeight() else Modifier),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(width = 72.dp, height = 46.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(scheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center,
-            ) {
-                val bmp = media.artworkBitmap?.takeIf { !it.isRecycled }
-                val thumbUrl = extracted?.thumbnailUrl?.ifBlank { media.artworkUrl }.orEmpty()
-                when {
-                    bmp != null -> Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    thumbUrl.isNotBlank() && !media.isPrivate -> AsyncImage(model = thumbUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else -> Icon(painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24), contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+        val maxBodyHeight = if (isLandscape) maxHeight else (maxHeight * 0.88f).coerceAtLeast(320.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxBodyHeight)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 18.dp)
+                .padding(top = if (isLandscape) 16.dp else 0.dp, bottom = 14.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 72.dp, height = 46.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(scheme.surfaceContainerHighest),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = media.artworkBitmap?.takeIf { !it.isRecycled }
+                    val thumbUrl = extracted?.thumbnailUrl?.ifBlank { media.artworkUrl }.orEmpty()
+                    when {
+                        bmp != null -> Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        thumbUrl.isNotBlank() && !media.isPrivate -> AsyncImage(model = thumbUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else -> Icon(painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24), contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    val displayTitle = extracted?.title?.takeIf { it.isNotBlank() }
+                        ?: media.title.takeIf { it.isNotBlank() }
+                        ?: if (loading) "Loading title…" else "UH Downloader"
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val metaText = buildList {
+                        extracted?.uploader?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        val durSec = extracted?.durationSec ?: (media.durationMs / 1000L)
+                        if (durSec > 0L) add(formatDurationSec(durSec))
+                    }.joinToString(" • ")
+                    if (metaText.isNotBlank()) {
+                        Text(metaText, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                val displayTitle = extracted?.title?.takeIf { it.isNotBlank() }
-                    ?: media.title.takeIf { it.isNotBlank() }
-                    ?: if (loading) "Loading title…" else "UH Downloader"
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val metaText = buildList {
-                    extracted?.uploader?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    val durSec = extracted?.durationSec ?: (media.durationMs / 1000L)
-                    if (durSec > 0L) add(formatDurationSec(durSec))
-                }.joinToString(" • ")
-                if (metaText.isNotBlank()) {
-                    Text(metaText, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                val engineLabel = extracted?.sourceEngine?.let { UhMediaExtractorEngine.engineDisplayBadge(it) }
-                if (!engineLabel.isNullOrBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Surface(shape = RoundedCornerShape(6.dp), color = scheme.secondaryContainer) {
+
+            Spacer(Modifier.height(10.dp))
+
+            EngineSwitcherRow(
+                selectedMode = selectedEngineMode,
+                activeResolvedEngine = extracted?.sourceEngine,
+                isLoading = loading,
+                onSelectMode = { mode ->
+                    selectedEngineMode = mode
+                },
+            )
+
+            Spacer(Modifier.height(10.dp))
+
+            when {
+                loading -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
                         Text(
-                            text = engineLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = scheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            text = if (selectedEngineMode == UhExtractorEngineMode.AUTO) {
+                                "Finding video, audio & subtitles…"
+                            } else {
+                                "Checking with ${selectedEngineMode.label} Engine…"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
                         )
                     }
                 }
-            }
-        }
 
-        Spacer(Modifier.height(12.dp))
-
-        when {
-            loading -> {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                    Text("Finding video, audio & subtitles…", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                }
-            }
-
-            extracted == null -> {
-                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Could not detect downloadable streams yet.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
-                    Text(errorMsg ?: "Start playing the video briefly and try again.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = { retryNonce++ }, shape = RoundedCornerShape(10.dp)) {
-                            Icon(uhIconPainter(UhIconId.UH_IC_RETRY_24), contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
-                        }
-                        TextButton(onClick = onDismiss) { Text("Close") }
-                    }
-                }
-            }
-
-            else -> {
-                Surface(shape = RoundedCornerShape(12.dp), color = scheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SelectableModeTab("Video (${allVideoFormats.size})", activeTab == 0, Modifier.weight(1f)) { activeTab = 0 }
-                        SelectableModeTab("Audio (${allAudioTracks.size})", activeTab == 1, Modifier.weight(1f)) { activeTab = 1 }
-                    }
-                }
-
-                if (activeTab == 0) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                extracted == null -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                            availableContainers.forEach { key ->
-                                val chipLabel = when (key) {
-                                    "auto" -> "Auto"
-                                    "webm" -> "WebM"
-                                    else -> key.uppercase(Locale.ROOT)
+                        Text("Could not detect downloadable streams yet.", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = scheme.onSurface)
+                        Text(errorMsg ?: "Start playing the video briefly or try another engine above.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(onClick = { retryNonce++ }, shape = RoundedCornerShape(10.dp)) {
+                                Icon(uhIconPainter(UhIconId.UH_IC_RETRY_24), contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                            TextButton(onClick = onDismiss) { Text("Close") }
+                        }
+                    }
+                }
+
+                else -> {
+                    val showAudioTab = allAudioTracks.isNotEmpty()
+                    val showVideoTab = allVideoFormats.isNotEmpty()
+                    val resolvedTab = if (!showVideoTab && showAudioTab) 1 else if (!showAudioTab) 0 else activeTab
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (showVideoTab && showAudioTab) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = scheme.surfaceContainerHighest, modifier = Modifier.fillMaxWidth()) {
+                                Row(modifier = Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    SelectableModeTab("Video (${allVideoFormats.size})", resolvedTab == 0, Modifier.weight(1f)) { activeTab = 0 }
+                                    SelectableModeTab("Audio (${allAudioTracks.size})", resolvedTab == 1, Modifier.weight(1f)) { activeTab = 1 }
                                 }
-                                SmallChoiceChip(chipLabel, containerFilter == key) { containerFilter = key }
                             }
                         }
-                        if (filteredVideoFormats.size > tieredVideos.size) {
+
+                        if (resolvedTab == 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                    availableContainers.forEach { key ->
+                                        val chipLabel = when (key) {
+                                            "auto" -> "Auto"
+                                            "webm" -> "WebM"
+                                            else -> key.uppercase(Locale.ROOT)
+                                        }
+                                        SmallChoiceChip(chipLabel, containerFilter == key) { containerFilter = key }
+                                    }
+                                }
+                                if (filteredVideoFormats.size > tieredVideos.size) {
+                                    Text(
+                                        text = if (showAllFormats) "Tiers" else "All Formats",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = scheme.primary,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { showAllFormats = !showAllFormats }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                displayedVideos.forEach { fmt ->
+                                    val rowBytes = fmt.sizeBytes + if (fmt.isVideoOnly || chosenTracksForVideo.size > 1) chosenTracksForVideo.sumOf { it.sizeBytes } else 0L
+                                    val rowEst = fmt.isEstimatedSize || chosenTracksForVideo.any { it.isEstimatedSize }
+                                    val rowExt = if (useMkvForVideo) "MKV" else fmt.ext.uppercase(Locale.ROOT)
+                                    val badge = listOfNotNull(
+                                        rowExt,
+                                        fmt.vcodecBadge.takeIf { it.isNotBlank() && !it.equals(fmt.ext, true) },
+                                        if (chosenTracksForVideo.size > 1) "${chosenTracksForVideo.size} audio" else null,
+                                    ).joinToString(" • ")
+                                    MediaChoiceRow(
+                                        title = fmt.label,
+                                        subtitle = badge,
+                                        sizeLabel = UhMediaSelectionHelpers.formatRealSizeLabel(rowBytes, rowEst),
+                                        selected = selectedVideo?.id == fmt.id,
+                                        onClick = { selectedVideo = fmt },
+                                    )
+                                }
+                            }
+
+                            if (muxableAudioTracks.size > 1) {
+                                Text("AUDIO TRACKS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = scheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SmallChoiceChip("All tracks (MKV)", audioModeKey == AUDIO_MODE_ALL_MKV) { audioModeKey = AUDIO_MODE_ALL_MKV }
+                                    muxableAudioTracks.forEach { t ->
+                                        SmallChoiceChip(t.label.substringBefore(" (").substringBefore(" •"), audioModeKey == t.id) { audioModeKey = t.id }
+                                    }
+                                }
+                            }
+
+                            if (allSubtitles.isNotEmpty()) {
+                                SubtitleTracksPickerSection(
+                                    subtitles = allSubtitles,
+                                    selectedSubIds = selectedSubIds,
+                                    subModeKey = subModeKey,
+                                    preferredTrackId = preferredSubTrack?.id,
+                                    onSelectAll = {
+                                        subModeKey = SUB_MODE_ALL
+                                        selectedSubIds = UhMediaSelectionHelpers.pickDefaultSubtitleTracks(
+                                            allSubtitles,
+                                            dlPrefs.copy(subtitleMode = SUB_MODE_ALL),
+                                            preferredLang,
+                                        ).map { it.id }.toSet()
+                                    },
+                                    onSelectPreferred = {
+                                        subModeKey = SUB_MODE_PREFERRED
+                                        selectedSubIds = preferredSubTrack?.let { setOf(it.id) } ?: emptySet()
+                                    },
+                                    onSelectOff = {
+                                        subModeKey = SUB_MODE_OFF
+                                        selectedSubIds = emptySet()
+                                    },
+                                    onToggleSubId = { id ->
+                                        subModeKey = "custom"
+                                        selectedSubIds = if (id in selectedSubIds) selectedSubIds - id else selectedSubIds + id
+                                    },
+                                )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                allAudioTracks.forEach { track ->
+                                    val badge = track.ext.uppercase(Locale.ROOT) + if (track.langCode.isNotBlank()) " • ${track.langCode.uppercase(Locale.ROOT)}" else ""
+                                    MediaChoiceRow(
+                                        title = track.label,
+                                        subtitle = badge,
+                                        sizeLabel = UhMediaSelectionHelpers.formatRealSizeLabel(track.sizeBytes, track.isEstimatedSize),
+                                        selected = selectedAudioOnly?.id == track.id,
+                                        onClick = { selectedAudioOnly = track },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (useMkvForVideo && containerFilter != "mkv" && (chosenTracksForVideo.size > 1 || chosenSubsForVideo.isNotEmpty())) {
                             Text(
-                                text = if (showAllFormats) "Tiers" else "All Formats",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "Auto-switched to MKV to keep audio & subtitle tracks cleanly.",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = scheme.primary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { showAllFormats = !showAllFormats }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
+
+                        OutlinedTextField(
+                            value = fileBaseName,
+                            onValueChange = {
+                                hasEditedName = true
+                                fileBaseName = it.take(80)
+                            },
+                            singleLine = true,
+                            label = { Text("File name", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                            suffix = { Text(".$effectiveExt") },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(2.dp))
                     }
-                }
 
-                Spacer(Modifier.height(10.dp))
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().then(if (isLandscape) Modifier.weight(1f) else Modifier.heightIn(min = 90.dp, max = 210.dp)),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (activeTab == 0) {
-                        items(items = displayedVideos, key = { it.id }) { fmt ->
-                            val rowBytes = fmt.sizeBytes + if (fmt.isVideoOnly || chosenTracksForVideo.size > 1) chosenTracksForVideo.sumOf { it.sizeBytes } else 0L
-                            val rowEst = fmt.isEstimatedSize || chosenTracksForVideo.any { it.isEstimatedSize }
-                            val rowExt = if (useMkvForVideo) "MKV" else fmt.ext.uppercase(Locale.ROOT)
-                            val badge = listOfNotNull(
-                                rowExt,
-                                fmt.vcodecBadge.takeIf { it.isNotBlank() && !it.equals(fmt.ext, true) },
-                                if (chosenTracksForVideo.size > 1) "${chosenTracksForVideo.size} audio" else null,
-                            ).joinToString(" • ")
-                            MediaChoiceRow(
-                                title = fmt.label,
-                                subtitle = badge,
-                                sizeLabel = UhMediaSelectionHelpers.formatRealSizeLabel(rowBytes, rowEst),
-                                selected = selectedVideo?.id == fmt.id,
-                                onClick = { selectedVideo = fmt },
-                            )
-                        }
-                    } else {
-                        items(items = allAudioTracks, key = { it.id }) { track ->
-                            val badge = track.ext.uppercase(Locale.ROOT) + if (track.langCode.isNotBlank()) " • ${track.langCode.uppercase(Locale.ROOT)}" else ""
-                            MediaChoiceRow(
-                                title = track.label,
-                                subtitle = badge,
-                                sizeLabel = UhMediaSelectionHelpers.formatRealSizeLabel(track.sizeBytes, track.isEstimatedSize),
-                                selected = selectedAudioOnly?.id == track.id,
-                                onClick = { selectedAudioOnly = track },
-                            )
-                        }
-                    }
-                }
-
-                if (activeTab == 0 && muxableAudioTracks.size > 1) {
                     Spacer(Modifier.height(8.dp))
-                    Text("AUDIO TRACKS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = scheme.onSurfaceVariant)
-                    Spacer(Modifier.height(4.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SmallChoiceChip("All tracks (MKV)", audioModeKey == AUDIO_MODE_ALL_MKV) { audioModeKey = AUDIO_MODE_ALL_MKV }
-                        muxableAudioTracks.forEach { t ->
-                            SmallChoiceChip(t.label.substringBefore(" (").substringBefore(" •"), audioModeKey == t.id) { audioModeKey = t.id }
-                        }
-                    }
-                }
-
-                if (activeTab == 0 && allSubtitles.isNotEmpty()) {
+                    HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
                     Spacer(Modifier.height(8.dp))
-                    SubtitleTracksPickerSection(
-                        subtitles = allSubtitles,
-                        selectedSubIds = selectedSubIds,
-                        subModeKey = subModeKey,
-                        preferredTrackId = preferredSubTrack?.id,
-                        onSelectAll = {
-                            subModeKey = SUB_MODE_ALL
-                            selectedSubIds = UhMediaSelectionHelpers.pickDefaultSubtitleTracks(
-                                allSubtitles,
-                                dlPrefs.copy(subtitleMode = SUB_MODE_ALL),
-                                preferredLang,
-                            ).map { it.id }.toSet()
-                        },
-                        onSelectPreferred = {
-                            subModeKey = SUB_MODE_PREFERRED
-                            selectedSubIds = preferredSubTrack?.let { setOf(it.id) } ?: emptySet()
-                        },
-                        onSelectOff = {
-                            subModeKey = SUB_MODE_OFF
-                            selectedSubIds = emptySet()
-                        },
-                        onToggleSubId = { id ->
-                            subModeKey = "custom"
-                            selectedSubIds = if (id in selectedSubIds) selectedSubIds - id else selectedSubIds + id
-                        },
-                    )
-                }
 
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = fileBaseName,
-                    onValueChange = {
-                        hasEditedName = true
-                        fileBaseName = it.take(80)
-                    },
-                    singleLine = true,
-                    label = { Text("File name", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                    suffix = { Text(".$effectiveExt") },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.5f))
-                Spacer(Modifier.height(8.dp))
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    Spacer(Modifier.width(8.dp))
-                    val canDownload = if (activeTab == 0) selectedVideo != null else selectedAudioOnly != null
-                    Button(
-                        enabled = canDownload,
-                        shape = RoundedCornerShape(10.dp),
-                        onClick = {
-                            val currentMedia = extracted ?: return@Button
-                            val finalName = dispatchExtractedMediaDownload(
-                                context = context,
-                                pageUrl = pageUrl,
-                                media = currentMedia,
-                                isPrivate = media.isPrivate,
-                                headers = headers,
-                                activeTab = activeTab,
-                                selectedVideo = selectedVideo,
-                                selectedAudioOnly = selectedAudioOnly,
-                                chosenTracksForVideo = chosenTracksForVideo,
-                                chosenSubtitlesForVideo = chosenSubsForVideo,
-                                useMkvForVideo = useMkvForVideo,
-                                effectiveExt = effectiveExt,
-                                effectiveMime = effectiveMime,
-                                effectiveSizeBytes = effectiveSizePair.first,
-                                fileBaseName = fileBaseName,
-                                dlPrefs = dlPrefs,
-                            )
-                            Toast.makeText(context, "Queued $finalName", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        },
-                    ) {
-                        val sizeLbl = UhMediaSelectionHelpers.formatRealSizeLabel(effectiveSizePair.first, effectiveSizePair.second)
-                        Text("Download ($sizeLbl)", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onDismiss) { Text("Cancel") }
+                        Spacer(Modifier.width(8.dp))
+                        val canDownload = if (resolvedTab == 0) selectedVideo != null else selectedAudioOnly != null
+                        Button(
+                            enabled = canDownload,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("download_sheet_confirm_button"),
+                            onClick = {
+                                val currentMedia = extracted ?: return@Button
+                                val finalName = dispatchExtractedMediaDownload(
+                                    context = context,
+                                    pageUrl = pageUrl,
+                                    media = currentMedia,
+                                    isPrivate = media.isPrivate,
+                                    headers = headers,
+                                    activeTab = resolvedTab,
+                                    selectedVideo = selectedVideo,
+                                    selectedAudioOnly = selectedAudioOnly,
+                                    chosenTracksForVideo = chosenTracksForVideo,
+                                    chosenSubtitlesForVideo = chosenSubsForVideo,
+                                    useMkvForVideo = useMkvForVideo,
+                                    effectiveExt = effectiveExt,
+                                    effectiveMime = effectiveMime,
+                                    effectiveSizeBytes = effectiveSizePair.first,
+                                    fileBaseName = fileBaseName,
+                                    dlPrefs = dlPrefs,
+                                )
+                                Toast.makeText(context, "Queued $finalName", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            },
+                        ) {
+                            val sizeLbl = UhMediaSelectionHelpers.formatRealSizeLabel(effectiveSizePair.first, effectiveSizePair.second)
+                            Text("Download ($sizeLbl)", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                     }
                 }
             }

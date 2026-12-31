@@ -111,10 +111,10 @@ internal object UhStreamDownloadEngine {
             if (tick % 3 == 0) onPostNotification(latestState, false)
         }
 
-        val subtitleFiles = if (!isAudioOnly && !meta?.subtitleTracks.isNullOrEmpty()) {
+        val subtitleFiles = if (!isAudioOnly && meta != null && meta.subtitleTracks.isNotEmpty()) {
             UhMediaMuxHelper.downloadSubtitleFiles(
                 workDir = workDir,
-                tracks = meta!!.subtitleTracks,
+                tracks = meta.subtitleTracks,
                 defaultHeaders = capturedHdrs,
                 client = streamClient,
                 isCancelledOrPaused = isCancelledOrPaused,
@@ -122,8 +122,8 @@ internal object UhStreamDownloadEngine {
         } else {
             emptyList()
         }
-        val coverFile = if (embedMeta && !meta?.thumbnailUrl.isNullOrBlank()) {
-            UhMediaMuxHelper.downloadCoverArtwork(workDir, meta!!.thumbnailUrl, capturedHdrs, streamClient)
+        val coverFile = if (embedMeta && meta != null && meta.thumbnailUrl.isNotBlank()) {
+            UhMediaMuxHelper.downloadCoverArtwork(workDir, meta.thumbnailUrl, capturedHdrs, streamClient)
         } else {
             null
         }
@@ -526,11 +526,15 @@ internal object UhStreamDownloadEngine {
                         val rawBytes = fetchBytesResilient(job.url, referer, userAgent, headers, job.byteRange)
                             ?: throw IOException("Failed to fetch HLS segment #${job.index}")
                         val plainBytes = decryptHlsSegmentIfNeeded(rawBytes, job.keySpec, job.sequence)
-                        val tmpSeg = File(segDir, String.format(Locale.US, "s_%06d.part", job.index))
-                        tmpSeg.writeBytes(plainBytes)
-                        if (!tmpSeg.renameTo(outSeg)) {
-                            outSeg.writeBytes(plainBytes)
-                            tmpSeg.delete()
+                        outSeg.parentFile?.mkdirs()
+                        val tmpSeg = File(outSeg.parentFile, String.format(Locale.US, "s_%06d.%d.part", job.index, System.nanoTime()))
+                        try {
+                            tmpSeg.writeBytes(plainBytes)
+                            if (!tmpSeg.renameTo(outSeg)) {
+                                outSeg.writeBytes(plainBytes)
+                            }
+                        } finally {
+                            runCatching { if (tmpSeg.exists()) tmpSeg.delete() }
                         }
                         val done = doneCount.incrementAndGet()
                         val copied = copiedBytes.addAndGet(plainBytes.size.toLong())
@@ -745,11 +749,15 @@ internal object UhStreamDownloadEngine {
                         if (isCancelledOrPaused()) throw CancellationException("Cancelled")
                         val bytes = fetchBytesResilient(segUrl, referer, userAgent, headers, null)
                             ?: throw IOException("Failed to fetch DASH segment #$idx")
-                        val tmpSeg = File(segDir, String.format(Locale.US, "d_%06d.part", idx))
-                        tmpSeg.writeBytes(bytes)
-                        if (!tmpSeg.renameTo(outSeg)) {
-                            outSeg.writeBytes(bytes)
-                            tmpSeg.delete()
+                        outSeg.parentFile?.mkdirs()
+                        val tmpSeg = File(outSeg.parentFile, String.format(Locale.US, "d_%06d.%d.part", idx, System.nanoTime()))
+                        try {
+                            tmpSeg.writeBytes(bytes)
+                            if (!tmpSeg.renameTo(outSeg)) {
+                                outSeg.writeBytes(bytes)
+                            }
+                        } finally {
+                            runCatching { if (tmpSeg.exists()) tmpSeg.delete() }
                         }
                         val done = doneCount.incrementAndGet()
                         val copied = copiedBytes.addAndGet(bytes.size.toLong())

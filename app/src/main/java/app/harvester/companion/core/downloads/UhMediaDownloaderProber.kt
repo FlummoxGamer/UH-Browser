@@ -2,6 +2,7 @@ package app.harvester.companion.core.downloads
 
 import android.content.Context
 import app.harvester.companion.UHLog
+import app.harvester.companion.media.UhDetectedStream
 import app.harvester.companion.media.UhMediaController
 import app.harvester.companion.media.UhMediaSnapshot
 import java.util.Locale
@@ -48,6 +49,7 @@ internal data class ProbedLinkCard(
     val thumbnailUrl: String,
     val sourceBadge: String,
     val isPrivate: Boolean,
+    val selectedEngineMode: UhExtractorEngineMode = UhExtractorEngineMode.AUTO,
     val extractedMedia: UhExtractedMedia? = null,
     val directAssets: List<DiscoveredDirectAsset> = emptyList(),
     val errorMessage: String? = null,
@@ -103,6 +105,7 @@ internal object UhMediaDownloaderSessionStore {
         isPrivate: Boolean,
         headers: Map<String, String> = emptyMap(),
         forceRefresh: Boolean = false,
+        engineMode: UhExtractorEngineMode = UhExtractorEngineMode.AUTO,
     ) {
         val cleanUrl = normalizeInputUrl(rawInput) ?: return
         val appCtx = context.applicationContext
@@ -118,6 +121,7 @@ internal object UhMediaDownloaderSessionStore {
                     isPrivate = isPrivate,
                     headers = headers,
                     forceRefresh = forceRefresh,
+                    engineMode = engineMode,
                 )
                 upsertCard(appCtx, card)
             } catch (e: CancellationException) {
@@ -135,6 +139,7 @@ internal object UhMediaDownloaderSessionStore {
                         thumbnailUrl = "",
                         sourceBadge = "Scan failed",
                         isPrivate = isPrivate,
+                        selectedEngineMode = engineMode,
                         errorMessage = t.message ?: "Could not scan link",
                     ),
                 )
@@ -151,16 +156,27 @@ internal object UhMediaDownloaderSessionStore {
         isPrivate: Boolean,
         headers: Map<String, String> = emptyMap(),
         forceRescan: Boolean = false,
+        engineMode: UhExtractorEngineMode = UhExtractorEngineMode.AUTO,
     ) {
         val key = UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(record.inputUrl)
         val cachedCard = if (!forceRescan) {
-            _cards.value.firstOrNull { UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(it.inputUrl) == key }
+            _cards.value.firstOrNull {
+                UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(it.inputUrl) == key &&
+                    it.selectedEngineMode == engineMode
+            }
         } else null
         if (cachedCard != null) {
             _activeCard.value = cachedCard
             return
         }
-        scanUrl(context, record.inputUrl, isPrivate = isPrivate, headers = headers, forceRefresh = forceRescan)
+        scanUrl(
+            context = context,
+            rawInput = record.inputUrl,
+            isPrivate = isPrivate,
+            headers = headers,
+            forceRefresh = forceRescan,
+            engineMode = engineMode,
+        )
     }
 
     fun removeCard(id: String) {
@@ -212,6 +228,7 @@ internal object UhMediaDownloaderSessionStore {
         isPrivate: Boolean,
         headers: Map<String, String>,
         forceRefresh: Boolean,
+        engineMode: UhExtractorEngineMode,
     ): ProbedLinkCard = coroutineScope {
         val helper = UhMediaLinkDiscoveryHelper
         val inspected = runCatching { helper.inspectHttpUrl(cleanUrl, headers) }
@@ -245,24 +262,15 @@ internal object UhMediaDownloaderSessionStore {
                 thumbnailUrl = if (cat == LinkAssetCategory.IMAGE) effectiveUrl else "",
                 sourceBadge = "Direct File",
                 isPrivate = isPrivate,
+                selectedEngineMode = engineMode,
                 directAssets = listOf(asset),
             )
         }
 
-        val extractorDeferred = async {
-            UhMediaExtractorEngine.extractMediaInfo(
-                context = context,
-                pageUrl = effectiveUrl,
-                fallbackTitle = helper.extractHtmlTitle(inspected?.htmlSnippet.orEmpty()).ifBlank { helper.hostOf(effectiveUrl) },
-                fallbackArtwork = helper.extractMetaImage(inspected?.htmlSnippet.orEmpty(), effectiveUrl),
-                fallbackDurationSec = 0L,
-                isPrivate = isPrivate,
-                headers = headers,
-                forceRefresh = forceRefresh,
-            ).getOrNull()
-        }
-
+        val htmlTitle = helper.extractHtmlTitle(inspected?.htmlSnippet.orEmpty())
+        val metaThumb = helper.extractMetaImage(inspected?.htmlSnippet.orEmpty(), effectiveUrl)
         val snippet = inspected?.htmlSnippet?.takeIf { it.isNotBlank() }
+
         var htmlDiscovery = if (snippet != null) {
             helper.discoverAssetsFromHtml(snippet, effectiveUrl)
         } else if (isStreamManifest) {
@@ -284,60 +292,134 @@ internal object UhMediaDownloaderSessionStore {
             emptyList()
         }
 
-        var extracted = extractorDeferred.await()
-        val htmlTitle = helper.extractHtmlTitle(inspected?.htmlSnippet.orEmpty())
-        val metaThumb = helper.extractMetaImage(inspected?.htmlSnippet.orEmpty(), effectiveUrl)
+        var extracted: UhExtractedMedia? = null
+        var explicitEngineFailure: String? = null
 
-        if (extracted == null) {
+        if (engineMode == UhExtractorEngineMode.STREAM) {
             val tabCaptured = UhMediaController.findCapturedStreamsForPage(effectiveUrl, isPrivate)
-            if (tabCaptured.isNotEmpty()) {
+            val manifestUrls = htmlDiscovery.filter {
+                it.ext in setOf("m3u8", "mpd") ||
+                    it.mime.contains("mpegurl", true) ||
+                    it.mime.contains("dash+xml", true)
+            }.map {
+                val isDashStream = it.ext == "mpd" || it.mime.contains("dash+xml", true)
+                UhDetectedStream(
+                    url = it.url,
+                    kind = if (isDashStream) "dash" else "hls",
+                    pageUrl = effectiveUrl,
+                    referer = it.refererUrl.ifBlank { effectiveUrl },
+                    mime = it.mime,
+                    isPrivate = isPrivate,
+                )
+            }
+            val streams = (tabCaptured + manifestUrls).distinctBy {
+                UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(it.url)
+            }
+            if (streams.isNotEmpty()) {
                 val fakeSnap = UhMediaSnapshot(
                     title = htmlTitle.ifBlank { helper.hostOf(effectiveUrl) },
                     pageUrl = effectiveUrl,
-                    streamUrl = tabCaptured.first().url,
+                    streamUrl = streams.first().url,
                     artworkUrl = metaThumb,
                     isPrivate = isPrivate,
-                    detectedStreams = tabCaptured,
+                    detectedStreams = streams,
+                )
+                extracted = UhMediaStreamDownloader.resolveNativeMediaForSheet(fakeSnap, effectiveUrl)
+            } else if (isStreamManifest) {
+                val isDashStream = mime.contains("dash+xml", true) || helper.extFromUrl(effectiveUrl) == "mpd"
+                val fakeSnap = UhMediaSnapshot(
+                    title = htmlTitle.ifBlank { helper.hostOf(effectiveUrl) },
+                    pageUrl = effectiveUrl,
+                    streamUrl = effectiveUrl,
+                    artworkUrl = metaThumb,
+                    isPrivate = isPrivate,
+                    detectedStreams = listOf(
+                        UhDetectedStream(
+                            url = effectiveUrl,
+                            kind = if (isDashStream) "dash" else "hls",
+                            pageUrl = effectiveUrl,
+                            referer = cleanUrl,
+                            mime = mime,
+                            isPrivate = isPrivate,
+                        ),
+                    ),
                 )
                 extracted = UhMediaStreamDownloader.resolveNativeMediaForSheet(fakeSnap, effectiveUrl)
             }
-        }
+            if (extracted == null) {
+                explicitEngineFailure = "Stream Engine did not find a live HLS/DASH stream here yet — play the video briefly in a tab or switch to Auto/Alpha."
+            }
+        } else {
+            val extractorResult = UhMediaExtractorEngine.extractMediaInfo(
+                context = context,
+                pageUrl = effectiveUrl,
+                fallbackTitle = htmlTitle.ifBlank { helper.hostOf(effectiveUrl) },
+                fallbackArtwork = metaThumb,
+                fallbackDurationSec = 0L,
+                isPrivate = isPrivate,
+                headers = headers,
+                forceRefresh = forceRefresh,
+                engineMode = engineMode,
+            )
+            extracted = extractorResult.getOrNull()
+            explicitEngineFailure = extractorResult.exceptionOrNull()?.message
 
-        if (extracted == null && htmlDiscovery.none { it.category == LinkAssetCategory.VIDEO || it.category == LinkAssetCategory.AUDIO } && snippet != null) {
-            val iframeUrls = helper.extractCandidateIframeUrls(snippet, effectiveUrl)
-            val extraAssets = ArrayList<DiscoveredDirectAsset>()
-            for (frameUrl in iframeUrls) {
-                val frameInspect = runCatching {
-                    helper.inspectHttpUrl(frameUrl, headers + mapOf("Referer" to effectiveUrl))
-                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-                if (frameInspect != null && frameInspect.htmlSnippet.isNotBlank()) {
-                    extraAssets += helper.discoverAssetsFromHtml(frameInspect.htmlSnippet, frameUrl)
-                }
-                val frameExtracted = UhMediaExtractorEngine.extractMediaInfo(
-                    context = context,
-                    pageUrl = frameUrl,
-                    fallbackTitle = htmlTitle.ifBlank { helper.hostOf(effectiveUrl) },
-                    fallbackArtwork = metaThumb,
-                    fallbackDurationSec = 0L,
-                    isPrivate = isPrivate,
-                    headers = headers + mapOf("Referer" to effectiveUrl),
-                    forceRefresh = forceRefresh,
-                    timeoutMs = 6_000L,
-                ).getOrNull()
-                if (frameExtracted != null) {
-                    extracted = frameExtracted
-                    break
+            if (extracted == null && engineMode == UhExtractorEngineMode.AUTO) {
+                val tabCaptured = UhMediaController.findCapturedStreamsForPage(effectiveUrl, isPrivate)
+                if (tabCaptured.isNotEmpty()) {
+                    val fakeSnap = UhMediaSnapshot(
+                        title = htmlTitle.ifBlank { helper.hostOf(effectiveUrl) },
+                        pageUrl = effectiveUrl,
+                        streamUrl = tabCaptured.first().url,
+                        artworkUrl = metaThumb,
+                        isPrivate = isPrivate,
+                        detectedStreams = tabCaptured,
+                    )
+                    extracted = UhMediaStreamDownloader.resolveNativeMediaForSheet(fakeSnap, effectiveUrl)
                 }
             }
-            if (extraAssets.isNotEmpty()) {
-                val seenUrls = htmlDiscovery.map { UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(it.url) }.toHashSet()
-                val merged = ArrayList(htmlDiscovery)
-                extraAssets.forEach { a ->
-                    if (seenUrls.add(UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(a.url))) {
-                        merged.add(a)
+
+            if (extracted == null &&
+                engineMode != UhExtractorEngineMode.BETA &&
+                htmlDiscovery.none { it.category == LinkAssetCategory.VIDEO || it.category == LinkAssetCategory.AUDIO } &&
+                snippet != null
+            ) {
+                val iframeUrls = helper.extractCandidateIframeUrls(snippet, effectiveUrl)
+                val extraAssets = ArrayList<DiscoveredDirectAsset>()
+                for (frameUrl in iframeUrls) {
+                    val frameInspect = runCatching {
+                        helper.inspectHttpUrl(frameUrl, headers + mapOf("Referer" to effectiveUrl))
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    if (frameInspect != null && frameInspect.htmlSnippet.isNotBlank()) {
+                        extraAssets += helper.discoverAssetsFromHtml(frameInspect.htmlSnippet, frameUrl)
+                    }
+                    val frameExtracted = UhMediaExtractorEngine.extractMediaInfo(
+                        context = context,
+                        pageUrl = frameUrl,
+                        fallbackTitle = htmlTitle.ifBlank { helper.hostOf(effectiveUrl) },
+                        fallbackArtwork = metaThumb,
+                        fallbackDurationSec = 0L,
+                        isPrivate = isPrivate,
+                        headers = headers + mapOf("Referer" to effectiveUrl),
+                        forceRefresh = forceRefresh,
+                        timeoutMs = 7_500L,
+                        engineMode = engineMode,
+                    ).getOrNull()
+                    if (frameExtracted != null) {
+                        extracted = frameExtracted
+                        break
                     }
                 }
-                htmlDiscovery = merged.take(60)
+                if (extraAssets.isNotEmpty()) {
+                    val seenUrls = htmlDiscovery.map { UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(it.url) }.toHashSet()
+                    val merged = ArrayList(htmlDiscovery)
+                    extraAssets.forEach { a ->
+                        if (seenUrls.add(UhMediaProbeCacheAndCheckpoints.canonicalUrlKey(a.url))) {
+                            merged.add(a)
+                        }
+                    }
+                    htmlDiscovery = merged.take(60)
+                }
             }
         }
 
@@ -352,21 +434,26 @@ internal object UhMediaDownloaderSessionStore {
             val thumbAsset = helper.buildVideoThumbnailAsset(resolvedThumb, resolvedTitle, effectiveUrl, headers)
             curatedDirectAssets = listOfNotNull(thumbAsset)
             enrichedExtracted = helper.probeMissingExtractedFormatSizes(extracted, headers)
-        } else {
+        } else if (engineMode == UhExtractorEngineMode.AUTO) {
             val probedAssets = helper.probeMissingDirectAssetSizes(htmlDiscovery, headers)
             curatedDirectAssets = probedAssets.filterNot { a ->
                 a.category == LinkAssetCategory.IMAGE && a.sizeBytes in 1L until MIN_PAGE_IMAGE_BYTES
             }
+            enrichedExtracted = null
+        } else {
+            curatedDirectAssets = emptyList()
             enrichedExtracted = null
         }
 
         val engineBadge = when {
             enrichedExtracted != null -> UhMediaExtractorEngine.engineDisplayBadge(enrichedExtracted.sourceEngine)
             curatedDirectAssets.isNotEmpty() -> "Page Media"
+            engineMode != UhExtractorEngineMode.AUTO -> "${engineMode.label} Engine • No result"
             else -> "No media found"
         }
         val errMsg = if (enrichedExtracted == null && curatedDirectAssets.isEmpty()) {
-            "No downloadable video, audio, images, or files found at this link."
+            explicitEngineFailure?.takeIf { it.isNotBlank() }
+                ?: "No downloadable video, audio, images, or files found at this link."
         } else {
             null
         }
@@ -380,6 +467,7 @@ internal object UhMediaDownloaderSessionStore {
             thumbnailUrl = resolvedThumb,
             sourceBadge = engineBadge,
             isPrivate = isPrivate,
+            selectedEngineMode = engineMode,
             extractedMedia = enrichedExtracted,
             directAssets = curatedDirectAssets,
             errorMessage = errMsg,

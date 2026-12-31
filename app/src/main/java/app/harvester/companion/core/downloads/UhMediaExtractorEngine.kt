@@ -136,93 +136,134 @@ internal object UhMediaExtractorEngine {
         forceRefresh: Boolean = false,
         preferBetaFallback: Boolean = false,
         timeoutMs: Long = PROBE_TIMEOUT_MS,
+        engineMode: UhExtractorEngineMode = UhExtractorEngineMode.AUTO,
     ): Result<UhExtractedMedia> = withContext(Dispatchers.IO) {
         val cleanUrl = pageUrl.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return@withContext Result.failure(IllegalArgumentException("Unsupported page address"))
         }
 
+        val modeKey = when {
+            preferBetaFallback && engineMode == UhExtractorEngineMode.AUTO -> UhExtractorEngineMode.BETA.id
+            else -> engineMode.id
+        }
         if (!forceRefresh) {
-            UhMediaProbeCacheAndCheckpoints.getCachedProbe(cleanUrl, isPrivate)?.let { cached ->
+            UhMediaProbeCacheAndCheckpoints.getCachedProbe(cleanUrl, isPrivate, modeKey)?.let { cached ->
                 return@withContext Result.success(cached)
             }
         } else {
-            UhMediaProbeCacheAndCheckpoints.invalidateProbe(cleanUrl, isPrivate)
+            UhMediaProbeCacheAndCheckpoints.invalidateProbe(cleanUrl, isPrivate, modeKey)
         }
 
         val appCtx = context.applicationContext
         UhExtractorUpdater.scheduleBackgroundUpdateCheck(appCtx)
-        val effectiveTimeout = timeoutMs.coerceIn(5_000L, 22_000L)
+        val effectiveTimeout = timeoutMs.coerceIn(5_000L, 24_000L)
 
         val timedResult = withTimeoutOrNull(effectiveTimeout) {
-            if (isYouTubeUrl(cleanUrl)) {
-                if (preferBetaFallback) {
-                    val betaFirst = UhMediaExtractorParsers.extractWithBetaEngine(
-                        downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
-                    )
-                    if (betaFirst.isSuccess) return@withTimeoutOrNull betaFirst
-                    val condHeaders = if (!isPrivate) resolveNonPrivateYouTubeHeaders(cleanUrl, headers) else emptyMap()
-                    extractWithAlphaEngine(
+            when (engineMode) {
+                UhExtractorEngineMode.ALPHA -> {
+                    var res = extractWithAlphaEngine(
                         appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                        isPrivate, condHeaders, allowYtCookies = !isPrivate && condHeaders.isNotEmpty(),
+                        isPrivate, headers, allowYtCookies = false,
                     )
-                } else {
-                    val alphaBudget = (effectiveTimeout / 2L).coerceIn(4_500L, 7_500L)
-                    var primaryRes = withTimeoutOrNull(alphaBudget) {
+                    if (!isPrivate && isYouTubeUrl(cleanUrl) && res.isFailure && isYouTubeSignInGateError(res.exceptionOrNull()?.message)) {
+                        val ytHeaders = resolveNonPrivateYouTubeHeaders(cleanUrl, headers)
+                        val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
+                        if (hasCookies) {
+                            res = extractWithAlphaEngine(
+                                appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                                isPrivate = false, headers = ytHeaders, allowYtCookies = true,
+                            )
+                        }
+                    }
+                    res
+                }
+
+                UhExtractorEngineMode.BETA -> {
+                    if (!isYouTubeUrl(cleanUrl)) {
+                        Result.failure(IllegalStateException("Engine Beta supports YouTube links — try Auto, Alpha, or Stream"))
+                    } else {
+                        UhMediaExtractorParsers.extractWithBetaEngine(
+                            downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
+                        )
+                    }
+                }
+
+                UhExtractorEngineMode.STREAM -> {
+                    Result.failure(IllegalStateException("Use Stream Engine resolver for captured streams"))
+                }
+
+                UhExtractorEngineMode.AUTO -> {
+                    if (isYouTubeUrl(cleanUrl)) {
+                        if (preferBetaFallback) {
+                            val betaFirst = UhMediaExtractorParsers.extractWithBetaEngine(
+                                downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
+                            )
+                            if (betaFirst.isSuccess) return@withTimeoutOrNull betaFirst
+                            val condHeaders = if (!isPrivate) resolveNonPrivateYouTubeHeaders(cleanUrl, headers) else emptyMap()
+                            extractWithAlphaEngine(
+                                appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                                isPrivate, condHeaders, allowYtCookies = !isPrivate && condHeaders.isNotEmpty(),
+                            )
+                        } else {
+                            val alphaBudget = (effectiveTimeout * 3L / 5L).coerceIn(5_500L, 10_500L)
+                            var primaryRes = withTimeoutOrNull(alphaBudget) {
+                                extractWithAlphaEngine(
+                                    appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                                    isPrivate, headers, allowYtCookies = false,
+                                )
+                            } ?: Result.failure(IllegalStateException("Primary extractor timed out"))
+
+                            // Conditional non-Private YouTube cookie retry ONLY when unauthenticated Alpha hits a sign-in gate.
+                            if (!isPrivate && primaryRes.isFailure && isYouTubeSignInGateError(primaryRes.exceptionOrNull()?.message)) {
+                                val ytHeaders = resolveNonPrivateYouTubeHeaders(cleanUrl, headers)
+                                val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
+                                if (hasCookies) {
+                                    primaryRes = withTimeoutOrNull(5_500L) {
+                                        extractWithAlphaEngine(
+                                            appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                                            isPrivate = false, headers = ytHeaders, allowYtCookies = true,
+                                        )
+                                    } ?: primaryRes
+                                }
+                            }
+
+                            val primaryMedia = primaryRes.getOrNull()
+                            val maxAlphaHeight = primaryMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
+                            if (primaryMedia != null && maxAlphaHeight >= 720) {
+                                return@withTimeoutOrNull primaryRes
+                            }
+                            // Automatic fast escalation to Beta if Alpha is sign-in gated, fails, or is <= 480p.
+                            val betaRes = UhMediaExtractorParsers.extractWithBetaEngine(
+                                downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
+                            )
+                            val betaMedia = betaRes.getOrNull()
+                            val maxBetaHeight = betaMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
+                            when {
+                                betaMedia != null && (primaryMedia == null || maxBetaHeight > maxAlphaHeight) -> {
+                                    val mergedSubs = if (betaMedia.subtitleTracks.isNotEmpty()) {
+                                        betaMedia.subtitleTracks
+                                    } else {
+                                        primaryMedia?.subtitleTracks.orEmpty()
+                                    }
+                                    Result.success(betaMedia.copy(subtitleTracks = mergedSubs))
+                                }
+                                primaryMedia != null -> primaryRes
+                                else -> betaRes
+                            }
+                        }
+                    } else {
                         extractWithAlphaEngine(
                             appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
                             isPrivate, headers, allowYtCookies = false,
                         )
-                    } ?: Result.failure(IllegalStateException("Primary extractor timed out"))
-
-                    // Conditional non-Private YouTube cookie retry ONLY when unauthenticated Alpha hits a sign-in gate.
-                    if (!isPrivate && primaryRes.isFailure && isYouTubeSignInGateError(primaryRes.exceptionOrNull()?.message)) {
-                        val ytHeaders = resolveNonPrivateYouTubeHeaders(cleanUrl, headers)
-                        val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
-                        if (hasCookies) {
-                            primaryRes = withTimeoutOrNull(4_500L) {
-                                extractWithAlphaEngine(
-                                    appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                                    isPrivate = false, headers = ytHeaders, allowYtCookies = true,
-                                )
-                            } ?: primaryRes
-                        }
-                    }
-
-                    val primaryMedia = primaryRes.getOrNull()
-                    val maxAlphaHeight = primaryMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
-                    if (primaryMedia != null && maxAlphaHeight >= 720) {
-                        return@withTimeoutOrNull primaryRes
-                    }
-                    // Automatic fast escalation to Beta if Alpha is sign-in gated, fails, or is <= 480p.
-                    val betaRes = UhMediaExtractorParsers.extractWithBetaEngine(
-                        downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
-                    )
-                    val betaMedia = betaRes.getOrNull()
-                    val maxBetaHeight = betaMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
-                    when {
-                        betaMedia != null && (primaryMedia == null || maxBetaHeight > maxAlphaHeight) -> {
-                            val mergedSubs = if (betaMedia.subtitleTracks.isNotEmpty()) {
-                                betaMedia.subtitleTracks
-                            } else {
-                                primaryMedia?.subtitleTracks.orEmpty()
-                            }
-                            Result.success(betaMedia.copy(subtitleTracks = mergedSubs))
-                        }
-                        primaryMedia != null -> primaryRes
-                        else -> betaRes
                     }
                 }
-            } else {
-                extractWithAlphaEngine(
-                    appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                    isPrivate, headers, allowYtCookies = false,
-                )
             }
         } ?: Result.failure(IllegalStateException("Timed out after ${effectiveTimeout / 1000L} seconds"))
 
         timedResult.getOrNull()?.let { media ->
-            UhMediaProbeCacheAndCheckpoints.putCachedProbe(cleanUrl, isPrivate, media)
+            UhMediaProbeCacheAndCheckpoints.putCachedProbe(cleanUrl, isPrivate, media, modeKey)
         }
         timedResult
     }

@@ -84,17 +84,43 @@ def _uh_register_webview_jcp():
         return
     try:
         from java import jclass
-        from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
-        from yt_dlp.extractor.youtube.jsc._builtin.quickjs import QuickJSJCP
         _bridge = jclass("app.harvester.companion.core.downloads.UhAndroidJsRuntimeBridge")
+        try:
+            from yt_dlp.utils._jsruntime import QuickJsRuntime, JsRuntimeInfo
+            if not getattr(QuickJsRuntime, "_uh_patched", False):
+                def _uh_rt_info(self):
+                    return JsRuntimeInfo(
+                        name="quickjs",
+                        path="uh_webview_v8",
+                        version="2025.09.13",
+                        version_tuple=(2025, 9, 13),
+                        supported=True,
+                    )
+                QuickJsRuntime._info = _uh_rt_info
+                QuickJsRuntime._uh_patched = True
+        except Exception:
+            pass
+        from yt_dlp.extractor.youtube.jsc._builtin.quickjs import QuickJSJCP
         if not getattr(QuickJSJCP, "_uh_patched", False):
             QuickJSJCP._uh_orig_is_available = QuickJSJCP.is_available
             def _uh_is_avail(self):
                 return True
-            def _uh_run_js(self, stdin, /):
+            def _uh_run_js(self, stdin, /, *args, **kwargs):
                 return _bridge.evalJs(stdin)
             QuickJSJCP.is_available = _uh_is_avail
             QuickJSJCP._run_js_runtime = _uh_run_js
+            if hasattr(QuickJSJCP, "_get_runtime_info"):
+                try:
+                    from yt_dlp.utils._jsruntime import JsRuntimeInfo
+                    QuickJSJCP._get_runtime_info = lambda self: JsRuntimeInfo(
+                        name="quickjs",
+                        path="uh_webview_v8",
+                        version="2025.09.13",
+                        version_tuple=(2025, 9, 13),
+                        supported=True,
+                    )
+                except Exception:
+                    pass
             QuickJSJCP._uh_patched = True
     except Exception:
         pass
@@ -134,9 +160,10 @@ _opts = {
     "no_warnings": True,
     "noplaylist": True,
     "skip_download": True,
-    "socket_timeout": 8,
+    "socket_timeout": 9,
     "extractor_retries": 1,
     "retries": 2,
+    "check_formats": False,
 }
 if _uh_private:
     _opts["cachedir"] = False
@@ -149,14 +176,15 @@ if _uh_qjs_path:
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb", "web_safari"]}}
+    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web_safari", "mweb", "web"]}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
 except TypeError:
     _opts.pop("js_runtimes", None)
+    _opts.pop("check_formats", None)
     if _uh_is_yt:
-        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb"]}}
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web", "mweb"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
 _uh_json = json.dumps(_info or {}, default=str)
@@ -249,14 +277,14 @@ if _uh_qjs_path:
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb", "web_safari"]}}
+    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web_safari", "mweb", "web"]}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 except TypeError:
     _opts.pop("js_runtimes", None)
     if _uh_is_yt:
-        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb"]}}
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web", "mweb"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 """.trimIndent()
@@ -318,13 +346,16 @@ except TypeError:
                 val fmtHeaders = rootHeaders + parseJsonStringMap(f.optJSONObject("http_headers"))
 
                 val exact = f.optLong("filesize", 0L).coerceAtLeast(0L)
+                val clenFromUrl = extractClenFromUrl(safeDirectUrl)
                 val approx = f.optLong("filesize_approx", 0L).coerceAtLeast(0L)
                 val tbrBps = f.optDouble("tbr", 0.0).let { if (it.isFinite() && it > 0.0) (it * 1000.0).toLong() else 0L }
                 val abrBps = f.optDouble("abr", 0.0).let { if (it.isFinite() && it > 0.0) (it * 1000.0).toLong() else 0L }
                 val asrHz = f.optInt("asr", 0).coerceAtLeast(0)
                 val sizePair = when {
                     exact > 0L -> exact to false
+                    clenFromUrl > 0L -> clenFromUrl to false
                     approx > 0L -> approx to true
+                    vcodec == "none" && abrBps > 0L && durationSec > 0L -> estimateBytes(abrBps, durationSec) to true
                     tbrBps > 0L && durationSec > 0L -> estimateBytes(tbrBps, durationSec) to true
                     abrBps > 0L && durationSec > 0L -> estimateBytes(abrBps, durationSec) to true
                     else -> 0L to false
@@ -479,6 +510,40 @@ except TypeError:
         return fallback
     }
 
+    internal fun normalizeYouTubeUrlForBeta(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val host = uri.host.orEmpty().lowercase(Locale.ROOT)
+        val path = uri.rawPath.orEmpty()
+        var videoId: String? = null
+        if (host == "youtu.be") {
+            videoId = path.trim('/').substringBefore('/').takeIf { it.isNotBlank() }
+        } else if (host == "youtube.com" || host.endsWith(".youtube.com")) {
+            when {
+                path.startsWith("/shorts/") -> videoId = path.removePrefix("/shorts/").substringBefore('/').takeIf { it.isNotBlank() }
+                path.startsWith("/live/") -> videoId = path.removePrefix("/live/").substringBefore('/').takeIf { it.isNotBlank() }
+                path.startsWith("/embed/") -> videoId = path.removePrefix("/embed/").substringBefore('/').takeIf { it.isNotBlank() }
+                path == "/watch" || path.isBlank() || path == "/" -> {
+                    val query = uri.rawQuery.orEmpty()
+                    for (pair in query.split('&')) {
+                        val eq = pair.indexOf('=')
+                        if (eq > 0 && pair.substring(0, eq).equals("v", ignoreCase = true)) {
+                            videoId = pair.substring(eq + 1).trim().takeIf { it.isNotBlank() }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return if (!videoId.isNullOrBlank()) "https://www.youtube.com/watch?v=$videoId" else trimmed
+    }
+
+    private fun extractClenFromUrl(url: String): Long {
+        if (!url.contains("clen=", ignoreCase = true)) return 0L
+        return Regex("""(?:^|[?&])clen=(\d+)""", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+    }
+
     fun extractWithBetaEngine(
         downloadClient: OkHttpClient,
         newPipeReadyFlag: java.util.concurrent.atomic.AtomicBoolean,
@@ -497,7 +562,8 @@ except TypeError:
                     }
                 }
             }
-            val info = StreamInfo.getInfo(ServiceList.YouTube, pageUrl)
+            val canonicalUrl = normalizeYouTubeUrlForBeta(pageUrl)
+            val info = StreamInfo.getInfo(ServiceList.YouTube, canonicalUrl)
             val title = info.name.orEmpty().trim().ifBlank { fallbackTitle.ifBlank { "Video" } }
             val uploader = info.uploaderName.orEmpty().trim()
             val thumb = info.thumbnails.maxByOrNull { it.height }?.url.orEmpty().ifBlank { fallbackArtwork }
@@ -508,6 +574,10 @@ except TypeError:
                     val url = a.content.orEmpty().trim()
                     if (url.isBlank()) return@mapIndexedNotNull null
                     val bps = ((a.itagItem?.bitrate ?: 0).takeIf { it > 0 } ?: (a.averageBitrate.coerceAtLeast(0) * 1000)).toLong()
+                    val exactBytes = (a.itagItem?.contentLength ?: 0L).coerceAtLeast(0L)
+                        .takeIf { it > 0L } ?: extractClenFromUrl(url)
+                    val resolvedBytes = if (exactBytes > 0L) exactBytes else estimateBytes(bps, durationSec)
+                    val isEst = exactBytes <= 0L && resolvedBytes > 0L
                     val locale = a.audioLocale
                     val lang = locale?.language.orEmpty().lowercase(Locale.ROOT)
                     val langDisplay = locale?.getDisplayLanguage(Locale.ENGLISH)?.takeIf { it.isNotBlank() }.orEmpty()
@@ -522,7 +592,6 @@ except TypeError:
                     val suffix = a.format?.suffix?.lowercase(Locale.ROOT).orEmpty()
                     val codecTag = audioCodecLabel(a.codec.orEmpty(), suffix)
                     val outExt = if (codecTag == "Opus") "opus" else if (suffix == "webm") "webm" else "m4a"
-                    val estBytes = estimateBytes(bps, durationSec)
                     val kbps = (bps / 1000L).toInt()
                     val baseRole = listOf(langDisplay, trackName.takeIf { !it.equals(langDisplay, true) }.orEmpty(), roleHint)
                         .filter { it.isNotBlank() && !it.matches(Regex("^audio\\s*\\d*$", RegexOption.IGNORE_CASE)) }
@@ -536,8 +605,8 @@ except TypeError:
                         ext = outExt,
                         mime = UhMediaSelectionHelpers.mimeForExt(outExt),
                         bitrateBps = bps,
-                        sizeBytes = estBytes,
-                        isEstimatedSize = estBytes > 0L,
+                        sizeBytes = resolvedBytes,
+                        isEstimatedSize = isEst,
                         isDefault = idx == 0 || a.audioTrackType == AudioTrackType.ORIGINAL,
                         sourceEngine = ENGINE_TIER_BETA,
                     )
@@ -554,8 +623,11 @@ except TypeError:
                 val suffix = v.format?.suffix?.lowercase(Locale.ROOT).orEmpty()
                 val ext = if (suffix == "webm") "webm" else "mp4"
                 val bps = (v.itagItem?.bitrate ?: 0).coerceAtLeast(0).toLong()
+                val exactBytes = (v.itagItem?.contentLength ?: 0L).coerceAtLeast(0L)
+                    .takeIf { it > 0L } ?: extractClenFromUrl(url)
+                val resolvedBytes = if (exactBytes > 0L) exactBytes else estimateBytes(bps, durationSec)
+                val isEst = exactBytes <= 0L && resolvedBytes > 0L
                 val badge = codecBadge(v.codec.orEmpty().lowercase(Locale.ROOT))
-                val estBytes = estimateBytes(bps, durationSec)
                 val fpsTag = if (fps >= 50) "$fps" else ""
                 val item = UhExtractedFormat(
                     id = "np_v_${height}_${fps}_$idx",
@@ -567,8 +639,8 @@ except TypeError:
                     fps = fps,
                     vcodecBadge = badge,
                     bitrateBps = bps,
-                    sizeBytes = estBytes,
-                    isEstimatedSize = estBytes > 0L,
+                    sizeBytes = resolvedBytes,
+                    isEstimatedSize = isEst,
                     isVideoOnly = v.isVideoOnly,
                     sourceEngine = ENGINE_TIER_BETA,
                 )
@@ -601,7 +673,7 @@ except TypeError:
             }
             Result.success(
                 UhExtractedMedia(
-                    pageUrl = pageUrl,
+                    pageUrl = canonicalUrl,
                     title = title,
                     uploader = uploader,
                     thumbnailUrl = thumb,

@@ -89,6 +89,12 @@ object UhAntiFingerprintPolicy {
             val amoledActive = ThemePrefs.isAmoled(appCtx)
             val darkBgHex = if (amoledActive) "\"#000000\"" else "\"#121316\""
             val disableBackdropFilter = SettingsPrefs.getBool(appCtx, SettingsPrefs.K_ADV_DISABLE_BACKDROP_FILTER, false)
+            val resolvedDoh = UhDohConfig.resolve(appCtx)
+            val dohBootstrapPref = if (resolvedDoh.bootstrapIp.isNotBlank()) {
+                "\"${resolvedDoh.bootstrapIp}\""
+            } else {
+                "\"\""
+            }
 
             val dynamicOverrides = linkedMapOf(
                 "privacy.fingerprintingProtection" to enabled.toString(),
@@ -102,7 +108,10 @@ object UhAntiFingerprintPolicy {
                 "network.http.http3.enable_0rtt" to (!enabled).toString(),
                 "network.process.enabled" to "true",
                 "network.predictor.enabled" to (!enabled).toString(),
-                "network.http.speculative-parallel-limit" to if (enabled) "2" else "6",
+                "network.http.speculative-parallel-limit" to "6",
+                "nglayout.initialpaint.delay" to "0",
+                "nglayout.initialpaint.delay_in_oopif" to "0",
+                "network.trr.bootstrapAddr" to dohBootstrapPref,
                 "layout.css.font-visibility.standard" to fontVisibility.toString(),
                 "layout.css.font-visibility.private" to fontVisibility.toString(),
                 "layout.css.font-visibility.resistFingerprinting" to "1",

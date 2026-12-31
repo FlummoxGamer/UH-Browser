@@ -34,7 +34,7 @@ prefs:
   network.http.http3.enable_0rtt: false
   network.process.enabled: true
   network.predictor.enabled: false
-  network.http.speculative-parallel-limit: 2
+  network.http.speculative-parallel-limit: 6
   layout.css.font-visibility.standard: 1
   layout.css.font-visibility.private: 1
   layout.css.font-visibility.resistFingerprinting: 1
@@ -79,7 +79,7 @@ prefs:
   apz.fling_min_velocity_threshold: "0.5"
   apz.overscroll.enabled: true
   apz.allow_zooming: true
-  nglayout.initialpaint.delay: 120
-  nglayout.initialpaint.delay_in_oopif: 120
+  nglayout.initialpaint.delay: 0
+  nglayout.initialpaint.delay_in_oopif: 0
   content.notify.interval: 120000
   browser.display.background_color.dark: "#121316"

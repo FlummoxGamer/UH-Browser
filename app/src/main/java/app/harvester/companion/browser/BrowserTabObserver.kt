@@ -254,15 +254,7 @@ internal object BrowserTabObserver {
                                     if (!ReaderModeManager.state.value.isActive) {
                                         val bg = ThemePrefs.resolveWebCoverColorInt(ctx)
                                         compositorHelper.applyClearColor(tab, bg)
-                                        if (content.loading && !viewModel.isHoldingHomeForFirstPaint.value) {
-                                            compositorHelper.applyNativeCover(
-                                                context = ctx,
-                                                selectedTab = tab,
-                                                forceCoverUntilPaint = true,
-                                            )
-                                        } else if (!content.loading) {
-                                            compositorHelper.clearCover(engineViewProvider())
-                                        }
+                                        compositorHelper.clearCover(engineViewProvider())
                                     }
                                 }
                                 if (tabChanged) {

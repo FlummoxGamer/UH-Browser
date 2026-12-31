@@ -88,6 +88,7 @@ fun UhMediaDownloaderScreen(
     val scanningUrl by UhMediaDownloaderSessionStore.scanningUrl.collectAsState()
 
     var urlInput by remember(initialUrl) { mutableStateOf(initialUrl.orEmpty()) }
+    var selectedEngineMode by remember { mutableStateOf(UhExtractorEngineMode.AUTO) }
     var activeCategory by remember { mutableStateOf(LinkAssetCategory.ALL) }
     var showRecentSheet by remember { mutableStateOf(false) }
     var recentStartMultiSelect by remember { mutableStateOf(false) }
@@ -100,19 +101,28 @@ fun UhMediaDownloaderScreen(
         UhMediaProbeCacheAndCheckpoints.ensureRecentScansLoaded(context.applicationContext)
     }
 
+    LaunchedEffect(activeCard?.id, activeCard?.selectedEngineMode) {
+        activeCard?.selectedEngineMode?.let { selectedEngineMode = it }
+    }
+
     fun buildHeadersFor(normalized: String): Map<String, String> =
         if (!isCurrentTabPrivate && normalized.isNotBlank()) {
             val cookie = runCatching { CookieManager.getInstance().getCookie(normalized) }.getOrNull().orEmpty()
             if (cookie.isNotBlank()) mapOf("Cookie" to cookie) else emptyMap()
         } else emptyMap()
 
-    fun triggerScan(targetRaw: String, forceRefresh: Boolean = false) {
+    fun triggerScan(
+        targetRaw: String,
+        forceRefresh: Boolean = false,
+        engineMode: UhExtractorEngineMode = selectedEngineMode,
+    ) {
         val normalized = UhMediaDownloaderSessionStore.normalizeInputUrl(targetRaw)
         if (normalized == null) {
             Toast.makeText(context, "Enter or paste a valid http(s) link", Toast.LENGTH_SHORT).show()
             return
         }
         urlInput = normalized
+        selectedEngineMode = engineMode
         activeCategory = LinkAssetCategory.ALL
         UhMediaDownloaderSessionStore.scanUrl(
             context = context,
@@ -120,6 +130,7 @@ fun UhMediaDownloaderScreen(
             isPrivate = isCurrentTabPrivate,
             headers = buildHeadersFor(normalized),
             forceRefresh = forceRefresh,
+            engineMode = engineMode,
         )
     }
 
@@ -214,6 +225,7 @@ fun UhMediaDownloaderScreen(
                     isPrivate = isCurrentTabPrivate,
                     headers = buildHeadersFor(rec.inputUrl),
                     forceRescan = false,
+                    engineMode = selectedEngineMode,
                 )
             },
             onRescanRecord = { rec ->
@@ -227,6 +239,7 @@ fun UhMediaDownloaderScreen(
                     isPrivate = isCurrentTabPrivate,
                     headers = buildHeadersFor(rec.inputUrl),
                     forceRescan = true,
+                    engineMode = selectedEngineMode,
                 )
             },
         )
@@ -406,6 +419,19 @@ fun UhMediaDownloaderScreen(
                                 }
                             }
                         }
+
+                        EngineSwitcherRow(
+                            selectedMode = selectedEngineMode,
+                            activeResolvedEngine = activeCard?.extractedMedia?.sourceEngine,
+                            isLoading = isScanning,
+                            onSelectMode = { mode ->
+                                selectedEngineMode = mode
+                                val target = activeCard?.inputUrl ?: UhMediaDownloaderSessionStore.normalizeInputUrl(urlInput)
+                                if (!target.isNullOrBlank()) {
+                                    triggerScan(target, forceRefresh = false, engineMode = mode)
+                                }
+                            },
+                        )
                     }
                 }
 
@@ -523,10 +549,7 @@ private fun ActiveProbedCardView(
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val dlPrefs = remember { UhDownloaderPrefs.load(context) }
-    val rawMedia = card.extractedMedia
-    val media = remember(rawMedia, card.resolvedUrl) {
-        rawMedia?.let { ensureSyntheticAudioTracksIfEmpty(it, card.resolvedUrl) }
-    }
+    val media = card.extractedMedia
 
     var activeMediaTab by remember(card.id) {
         mutableIntStateOf(if (media?.videoFormats.isNullOrEmpty() && !media?.audioTracks.isNullOrEmpty()) 1 else 0)
@@ -778,7 +801,7 @@ private fun ActiveProbedCardView(
                         }
                     }
 
-                    displayedVideos.take(12).forEach { fmt ->
+                    displayedVideos.take(40).forEach { fmt ->
                         val rowSize = fmt.sizeBytes + if (fmt.isVideoOnly || chosenAudioTracks.size > 1) chosenAudioTracks.sumOf { it.sizeBytes } else 0L
                         val rowEst = fmt.isEstimatedSize || chosenAudioTracks.any { it.isEstimatedSize }
                         val rowExt = if (useMkvForVideo) "MKV" else fmt.ext.uppercase(Locale.ROOT)
@@ -833,7 +856,7 @@ private fun ActiveProbedCardView(
                         },
                     )
                 } else {
-                    media.audioTracks.take(10).forEach { track ->
+                    media.audioTracks.take(24).forEach { track ->
                         val badge = track.ext.uppercase(Locale.ROOT) + if (track.langCode.isNotBlank()) " • ${track.langCode.uppercase(Locale.ROOT)}" else ""
                         MediaChoiceRow(
                             title = track.label,

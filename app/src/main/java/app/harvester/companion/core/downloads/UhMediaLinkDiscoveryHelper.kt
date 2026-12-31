@@ -8,6 +8,7 @@ import java.net.URLDecoder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,11 +64,11 @@ internal object UhMediaLinkDiscoveryHelper {
                 val len = res.header("Content-Length")?.toLongOrNull() ?: 0L
                 val disp = parseContentDispositionName(res.header("Content-Disposition").orEmpty())
                 if (res.isSuccessful && ct.isNotBlank() && !isHtmlMime(ct)) {
-                    return HttpInspection(res.request.url.toString(), ct, len, disp, "")
+                    return@use HttpInspection(res.request.url.toString(), ct, len, disp, "")
                 }
                 null
             }
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         if (headRes != null) return headRes
 
         return probeClient.newCall(buildReq("GET", extraRange = true)).execute().use { res ->
@@ -147,7 +148,7 @@ internal object UhMediaLinkDiscoveryHelper {
         headers: Map<String, String>,
     ): UhExtractedMedia = withTimeoutOrNull(3_200L) {
         coroutineScope {
-            val updatedVideos = media.videoFormats.mapIndexed { idx, fmt ->
+            val videoJobs = media.videoFormats.mapIndexed { idx, fmt ->
                 if (idx < 6 && fmt.sizeBytes <= 0L && fmt.directUrl.startsWith("http", true)) {
                     async(Dispatchers.IO) {
                         val len = probeRemoteContentLength(fmt.directUrl, media.pageUrl, fmt.httpHeaders.ifEmpty { headers })
@@ -156,8 +157,21 @@ internal object UhMediaLinkDiscoveryHelper {
                 } else {
                     async { fmt }
                 }
-            }.awaitAll()
-            media.copy(videoFormats = updatedVideos)
+            }
+            val audioJobs = media.audioTracks.mapIndexed { idx, track ->
+                if (idx < 4 && track.sizeBytes <= 0L && track.directUrl.startsWith("http", true)) {
+                    async(Dispatchers.IO) {
+                        val len = probeRemoteContentLength(track.directUrl, media.pageUrl, track.httpHeaders.ifEmpty { headers })
+                        if (len > 0L) track.copy(sizeBytes = len, isEstimatedSize = false) else track
+                    }
+                } else {
+                    async { track }
+                }
+            }
+            media.copy(
+                videoFormats = videoJobs.awaitAll(),
+                audioTracks = audioJobs.awaitAll(),
+            )
         }
     } ?: media
 

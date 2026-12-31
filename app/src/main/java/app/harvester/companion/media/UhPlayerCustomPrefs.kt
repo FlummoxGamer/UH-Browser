@@ -18,12 +18,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -205,12 +207,24 @@ fun PlayerCustomizeDialog(
     var hudTimeoutMs by remember(initialConfig) { mutableLongStateOf(initialConfig.hudTimeoutMs) }
 
     val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        labelColor = MaterialTheme.colorScheme.onSurface,
         selectedContainerColor = MaterialTheme.colorScheme.onSurface,
         selectedLabelColor = MaterialTheme.colorScheme.surface,
+    )
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = MaterialTheme.colorScheme.surface,
+        checkedTrackColor = MaterialTheme.colorScheme.onSurface,
+        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+        uncheckedBorderColor = MaterialTheme.colorScheme.outline,
     )
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
         icon = {
             Icon(
                 painter = uhIconPainter(UhIconId.UH_IC_VIDEO_CUSTOMIZE_24),
@@ -311,6 +325,7 @@ fun PlayerCustomizeDialog(
                                 Spacer(Modifier.width(8.dp))
                                 Switch(
                                     checked = isShown,
+                                    colors = switchColors,
                                     onCheckedChange = { checked ->
                                         val nextHidden = hiddenButtons.toMutableSet()
                                         if (checked) nextHidden.remove(btn.id) else nextHidden.add(btn.id)
@@ -325,10 +340,16 @@ fun PlayerCustomizeDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+            ) {
+                Text("Cancel")
+            }
         },
         confirmButton = {
             TextButton(
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                 onClick = {
                     onSave(
                         initialConfig.copy(
@@ -339,7 +360,7 @@ fun PlayerCustomizeDialog(
                     )
                 },
             ) {
-                Text("Save Layout")
+                Text("Save Layout", fontWeight = FontWeight.SemiBold)
             }
         },
     )

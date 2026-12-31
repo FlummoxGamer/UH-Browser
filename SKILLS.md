@@ -25,6 +25,7 @@
 
 ## Mandatory Automatic Pre-Finish Testing, Review & Release Gate (DO NOT SKIP)
 This gate is **ALWAYS-ON AND AUTOMATIC** for EVERY task and batch—NEVER wait for the user to ask, and NEVER skip it after long multi-wave builds or context compaction:
+- **Mandatory `build -> refine -> test -> refine` Cycle**: Every multi-step feature or bug-fix batch MUST follow an iterative `build -> refine -> test -> refine` discipline—never stop at a first-pass implementation or unverified edit. After implementing changes: (1) compile and run static/unit verification, (2) refine layout, edge-case guards, error handling, and UX consistency, (3) execute focused unit/logic tests covering every changed path, and (4) refine again if any test, UI audit, or static check reveals rough edges before final sign-off.
 - **Anti-Compaction Rule**: On every multi-step task, ALWAYS include an explicit final checklist step (`Run QA, review, and release skill gate`) in `update_steps` BEFORE starting code edits, and DO NOT mark the task complete until you have executed that step fresh after the final code edit.
 - **Domain Skills Before Editing**: Before modifying code in any domain (GeckoView JS, dark mode, Compose UI, navigation/edge-to-edge, Room, permissions/intents, R8, performance), open (`view_file`) the matching 1–3 domain `SKILL.md` files from the table below and apply their rules directly.
 - **Pre-Finish Skill Gate (Run Automatically on Every Batch)**: Before claiming ANY code batch complete, explicitly open (`view_file`) and execute ALL of these skills on every modified file:

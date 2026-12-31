@@ -83,11 +83,11 @@ internal object UhMediaProbeCacheAndCheckpoints {
         }.getOrDefault(trimmed)
     }
 
-    private fun cacheKey(url: String, isPrivate: Boolean): String =
-        "${if (isPrivate) "P" else "N"}|${canonicalUrlKey(url)}"
+    private fun cacheKey(url: String, isPrivate: Boolean, engineModeId: String = "auto"): String =
+        "${if (isPrivate) "P" else "N"}|$engineModeId|${canonicalUrlKey(url)}"
 
-    fun getCachedProbe(url: String, isPrivate: Boolean): UhExtractedMedia? {
-        val key = cacheKey(url, isPrivate)
+    fun getCachedProbe(url: String, isPrivate: Boolean, engineModeId: String = "auto"): UhExtractedMedia? {
+        val key = cacheKey(url, isPrivate, engineModeId)
         val entry = probeCache[key] ?: return null
         if (System.currentTimeMillis() - entry.cachedAtMs > PROBE_CACHE_TTL_MS) {
             probeCache.remove(key)
@@ -96,7 +96,7 @@ internal object UhMediaProbeCacheAndCheckpoints {
         return entry.media
     }
 
-    fun putCachedProbe(url: String, isPrivate: Boolean, media: UhExtractedMedia) {
+    fun putCachedProbe(url: String, isPrivate: Boolean, media: UhExtractedMedia, engineModeId: String = "auto") {
         if (media.videoFormats.isEmpty() && media.audioTracks.isEmpty()) return
         if (probeCache.size >= MAX_PROBE_CACHE) {
             val now = System.currentTimeMillis()
@@ -106,14 +106,19 @@ internal object UhMediaProbeCacheAndCheckpoints {
             }
         }
         val entry = CachedProbe(media = media, cachedAtMs = System.currentTimeMillis(), isPrivate = isPrivate)
-        probeCache[cacheKey(url, isPrivate)] = entry
+        probeCache[cacheKey(url, isPrivate, engineModeId)] = entry
         if (media.pageUrl.isNotBlank() && canonicalUrlKey(media.pageUrl) != canonicalUrlKey(url)) {
-            probeCache[cacheKey(media.pageUrl, isPrivate)] = entry
+            probeCache[cacheKey(media.pageUrl, isPrivate, engineModeId)] = entry
         }
     }
 
-    fun invalidateProbe(url: String, isPrivate: Boolean) {
-        probeCache.remove(cacheKey(url, isPrivate))
+    fun invalidateProbe(url: String, isPrivate: Boolean, engineModeId: String? = null) {
+        if (engineModeId != null) {
+            probeCache.remove(cacheKey(url, isPrivate, engineModeId))
+        } else {
+            val suffix = "|${canonicalUrlKey(url)}"
+            probeCache.keys.removeIf { it.startsWith(if (isPrivate) "P|" else "N|") && it.endsWith(suffix) }
+        }
     }
 
     fun clearPrivateCaches() {

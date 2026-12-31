@@ -391,8 +391,9 @@ internal object BrowserLifecycleObservers {
                         compositor.applyNativeCover(
                             context = context,
                             selectedTab = components.store.state.selectedTab,
-                            forceCoverUntilPaint = true,
+                            forceCoverUntilPaint = false,
                         )
+                        compositor.clearCover(engineViewProvider())
                     }
                 }
                 launch {

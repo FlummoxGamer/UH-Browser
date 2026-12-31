@@ -71,7 +71,8 @@
                         pausedHosts: Array.from(shieldState.pausedHosts || []),
                         antiFingerprint: shieldState.antiFingerprint === true,
                         blockPopups: shieldState.blockPopups === true,
-                        annoyances: shieldState.annoyances !== false
+                        annoyances: shieldState.annoyances !== false,
+                        fpSessionSalt: shieldState.fpSessionSalt || ""
                     }
                 }).catch(() => {});
             }

@@ -35,6 +35,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,63 +61,6 @@ import java.util.UUID
 import mozilla.components.browser.state.state.content.DownloadState
 
 // --- Section: SharedMediaDispatchHelpers ---
-
-internal fun ensureSyntheticAudioTracksIfEmpty(
-    media: UhExtractedMedia,
-    pageUrl: String,
-): UhExtractedMedia {
-    if (media.audioTracks.isNotEmpty() || media.videoFormats.isEmpty()) return media
-    val primaryDirect = media.videoFormats.firstOrNull { it.directUrl.startsWith("http", true) } ?: return media
-    val syntheticTracks = listOf(
-        UhExtractedAudioTrack(
-            id = "nat_a_m4a",
-            label = "Original Audio • M4A",
-            directUrl = primaryDirect.directUrl,
-            ext = "m4a",
-            mime = "audio/x-uh-extract-m4a",
-            bitrateBps = 0L,
-            sizeBytes = 0L,
-            isEstimatedSize = false,
-            isDefault = true,
-            httpHeaders = primaryDirect.httpHeaders,
-            sourceEngine = "native",
-            nativeVariant = UhStreamQualityVariant(
-                id = UUID.randomUUID().toString(),
-                label = "Original Audio • M4A",
-                url = primaryDirect.directUrl,
-                kind = "audio_extract",
-                mime = "audio/x-uh-extract-m4a",
-                referer = pageUrl,
-                headers = primaryDirect.httpHeaders,
-                formatBadge = "M4A",
-            ),
-        ),
-        UhExtractedAudioTrack(
-            id = "nat_a_opus",
-            label = "Original Audio • Opus",
-            directUrl = primaryDirect.directUrl,
-            ext = "opus",
-            mime = "audio/x-uh-extract-opus",
-            bitrateBps = 0L,
-            sizeBytes = 0L,
-            isEstimatedSize = false,
-            isDefault = false,
-            httpHeaders = primaryDirect.httpHeaders,
-            sourceEngine = "native",
-            nativeVariant = UhStreamQualityVariant(
-                id = UUID.randomUUID().toString(),
-                label = "Original Audio • Opus",
-                url = primaryDirect.directUrl,
-                kind = "audio_extract",
-                mime = "audio/x-uh-extract-opus",
-                referer = pageUrl,
-                headers = primaryDirect.httpHeaders,
-                formatBadge = "Opus",
-            ),
-        ),
-    )
-    return media.copy(audioTracks = syntheticTracks)
-}
 
 internal fun sanitizeMediaFileBaseName(raw: String): String =
     raw.replace(Regex("""[\\/:*?"<>|]+"""), " ")
@@ -291,6 +236,74 @@ internal fun copyTextToClipboard(context: Context, text: String, toastMessage: S
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+internal fun EngineSwitcherRow(
+    selectedMode: UhExtractorEngineMode,
+    activeResolvedEngine: String?,
+    isLoading: Boolean,
+    onSelectMode: (UhExtractorEngineMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "ENGINE",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurfaceVariant,
+            )
+            val resolvedBadge = activeResolvedEngine?.takeIf { it.isNotBlank() }?.let {
+                UhMediaExtractorEngine.engineDisplayBadge(it)
+            }
+            if (!resolvedBadge.isNullOrBlank()) {
+                Text(
+                    text = "Active: $resolvedBadge",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            UhExtractorEngineMode.entries.forEach { mode ->
+                val isSelected = selectedMode == mode
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) scheme.primaryContainer else scheme.surfaceContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) scheme.primary.copy(alpha = 0.65f) else scheme.outlineVariant.copy(alpha = 0.45f),
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("engine_mode_${mode.id}")
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !isLoading) {
+                            if (selectedMode != mode) onSelectMode(mode)
+                        },
+                ) {
+                    Text(
+                        text = mode.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.5.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun SubtitleTracksPickerSection(
     subtitles: List<UhExtractedSubtitleTrack>,
     selectedSubIds: Set<String>,
@@ -323,6 +336,7 @@ internal fun SubtitleTracksPickerSection(
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.primary,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(6.dp))
                     .clickable { expanded = !expanded }
                     .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -356,7 +370,10 @@ internal fun SelectableModeTab(label: String, selected: Boolean, modifier: Modif
         shape = RoundedCornerShape(9.dp),
         color = if (selected) scheme.surfaceContainerHigh else Color.Transparent,
         tonalElevation = if (selected) 2.dp else 0.dp,
-        modifier = modifier.clip(RoundedCornerShape(9.dp)).clickable(onClick = onClick),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(
@@ -378,7 +395,10 @@ internal fun SmallChoiceChip(label: String, selected: Boolean, onClick: () -> Un
         shape = RoundedCornerShape(10.dp),
         color = if (selected) scheme.primaryContainer else scheme.surfaceContainer,
         border = BorderStroke(1.dp, if (selected) scheme.primary.copy(alpha = 0.6f) else scheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
     ) {
         Text(
             text = label,
@@ -649,7 +669,6 @@ internal fun RecentScansBottomSheet(
                                 if (!multiSelect) {
                                     IconButton(
                                         onClick = { copyTextToClipboard(context, rec.inputUrl, "Link copied") },
-                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
                                             painter = uhIconPainter(UhIconId.UH_IC_COPY_24),
@@ -660,7 +679,6 @@ internal fun RecentScansBottomSheet(
                                     }
                                     IconButton(
                                         onClick = { onRescanRecord(rec) },
-                                        modifier = Modifier.size(34.dp),
                                     ) {
                                         Icon(
                                             painter = uhIconPainter(UhIconId.UH_IC_RETRY_24),

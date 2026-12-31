@@ -192,4 +192,85 @@ class UhDownloaderSelectionTest {
         val topCodes = codes.take(10)
         assertTrue(topCodes.containsAll(listOf("auto", "en", "es", "hi", "ja")))
     }
+
+    @Test
+    fun resolveOutputContainerExt_switchesAutoToMkvWhenSubtitleSelected() {
+        val mp4Video = fmt("1080", 1080, ext = "mp4")
+        val a1 = audio("a1", lang = "en")
+        val s1 = sub("s1", "en")
+
+        val autoWithSub = UhMediaSelectionHelpers.resolveOutputContainerExt(
+            chosenFormat = mp4Video,
+            selectedAudios = listOf(a1),
+            selectedSubtitles = listOf(s1),
+            prefs = UhDownloaderSettingsSnapshot(defaultContainer = "auto"),
+        )
+        assertEquals("mkv", autoWithSub)
+    }
+
+    @Test
+    fun convertSubtitleTextToSrt_parsesWebVttSrv3Srv1AndTtml() {
+        val vtt = """
+            WEBVTT
+            Kind: captions
+            Language: en
+
+            STYLE
+            ::cue { color: white; }
+
+            NOTE comment block
+
+            00:05.120 --> 00:08.500 align:start
+            Hello <b>world</b> &amp; friends!
+        """.trimIndent()
+        val vttSrt = UhMediaMuxHelper.convertSubtitleTextToSrt(vtt, "vtt")
+        assertTrue(vttSrt.contains("1\n00:00:05,120 --> 00:00:08,500\nHello world & friends!"))
+
+        val srv3 = """
+            <?xml version="1.0" encoding="utf-8" ?>
+            <timedtext format="3"><body>
+            <p t="1200" d="2500"><s>First</s> <s>line&#39;s</s> text</p>
+            </body></timedtext>
+        """.trimIndent()
+        val srv3Srt = UhMediaMuxHelper.convertSubtitleTextToSrt(srv3, "srv3")
+        assertTrue(srv3Srt.contains("1\n00:00:01,200 --> 00:00:03,700\nFirst line's text"))
+
+        val srv1 = """
+            <transcript><text start="4.5" dur="1.5">Line &quot;A&quot;</text></transcript>
+        """.trimIndent()
+        val srv1Srt = UhMediaMuxHelper.convertSubtitleTextToSrt(srv1, "xml")
+        assertTrue(srv1Srt.contains("1\n00:00:04,500 --> 00:00:06,000\nLine \"A\""))
+
+        val ttml = """
+            <tt><body><div><p begin="00:01:02.100" end="00:01:05.600">TTML cue</p></div></body></tt>
+        """.trimIndent()
+        val ttmlSrt = UhMediaMuxHelper.convertSubtitleTextToSrt(ttml, "ttml")
+        assertTrue(ttmlSrt.contains("1\n00:01:02,100 --> 00:01:05,600\nTTML cue"))
+    }
+
+    @Test
+    fun normalizeYouTubeUrlForBeta_canonicalizesMobileMixShortsLiveAndShortLinks() {
+        assertEquals(
+            "https://www.youtube.com/watch?v=zQGQLEE1nQs",
+            UhMediaExtractorParsers.normalizeYouTubeUrlForBeta(
+                "https://m.youtube.com/watch?v=zQGQLEE1nQs&list=RDMMzQGQLEE1nQs&start_radio=1",
+            ),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc123XYZ",
+            UhMediaExtractorParsers.normalizeYouTubeUrlForBeta("https://www.youtube.com/shorts/abc123XYZ?feature=share"),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=live99",
+            UhMediaExtractorParsers.normalizeYouTubeUrlForBeta("https://youtu.be/live99?t=12"),
+        )
+    }
+
+    @Test
+    fun formatRealSizeLabel_andEngineModes_areConsistent() {
+        assertEquals("Unknown size", UhMediaSelectionHelpers.formatRealSizeLabel(0L))
+        assertEquals("12.0 MB", UhMediaSelectionHelpers.formatRealSizeLabel(12L * 1024L * 1024L))
+        assertEquals("~12.0 MB", UhMediaSelectionHelpers.formatRealSizeLabel(12L * 1024L * 1024L, isEstimated = true))
+        assertEquals(listOf("auto", "alpha", "beta", "stream"), UhExtractorEngineMode.entries.map { it.id })
+    }
 }

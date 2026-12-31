@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -22,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,8 +44,8 @@ internal fun SpeedToolSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("CURRENT SPEED", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text(UhPlayerMathHelper.formatSpeed(playbackSpeed), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("CURRENT SPEED", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(UhPlayerMathHelper.formatSpeed(playbackSpeed), color = MaterialTheme.colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(6.dp))
         Slider(
@@ -63,7 +63,7 @@ internal fun SpeedToolSheet(
             MonochromeActionChip(label = "+0.05x") { onSetSpeed((playbackSpeed + 0.05f).coerceIn(0.25f, 4.0f)) }
         }
         Spacer(Modifier.height(14.dp))
-        Text("PRESETS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text("PRESETS", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f).forEach { sp ->
@@ -129,8 +129,8 @@ private fun AudioBoostAndEnhancementSection(
 ) {
     if (audioBoostEnabled) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("SPEAKER-SAFE VOLUME BOOST", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text("$audioBoostPercent%", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("SPEAKER-SAFE VOLUME BOOST", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("$audioBoostPercent%", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
         Slider(
             value = audioBoostPercent.toFloat(),
@@ -178,7 +178,7 @@ private fun EqualizerControlsSection(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text("5-BAND EQUALIZER", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text("5-BAND EQUALIZER", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Switch(
             checked = eqEnabled,
             onCheckedChange = onToggleEqEnabled,
@@ -202,7 +202,7 @@ private fun EqualizerControlsSection(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(band.label, color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp, modifier = Modifier.width(48.dp))
+            Text(band.label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.width(48.dp))
             Slider(
                 value = band.levelMb.toFloat(),
                 onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
@@ -210,7 +210,7 @@ private fun EqualizerControlsSection(
                 modifier = Modifier.weight(1f),
                 colors = monochromeSliderColors(),
             )
-            Text(dbText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(44.dp))
+            Text(dbText, color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(44.dp))
         }
     }
 }
@@ -228,8 +228,8 @@ private fun MonochromeToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp)
+            Text(title, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
         }
         Switch(
             checked = checked,
@@ -241,10 +241,11 @@ private fun MonochromeToggleRow(
 
 @Composable
 private fun monochromeSwitchColors() = SwitchDefaults.colors(
-    checkedThumbColor = Color.Black,
-    checkedTrackColor = Color.White,
-    uncheckedThumbColor = Color.White,
-    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
 )
 
 @Composable
@@ -265,13 +266,13 @@ private fun AudioSyncControlsSection(
     onSetAudioDelayMs: (Long) -> Unit,
 ) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("AUDIO SYNC OFFSET", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Text(UhPlayerMathHelper.formatDelayMs(audioDelayMs), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text("AUDIO SYNC OFFSET", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(UhPlayerMathHelper.formatDelayMs(audioDelayMs), color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
     Spacer(Modifier.height(4.dp))
     Text(
         text = "Delay or advance sound if voices drift out of sync with the video.",
-        color = Color.White.copy(alpha = 0.64f),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 11.sp,
     )
     Spacer(Modifier.height(6.dp))
@@ -342,12 +343,12 @@ internal fun TracksAndSubtitlesSheet(
 
         when (selectedTab) {
             0 -> {
-                Text("AUDIO TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("AUDIO TRACKS", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 if (audioTracks.isEmpty()) {
                     Text(
                         text = "Default audio track",
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
@@ -390,7 +391,7 @@ internal fun TracksAndSubtitlesSheet(
             }
 
             2 -> {
-                Text("SUBTITLE TRACKS", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("SUBTITLE TRACKS", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MonochromeActionChip(label = "Load .srt / .vtt") { onDismiss(); onLoadLocalSubtitle() }
@@ -400,7 +401,7 @@ internal fun TracksAndSubtitlesSheet(
                 }
                 if (subtitleConfig.localLabel.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    Text("Active file: ${subtitleConfig.localLabel}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Active file: ${subtitleConfig.localLabel}", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
                 Spacer(Modifier.height(6.dp))
                 PickerChoiceRow(
@@ -420,13 +421,13 @@ internal fun TracksAndSubtitlesSheet(
 
             3 -> {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("SUBTITLE SYNC", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text(UhPlayerMathHelper.formatOffsetSeconds(subtitleConfig.offsetMs), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("SUBTITLE SYNC", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(UhPlayerMathHelper.formatOffsetSeconds(subtitleConfig.offsetMs), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "Applies live to both embedded and local subtitle tracks.",
-                    color = Color.White.copy(alpha = 0.62f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                 )
                 Slider(
@@ -457,8 +458,8 @@ internal fun TracksAndSubtitlesSheet(
 
                 Spacer(Modifier.height(14.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("FONT SIZE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${subtitleConfig.fontScalePercent}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("FONT SIZE", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${subtitleConfig.fontScalePercent}%", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Slider(
                     value = subtitleConfig.fontScalePercent.toFloat(),
@@ -468,7 +469,7 @@ internal fun TracksAndSubtitlesSheet(
                 )
 
                 Spacer(Modifier.height(8.dp))
-                Text("TEXT COLOR", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("TEXT COLOR", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("white" to "White", "yellow" to "Yellow", "cyan" to "Cyan", "green" to "Green").forEach { (id, lbl) ->
@@ -479,7 +480,7 @@ internal fun TracksAndSubtitlesSheet(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                Text("BACKGROUND STYLE", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("BACKGROUND STYLE", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("none" to "None", "shadow" to "Shadow", "pill" to "Soft Pill", "solid" to "Solid").forEach { (id, lbl) ->
@@ -491,8 +492,8 @@ internal fun TracksAndSubtitlesSheet(
 
                 Spacer(Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("BOTTOM POSITION", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text("${subtitleConfig.bottomOffsetPercent}%", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("BOTTOM POSITION", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${subtitleConfig.bottomOffsetPercent}%", color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Slider(
                     value = subtitleConfig.bottomOffsetPercent.toFloat(),
@@ -521,7 +522,7 @@ internal fun JumpToTimeSheet(
     PlayerPickerModal(title = "Jump to Time", onDismiss = onDismiss) {
         Text(
             text = "Duration: ${formatPlayerTime(durationMs)}",
-            color = Color.White.copy(alpha = 0.68f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
         )
         Spacer(Modifier.height(12.dp))
@@ -531,9 +532,9 @@ internal fun JumpToTimeSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TimeStepperColumn(label = "HR", value = hours, onDec = { hours = (hours - 1).coerceAtLeast(0) }, onInc = { hours = (hours + 1).coerceAtMost(maxHours) })
-            Text(":", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(":", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             TimeStepperColumn(label = "MIN", value = minutes, onDec = { minutes = if (minutes > 0) minutes - 1 else 59 }, onInc = { minutes = (minutes + 1) % 60 })
-            Text(":", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(":", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             TimeStepperColumn(label = "SEC", value = seconds, onDec = { seconds = if (seconds > 0) seconds - 1 else 59 }, onInc = { seconds = (seconds + 1) % 60 })
         }
         Spacer(Modifier.height(14.dp))
@@ -555,9 +556,9 @@ internal fun JumpToTimeSheet(
 @Composable
 private fun TimeStepperColumn(label: String, value: Int, onDec: () -> Unit, onInc: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, color = Color.White.copy(alpha = 0.6f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         MonochromeActionChip(label = "+", onClick = onInc)
-        Text(String.format(java.util.Locale.US, "%02d", value), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(String.format(java.util.Locale.US, "%02d", value), color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         MonochromeActionChip(label = "-", onClick = onDec)
     }
 }
@@ -574,7 +575,7 @@ internal fun AbLoopSheet(
     PlayerPickerModal(title = "A-B Repeat Loop", onDismiss = onDismiss) {
         Text(
             text = "Loop any section repeatedly between Point A and Point B.",
-            color = Color.White.copy(alpha = 0.7f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
         )
         Spacer(Modifier.height(12.dp))
@@ -606,8 +607,8 @@ internal fun ZoomAndAspectSheet(
 ) {
     PlayerPickerModal(title = "Zoom & Aspect Ratio", onDismiss = onDismiss) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("FRAME ZOOM (OR PINCH VIDEO)", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text(UhPlayerMathHelper.formatZoomScale(zoomScale), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("FRAME ZOOM (OR PINCH VIDEO)", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(UhPlayerMathHelper.formatZoomScale(zoomScale), color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Slider(
@@ -623,7 +624,7 @@ internal fun ZoomAndAspectSheet(
             }
         }
         Spacer(Modifier.height(12.dp))
-        Text("ASPECT RATIO", color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text("ASPECT RATIO", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         listOf("fit" to "Fit (Original)", "fill" to "Fill (Crop)", "stretch" to "Stretch").forEach { (id, lbl) ->
             PickerChoiceRow(label = lbl, selected = aspectMode == id, onClick = { onSetAspectMode(id) })
@@ -654,7 +655,7 @@ internal fun QualityPickerSheet(
     PlayerPickerModal(title = "Video Quality", onDismiss = onDismiss) {
         PickerChoiceRow(label = "Auto (Adaptive)", selected = isAutoQuality, onClick = { onSelectQuality(null); onDismiss() })
         if (qualities.isEmpty()) {
-            Text("Single quality source", color = Color.White.copy(alpha = 0.65f), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            Text("Single quality source", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
         } else {
             qualities.forEach { q ->
                 PickerChoiceRow(label = q.label, selected = !isAutoQuality && q.selected, onClick = { onSelectQuality(q); onDismiss() })
@@ -665,7 +666,7 @@ internal fun QualityPickerSheet(
 
 @Composable
 private fun monochromeSliderColors() = SliderDefaults.colors(
-    thumbColor = Color.White,
-    activeTrackColor = Color.White,
-    inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+    thumbColor = MaterialTheme.colorScheme.primary,
+    activeTrackColor = MaterialTheme.colorScheme.primary,
+    inactiveTrackColor = MaterialTheme.colorScheme.outline,
 )

@@ -33,9 +33,20 @@
     }
 
     const SAFE_SEARCH_SOURCE_BASES = new Set([
-        "brave.com", "google.com", "bing.com", "duckduckgo.com", "yahoo.com",
-        "startpage.com", "kagi.com", "ecosia.org", "qwant.com", "mojeek.com"
+        "google.com", "bing.com", "duckduckgo.com", "yahoo.com",
+        "startpage.com", "kagi.com", "ecosia.org", "qwant.com", "mojeek.com",
+        "perplexity.ai", "you.com", "baidu.com", "dogpile.com", "ask.com",
+        "swisscows.com", "metager.org", "presearch.com", "yep.com"
     ]);
+
+    function isSearchSourceHost(host, base) {
+        if (!base) return false;
+        if (SAFE_SEARCH_SOURCE_BASES.has(base)) return true;
+        const h = String(host || "").toLowerCase();
+        if (base.startsWith("google.") || base.startsWith("yandex.") || base.startsWith("yahoo.")) return true;
+        if (h.startsWith("search.") || h.includes(".searx") || base.startsWith("searx")) return true;
+        return false;
+    }
 
     function isMainFrameAdRedirect(urlStr, sourceHost, opts) {
         if (!urlStr || (!urlStr.startsWith("http://") && !urlStr.startsWith("https://"))) return false;
@@ -45,7 +56,7 @@
 
         const targetBase = B.getRegistrableBase(reqHost);
         const sourceBase = sourceHost ? B.getRegistrableBase(sourceHost) : "";
-        if (sourceBase && SAFE_SEARCH_SOURCE_BASES.has(sourceBase)) {
+        if (isSearchSourceHost(sourceHost, sourceBase)) {
             return false;
         }
         const isThirdParty = !sourceBase || targetBase !== sourceBase;

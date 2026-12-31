@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -388,22 +389,22 @@ internal fun NativePlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black)
+                        .background(MaterialTheme.colorScheme.background)
                         .padding(horizontal = 32.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF1A1A1F),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.size(96.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.UH_IC_FILE_AUDIO_24),
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(42.dp),
                             )
                         }
@@ -411,7 +412,7 @@ internal fun NativePlayerScreen(
                     Spacer(modifier = Modifier.height(18.dp))
                     Text(
                         text = title,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
@@ -421,7 +422,7 @@ internal fun NativePlayerScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (isBuffering) "Buffering audio…" else if (isPlaying) "Audio Playback" else "Paused",
-                        color = Color.White.copy(alpha = 0.62f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
                 }

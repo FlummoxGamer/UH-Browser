@@ -393,12 +393,13 @@
             });
         } catch (_e) {}
 
-        // Safe multi-signal ad handler: clicks skip buttons, temporarily mutes/speeds confirmed ads,
-        // and restores user mute & playbackRate immediately once the ad ends (zero duration-seek errors).
+        // Zero-polling event-driven ad handler: responds immediately to player class mutations & media events,
+        // clicks skip buttons, temporarily mutes/speeds confirmed ads, and restores mute/rate as soon as the ad ends.
         try {
             let savedMuteState = null;
             let savedRateState = null;
             let activeAdMuteApplied = false;
+            let activeAdTimeout = 0;
 
             const isConfirmedAdPlaying = (player) => {
                 if (!player || !player.classList || !player.classList.contains("ad-showing")) return false;
@@ -409,6 +410,10 @@
             };
 
             const restoreAfterAd = (video) => {
+                if (activeAdTimeout) {
+                    clearTimeout(activeAdTimeout);
+                    activeAdTimeout = 0;
+                }
                 if (!activeAdMuteApplied) return;
                 activeAdMuteApplied = false;
                 if (video) {
@@ -423,14 +428,14 @@
                 savedRateState = null;
             };
 
-            setInterval(() => {
+            const evaluatePlayerAdState = () => {
                 const player = document.querySelector(".html5-video-player");
                 const video = player ? player.querySelector("video") : null;
                 if (!isConfirmedAdPlaying(player)) {
                     restoreAfterAd(video);
                     return;
                 }
-                const skipBtn = document.querySelector(
+                const skipBtn = player.querySelector(
                     ".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytm-ad-skip-button, button[class*='skip-ad']"
                 );
                 if (skipBtn && skipBtn.offsetParent !== null) {
@@ -449,7 +454,53 @@
                         }
                     } catch (_e) {}
                 }
-            }, 300);
+                if (!activeAdTimeout) {
+                    activeAdTimeout = setTimeout(() => {
+                        activeAdTimeout = 0;
+                        evaluatePlayerAdState();
+                    }, 220);
+                }
+            };
+
+            let observedPlayer = null;
+            const playerObserver = new MutationObserver(() => evaluatePlayerAdState());
+            const attachPlayerObserver = () => {
+                const player = document.querySelector(".html5-video-player");
+                if (player && player !== observedPlayer) {
+                    observedPlayer = player;
+                    playerObserver.disconnect();
+                    playerObserver.observe(player, {
+                        attributes: true,
+                        attributeFilter: ["class"],
+                        childList: true,
+                        subtree: true
+                    });
+                    evaluatePlayerAdState();
+                }
+                return Boolean(player);
+            };
+
+            if (!attachPlayerObserver() && document.documentElement) {
+                const bootObserver = new MutationObserver(() => {
+                    if (attachPlayerObserver()) {
+                        bootObserver.disconnect();
+                    }
+                });
+                bootObserver.observe(document.documentElement, { childList: true, subtree: true });
+            }
+
+            const onVideoLifecycle = (ev) => {
+                const t = ev && ev.target;
+                if (t && t.tagName === "VIDEO") {
+                    if (!observedPlayer) attachPlayerObserver();
+                    evaluatePlayerAdState();
+                }
+            };
+            document.addEventListener("loadedmetadata", onVideoLifecycle, true);
+            document.addEventListener("playing", onVideoLifecycle, true);
+            document.addEventListener("play", onVideoLifecycle, true);
+            document.addEventListener("durationchange", onVideoLifecycle, true);
+            document.addEventListener("emptied", onVideoLifecycle, true);
         } catch (_e) {}
     }
 

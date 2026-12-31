@@ -108,11 +108,17 @@ object UhDohConfig {
         DohProvider.CLOUDFLARE,
         DohProvider.QUAD9,
         DohProvider.GOOGLE,
+        DohProvider.ADGUARD,
+        DohProvider.OPENDNS,
     )
 
     private val failoverIndex = AtomicInteger(0)
     private val lastFailoverAtMs = AtomicLong(0L)
-    private const val FAILOVER_COOLDOWN_MS = 4_000L
+    @Volatile
+    private var overrideProvider: DohProvider? = null
+    @Volatile
+    private var sessionOsFallbackActive: Boolean = false
+    private const val FAILOVER_COOLDOWN_MS = 2_500L
 
     fun isValidCustomDohUrl(raw: String): Boolean {
         val trimmed = raw.trim()
@@ -134,11 +140,42 @@ object UhDohConfig {
     fun resetFailover() {
         failoverIndex.set(0)
         lastFailoverAtMs.set(0L)
+        overrideProvider = null
+        sessionOsFallbackActive = false
     }
 
     /**
-     * Advances to the next healthy secondary DoH resolver instead of falling back
-     * to plaintext ISP DNS when a primary DoH endpoint is blocked or degraded.
+     * Switches directly to a verified reachable DoH provider (or temporarily yields to OS DNS
+     * when every encrypted resolver is unreachable on the active network) and reapplies engine config.
+     */
+    fun switchToVerifiedProvider(
+        ctx: Context,
+        provider: DohProvider,
+        onApplied: (() -> Unit)? = null,
+    ): Boolean {
+        val appCtx = ctx.applicationContext
+        if (VpnNetworkMonitor.isVpnOrPrivateDnsActive(appCtx)) return false
+        val now = System.currentTimeMillis()
+        val prev = lastFailoverAtMs.get()
+        if (now - prev < FAILOVER_COOLDOWN_MS) return false
+        if (!lastFailoverAtMs.compareAndSet(prev, now)) return false
+
+        if (provider == DohProvider.OFF) {
+            sessionOsFallbackActive = true
+            overrideProvider = null
+            UHLog.i("dns", "DoH unavailable on network -> yielding session to OS DNS")
+        } else {
+            sessionOsFallbackActive = false
+            overrideProvider = provider
+            UHLog.i("dns", "DoH verified failover -> ${provider.label} (${provider.dohUrl})")
+        }
+        UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
+        return true
+    }
+
+    /**
+     * Advances to the next healthy secondary DoH resolver instead of bouncing or leaking
+     * when a primary DoH endpoint is blocked or degraded.
      */
     fun advanceFailover(ctx: Context, onApplied: (() -> Unit)? = null): Boolean {
         val appCtx = ctx.applicationContext
@@ -153,11 +190,23 @@ object UhDohConfig {
         )
         val candidates = FAILOVER_CHAIN.filter { it != configured }
         val currentStep = failoverIndex.get()
-        if (currentStep >= candidates.size) return false
+        if (currentStep >= candidates.size) {
+            if (!sessionOsFallbackActive) {
+                if (!lastFailoverAtMs.compareAndSet(prev, now)) return false
+                sessionOsFallbackActive = true
+                overrideProvider = null
+                UHLog.i("dns", "All DoH fallbacks exhausted -> yielding session to OS DNS")
+                UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
+                return true
+            }
+            return false
+        }
         if (!lastFailoverAtMs.compareAndSet(prev, now)) return false
 
         val nextStep = failoverIndex.incrementAndGet()
         val fallback = pickFailoverProvider(appCtx, nextStep) ?: return false
+        sessionOsFallbackActive = false
+        overrideProvider = fallback
         UHLog.i("dns", "DoH auto-failover -> ${fallback.label} (${fallback.dohUrl})")
         UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
         return true
@@ -168,6 +217,15 @@ object UhDohConfig {
 
         // Yield cleanly to active VPN tunnels or Android system Private DNS
         if (VpnNetworkMonitor.isVpnOrPrivateDnsActive(appCtx)) {
+            return ResolvedDohConfig(
+                mode = Engine.DohSettingsMode.OFF,
+                url = "",
+                bootstrapIp = "",
+                provider = DohProvider.OFF,
+            )
+        }
+
+        if (sessionOsFallbackActive) {
             return ResolvedDohConfig(
                 mode = Engine.DohSettingsMode.OFF,
                 url = "",
@@ -191,6 +249,17 @@ object UhDohConfig {
                 bootstrapIp = "",
                 provider = DohProvider.OFF,
             )
+        }
+
+        overrideProvider?.let { direct ->
+            if (direct != DohProvider.OFF && direct != DohProvider.CUSTOM) {
+                return ResolvedDohConfig(
+                    mode = Engine.DohSettingsMode.INCREASED,
+                    url = direct.dohUrl,
+                    bootstrapIp = direct.bootstrapIp,
+                    provider = direct,
+                )
+            }
         }
 
         val step = failoverIndex.get()

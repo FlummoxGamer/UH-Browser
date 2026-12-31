@@ -8,6 +8,17 @@ internal const val AUDIO_MODE_ALL_MKV = "__all_mkv__"
 internal const val ENGINE_TIER_ALPHA = "alpha"
 internal const val ENGINE_TIER_BETA = "beta"
 internal const val ENGINE_TIER_GAMMA = "gamma"
+internal const val ENGINE_TIER_STREAM = "native"
+
+internal enum class UhExtractorEngineMode(
+    val id: String,
+    val label: String,
+) {
+    AUTO("auto", "Auto"),
+    ALPHA("alpha", "Alpha"),
+    BETA("beta", "Beta"),
+    STREAM("stream", "Stream"),
+}
 
 internal const val SUB_MODE_ALL = "all"
 internal const val SUB_MODE_PREFERRED = "preferred"
@@ -204,16 +215,16 @@ internal object UhMediaSelectionHelpers {
         if (multiTrack) return "mkv"
 
         val prefContainer = UhDownloaderPrefs.normalizeContainer(prefs.defaultContainer)
-        val hasSingleSub = selectedSubtitles.size == 1
+        val hasAnySub = selectedSubtitles.isNotEmpty()
         val srcExt = chosenFormat?.ext?.lowercase(Locale.ROOT) ?: "mp4"
         val audioExt = selectedAudios.firstOrNull()?.ext?.lowercase(Locale.ROOT).orEmpty()
 
         return when (prefContainer) {
             "mkv" -> "mkv"
-            "webm" -> if (hasSingleSub || audioExt == "m4a" || srcExt == "mp4") "mkv" else "webm"
+            "webm" -> if (hasAnySub || audioExt == "m4a" || srcExt == "mp4") "mkv" else "webm"
             "mp4" -> if (srcExt == "webm" && audioExt == "opus") "mkv" else "mp4"
             else -> {
-                if (srcExt == "mkv" || (srcExt == "webm" && (audioExt == "m4a" || hasSingleSub))) {
+                if (srcExt == "mkv" || hasAnySub || (srcExt == "webm" && audioExt == "m4a")) {
                     "mkv"
                 } else if (srcExt == "webm") {
                     "webm"

@@ -169,19 +169,25 @@
                     let hasDnt = false;
                     let hasGpc = false;
                     const reqBase = reqHost ? B.getRegistrableBase(reqHost) : "";
+                    const isChallengeContext =
+                        B.isCaptchaOrChallengeUrl(reqUrlStr, reqHost) ||
+                        (details.documentUrl && B.isCaptchaOrChallengeUrl(details.documentUrl, "")) ||
+                        (details.originUrl && B.isCaptchaOrChallengeUrl(details.originUrl, ""));
+                    const isSearchFlow = details.type === "main_frame" && isSearchRedirectFlow(reqUrlStr, reqHost, tabUrl);
 
                     for (let i = 0; i < rawHeaders.length; i++) {
                         const h = rawHeaders[i];
                         const lname = h.name.toLowerCase();
 
-                        // Strip client hint and WebView headers
-                        if (fpActive && CLIENT_HINT_HEADERS_TO_STRIP.has(lname)) {
+                        // Strip client hint and WebView headers unless inside an exempt verification challenge frame
+                        if (fpActive && !isChallengeContext && CLIENT_HINT_HEADERS_TO_STRIP.has(lname)) {
                             modified = true;
                             continue;
                         }
 
-                        // Synchronized per-domain crowd User-Agent (matches navigator.userAgent & Workers 100%)
-                        if (lname === "user-agent" && fpActive && h.value) {
+                        // Synchronized per-domain crowd User-Agent (matches navigator.userAgent & Workers 100%;
+                        // skip on challenge frames so HTTP headers stay aligned with unpatched frame JS).
+                        if (lname === "user-agent" && fpActive && !isChallengeContext && h.value) {
                             const cleanedUa = B.sanitizeUserAgent(h.value, topSiteBase, shieldState.fpSessionSalt);
                             if (cleanedUa && cleanedUa !== h.value) {
                                 headers.push({ name: h.name, value: cleanedUa });
@@ -201,7 +207,7 @@
 
                         // Trim cross-site Referer to origin only (matching XOriginTrimmingPolicy = 2) rather than
                         // deleting it outright, preventing anti-bot challenges triggered by missing Referer headers.
-                        if (lname === "referer" && (fpActive || shieldState.refererTrim) && reqBase && h.value) {
+                        if (lname === "referer" && (fpActive || shieldState.refererTrim) && !isChallengeContext && !isSearchFlow && reqBase && h.value) {
                             try {
                                 const refUrl = new URL(h.value);
                                 const refHost = refUrl.hostname.toLowerCase().replace(/^www\./, "");

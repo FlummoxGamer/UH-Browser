@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -318,58 +320,80 @@ private fun PlayerToolsGridContent(
         ),
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val tileBgInactive = MaterialTheme.colorScheme.surfaceVariant
+    val tileBgActive = MaterialTheme.colorScheme.primary
+    val tileFgInactive = MaterialTheme.colorScheme.onSurface
+    val tileFgActive = MaterialTheme.colorScheme.onPrimary
+    val tileBorderInactive = MaterialTheme.colorScheme.outline
+
+    Column(
+        modifier = Modifier.testTag("player_tools_grid"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         tiles.chunked(3).forEach { rowTiles ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowTiles.forEach { tile ->
+                    val fg = if (tile.active) tileFgActive else tileFgInactive
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (tile.active) Color.White else Color.White.copy(alpha = 0.08f),
+                        color = if (tile.active) tileBgActive else tileBgInactive,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (tile.active) Color.White else Color.White.copy(alpha = 0.14f),
+                            color = if (tile.active) tileBgActive else tileBorderInactive,
                         ),
                         modifier = Modifier
                             .weight(1f)
+                            .height(86.dp)
+                            .testTag("player_tool_tile_${tile.label.lowercase().replace(' ', '_')}")
                             .clip(RoundedCornerShape(14.dp))
                             .clickable(onClick = tile.onClick),
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp, vertical = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.Center,
                         ) {
                             Icon(
                                 painter = uhIconPainter(tile.iconId),
                                 contentDescription = tile.label,
-                                tint = if (tile.active) Color.Black else Color.White,
+                                tint = fg,
                                 modifier = Modifier.size(21.dp),
                             )
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 text = tile.label,
-                                color = if (tile.active) Color.Black else Color.White,
+                                color = fg,
                                 fontSize = 11.sp,
                                 fontWeight = if (tile.active) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
                             )
-                            if (tile.badge.isNotEmpty()) {
-                                Text(
-                                    text = tile.badge,
-                                    color = if (tile.active) Color.Black.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.65f),
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                )
+                            Spacer(Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier.height(14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (tile.badge.isNotEmpty()) {
+                                    Text(
+                                        text = tile.badge,
+                                        color = fg.copy(alpha = 0.72f),
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 repeat(3 - rowTiles.size) {
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f).height(86.dp))
                 }
             }
         }
@@ -502,8 +526,11 @@ internal fun MonochromeActionChip(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (active) Color.White else Color(0x99000000),
-        border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.22f)),
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(
+            1.dp,
+            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        ),
         modifier = Modifier
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
@@ -512,7 +539,7 @@ internal fun MonochromeActionChip(
         Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
             Text(
                 text = label,
-                color = if (active) Color.Black else Color.White,
+                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                 fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             )
@@ -585,14 +612,15 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
+            .background(Color.Black.copy(alpha = 0.56f))
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = Color(0xF2121212),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth(0.88f)
                 .heightIn(max = 540.dp)
@@ -604,7 +632,12 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
                     .padding(18.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(
+                    text = title,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
                 Spacer(Modifier.height(12.dp))
                 content()
             }
@@ -624,7 +657,7 @@ internal fun PickerChoiceRow(
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -632,14 +665,14 @@ internal fun PickerChoiceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
-                color = if (selected) Color.White else Color.White.copy(alpha = 0.86f),
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 fontSize = 13.sp,
             )
             if (subtitle.isNotBlank()) {
                 Text(
                     text = subtitle,
-                    color = Color.White.copy(alpha = 0.56f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -647,7 +680,12 @@ internal fun PickerChoiceRow(
             }
         }
         if (selected) {
-            Icon(uhIconPainter(UhIconId.UH_IC_CHECK_24), contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(
+                uhIconPainter(UhIconId.UH_IC_CHECK_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

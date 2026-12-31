@@ -76,7 +76,19 @@ object HomeIntentRouter {
         }
     }
 
-    fun suppressAutoPipForContext(context: Context?, durationMs: Long = 4_500L) {
+    @Volatile
+    internal var globalPipSuppressedUntilElapsedMs: Long = 0L
+        private set
+
+    fun clearGlobalPipSuppression() {
+        globalPipSuppressedUntilElapsedMs = 0L
+    }
+
+    fun suppressAutoPipForContext(context: Context?, durationMs: Long = 8_000L) {
+        val targetUntil = SystemClock.elapsedRealtime() + durationMs.coerceAtLeast(1_500L)
+        if (targetUntil > globalPipSuppressedUntilElapsedMs) {
+            globalPipSuppressedUntilElapsedMs = targetUntil
+        }
         var current = context
         var hops = 0
         while (current is ContextWrapper && hops < 8) {
@@ -323,9 +335,12 @@ class HomePipController(
         }
     }
 
-    private fun isPipSuppressed(): Boolean = SystemClock.elapsedRealtime() < pipSuppressedUntilElapsedMs
+    private fun isPipSuppressed(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        return now < maxOf(pipSuppressedUntilElapsedMs, HomeIntentRouter.globalPipSuppressedUntilElapsedMs)
+    }
 
-    fun suppressAutoPipTemporarily(durationMs: Long = 4_500L) {
+    fun suppressAutoPipTemporarily(durationMs: Long = 8_000L) {
         pipSuppressedUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
         autoEnterArmed = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isInPipMode && !isTransitioningPip) {
@@ -346,6 +361,7 @@ class HomePipController(
 
     fun clearTemporaryPipSuppression() {
         pipSuppressedUntilElapsedMs = 0L
+        HomeIntentRouter.clearGlobalPipSuppression()
     }
 
     fun isTransitioning(): Boolean = isTransitioningPip

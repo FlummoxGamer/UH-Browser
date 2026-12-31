@@ -26,6 +26,19 @@
 
     B.ensureNativePort();
 
+    try {
+        if (api.storage && api.storage.local && api.storage.local.get) {
+            api.storage.local.get("__uh_privacy_ext_cfg").then((res) => {
+                const cached = res && res.__uh_privacy_ext_cfg;
+                if (cached && typeof cached === "object" && cached.fpSessionSalt) {
+                    if (!B.shieldState.fpSessionSalt) {
+                        B.shieldState.fpSessionSalt = String(cached.fpSessionSalt);
+                    }
+                }
+            }).catch(() => {});
+        }
+    } catch (_e) {}
+
     api.runtime.sendNativeMessage("uhApp", { type: "GET_PRIVACY_RUNTIME" })
         .then((cfg) => { if (cfg) B.applySettingsObject(cfg); })
         .catch(() => {});

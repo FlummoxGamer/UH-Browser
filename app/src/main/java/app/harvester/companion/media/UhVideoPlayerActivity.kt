@@ -64,7 +64,7 @@ import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.core.network.UhHttpClient
-import app.harvester.companion.theme.UHTheme
+import app.harvester.companion.theme.UhPlayerMonochromeTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -219,8 +219,8 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         val boostEnabled = SettingsPrefs.getBool(this, SettingsPrefs.K_VIDEO_AUDIO_BOOST_ENABLED, true)
 
         setContent {
-            UHTheme {
-                val activePlayer = playerState.value ?: return@UHTheme
+            UhPlayerMonochromeTheme {
+                val activePlayer = playerState.value ?: return@UhPlayerMonochromeTheme
                 NativePlayerScreen(
                     player = activePlayer,
                     title = titleState.value,
