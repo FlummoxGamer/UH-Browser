@@ -190,6 +190,9 @@ object UhIconId {
     const val UH_IC_VIDEO_SUBTITLE_24 = -1171
     const val UH_IC_CHEVRON_DOWN_24 = -1172
     const val UH_IC_SYSTEM_INSTALL_24 = -1173
+    const val UH_IC_OCR_TEXT_24 = -1174
+    const val UH_IC_SUBTITLE_LANG_24 = -1175
+    const val UH_IC_THREADS_SPEED_24 = -1176
 }
 
 // --- Section: UhIconPainter ---

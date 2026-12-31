@@ -46,7 +46,8 @@ import kotlinx.coroutines.launch
 class UhMediaSessionService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "uh_media_playback"
+        private const val LEGACY_CHANNEL_ID = "uh_media_playback"
+        const val CHANNEL_ID = "uh_media_playback_v2"
         const val NOTIFICATION_ID = 4092
 
         const val ACTION_SYNC_STATE = "app.harvester.companion.media.SYNC_STATE"
@@ -464,6 +465,7 @@ class UhMediaSessionService : Service() {
             .setOngoing(keepOngoing)
             .setAutoCancel(false)
             .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .addAction(prevAction)
@@ -498,12 +500,14 @@ class UhMediaSessionService : Service() {
     }
 
     private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
                 "Media Playback",
-                NotificationManager.IMPORTANCE_LOW,
+                NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
                 description = "Playback controls for audio and video playing in UH Browser"
                 setShowBadge(false)

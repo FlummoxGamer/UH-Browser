@@ -189,7 +189,7 @@ internal fun ContextMenuImageSection(
         )
     }
     ContextMenuActionRow(
-        iconRes = UhIconId.UH_IC_TRANSLATE_24,
+        iconRes = UhIconId.UH_IC_OCR_TEXT_24,
         label = "Extract text from image (OCR)",
         onClick = {
             onBusyChange("Scanning text in image...")

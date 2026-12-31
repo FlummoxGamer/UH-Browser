@@ -159,6 +159,7 @@ internal class BrowserFeatureHost(
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, cleanUrl)
                         }
+                        app.harvester.companion.HomeIntentRouter.suppressAutoPipForContext(context)
                         context.startActivity(Intent.createChooser(intent, "Share"))
                         onSuccess()
                     }

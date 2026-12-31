@@ -343,5 +343,18 @@ internal fun findUhIconSpecPart2(id: Int): UhIconSpec? = when (id) {
         UhIconPathSpec("M12,3.5V14.2M8.2,10.6L12,14.4L15.8,10.6", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
         UhIconPathSpec("M4.5,14.5V17.6A2.2,2.2 0,0 0,6.7 19.8H17.3A2.2,2.2 0,0 0,19.5 17.6V14.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
     ))
+    UhIconId.UH_IC_OCR_TEXT_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.5,8.5V5.5A1.5,1.5 0,0 1,6 4H9M15,4H18A1.5,1.5 0,0 1,19.5 5.5V8.5M19.5,15.5V18.5A1.5,1.5 0,0 1,18 20H15M9,20H6A1.5,1.5 0,0 1,4.5 18.5V15.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.9f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M8,9H16M8,12H16M8,15H13", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true),
+    ))
+    UhIconId.UH_IC_SUBTITLE_LANG_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M4.2,4.8H19.8A2,2 0,0 1,21.8 6.8V15.2A2,2 0,0 1,19.8 17.2H12.8L9,20.6V17.2H4.2A2,2 0,0 1,2.2 15.2V6.8A2,2 0,0 1,4.2 4.8Z", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M6.5,9.8H11.5M14,9.8H17.5M6.5,13H14.5M16.5,13H17.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.8f, roundCap = true),
+    ))
+    UhIconId.UH_IC_THREADS_SPEED_24 -> UhIconSpec(paths = listOf(
+        UhIconPathSpec("M3.5,7H17.5M15,4.5L18,7L15,9.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M3.5,12H20.5M18,9.5L21,12L18,14.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+        UhIconPathSpec("M3.5,17H15.5M13,14.5L16,17L13,19.5", fillArgb = null, strokeArgb = 0xFFFFFFFFL, strokeWidth = 1.85f, roundCap = true, roundJoin = true),
+    ))
     else -> null
 }

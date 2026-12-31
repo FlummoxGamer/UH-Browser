@@ -12,6 +12,7 @@ import app.harvester.companion.capture.CaptureStudioEngine
 import app.harvester.companion.components.Components
 import app.harvester.companion.media.UhMediaController
 import app.harvester.companion.privacy.UhShieldEngine
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,10 +20,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -59,6 +63,7 @@ object GeckoWebExtensionBridge {
     private var captureExtensionRef: WebExtension? = null
     @Volatile
     private var webDarkExtensionRef: WebExtension? = null
+    private val pendingCookieRequests = ConcurrentHashMap<String, CompletableDeferred<String>>()
 
     private val _devToolsVisible = MutableStateFlow(false)
     val devToolsVisible: StateFlow<Boolean> = _devToolsVisible.asStateFlow()
@@ -408,6 +413,29 @@ object GeckoWebExtensionBridge {
         return true
     }
 
+    suspend fun requestSiteCookieHeader(url: String, timeoutMs: Long = 1_500L): String {
+        val port = activeBridgePort ?: return ""
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<String>()
+        pendingCookieRequests[reqId] = deferred
+        mainHandler.post {
+            try {
+                port.postMessage(JSONObject().apply {
+                    put("action", "REQUEST_COOKIE_HEADER")
+                    put("requestId", reqId)
+                    put("url", url)
+                })
+            } catch (_: Exception) {
+                pendingCookieRequests.remove(reqId)?.complete("")
+            }
+        }
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }.orEmpty()
+        } finally {
+            pendingCookieRequests.remove(reqId)
+        }
+    }
+
     fun setPipVideoIsolation(enabled: Boolean) {
         val port = activeBridgePort ?: return
         mainHandler.post {
@@ -612,6 +640,13 @@ object GeckoWebExtensionBridge {
                             json.optString("host"),
                         )
                     }
+                }
+                return GeckoResult.fromValue(true)
+            }
+            if (type == "COOKIE_HEADER_RESULT") {
+                val reqId = json.optString("requestId")
+                if (reqId.isNotBlank()) {
+                    pendingCookieRequests.remove(reqId)?.complete(json.optString("cookie", ""))
                 }
                 return GeckoResult.fromValue(true)
             }

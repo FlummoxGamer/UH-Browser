@@ -187,7 +187,14 @@ internal object UhAndroidJsRuntimeBridge {
             }
         }
         readyLatch.await(INIT_TIMEOUT_SEC, TimeUnit.SECONDS)
-        return if (pageReady) runtimeWebView else null
+        if (!pageReady) {
+            mainHandler.post {
+                runCatching { runtimeWebView?.destroy() }
+                runtimeWebView = null
+            }
+            return null
+        }
+        return runtimeWebView
     }
 
     private fun unquoteEvaluateResult(raw: String?): String? {

@@ -23,12 +23,13 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
  */
 object UhAntiFingerprintPolicy {
 
-    // Full C++ FPP including native +JSDateTimeUTC and +CanvasRandomization, while preserving
-    // dark theme, Widevine DRM playback, and crowd-blended per-domain UA / screen parity.
+    // Full C++ FPP including +CanvasRandomization and farbling while preserving dark theme,
+    // Widevine DRM playback, crowd-blended parity, and native local timezone (-JSDateTimeUTC)
+    // to prevent IP-vs-timezone CAPTCHA triggers.
     private const val FULL_FPP_OVERRIDES =
         "+AllTargets,+CanvasRandomization,-CanvasImageExtractionPrompt," +
             "-CSSPrefersColorScheme,-HttpUserAgent,-MediaCapabilities," +
-            "-WindowOuterSize,-ScreenRect"
+            "-WindowOuterSize,-ScreenRect,-JSDateTimeUTC"
 
     fun isEnabled(ctx: Context): Boolean = SettingsPrefs.isAntiFingerprintEnabled(ctx)
 

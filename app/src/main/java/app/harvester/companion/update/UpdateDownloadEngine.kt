@@ -4,13 +4,22 @@ import android.content.Context
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.downloads.UhDownloadEstimator
 import app.harvester.companion.core.network.UhHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import mozilla.components.support.utils.DefaultDateTimeProvider
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 
 internal sealed class DownloadOutcome {
     data class Completed(val apkFile: File) : DownloadOutcome()
@@ -25,8 +34,8 @@ internal sealed class DownloadOutcome {
 }
 
 /**
- * Handles resumable byte-range APK downloads with transient retry-before-wipe
- * and automatic mirror failover.
+ * Handles resumable byte-range APK downloads with parallel mirror racing on start,
+ * transient retry-before-wipe, and automatic mirror failover.
  */
 internal class UpdateDownloadEngine(
     private val context: Context,
@@ -50,7 +59,7 @@ internal class UpdateDownloadEngine(
 
     private val downloadClient by lazy {
         UhHttpClient.client.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)
@@ -95,63 +104,118 @@ internal class UpdateDownloadEngine(
         var lastError = "Download failed"
         var guardPausedReason: String? = null
         var succeeded = false
+        var failedWinnerUrl: String? = null
 
-        mirrorLoop@ for (candidate in candidates) {
-            if (pauseRequested.get() || cancelRequested.get()) break
-            val mirrorLabel = UpdateMirrorResolver.mirrorLabelForUrl(candidate)
-
-            for (attempt in 1..MAX_RETRIES_PER_MIRROR) {
-                if (pauseRequested.get() || cancelRequested.get()) break@mirrorLoop
-                val streamResult = streamWithByteRange(
+        // Phase 1: Race healthy mirrors in parallel so the fastest server starts streaming right away.
+        if (candidates.size > 1 && !pauseRequested.get() && !cancelRequested.get()) {
+            val raceWin = raceInitialMirror(candidates, partFile, metaFile)
+            if (raceWin != null) {
+                val mirrorLabel = UpdateMirrorResolver.mirrorLabelForUrl(raceWin.url)
+                val streamResult = consumeResponse(
                     downloadId = downloadId,
                     startedAtMs = startedAtMs,
-                    url = candidate,
+                    url = raceWin.url,
                     mirrorLabel = mirrorLabel,
+                    resp = raceWin.response,
                     part = partFile,
                     meta = metaFile,
                     isAutoDownload = isAutoDownload,
                     onGuardPause = { reason -> guardPausedReason = reason },
                 )
-
                 val headerValid = if (requireZipHeader) {
                     UpdateIntegrityVerifier.isValidZipHeader(partFile)
                 } else {
                     partFile.exists() && partFile.length() >= 20L
                 }
-
                 if (streamResult == null && headerValid) {
                     if (targetFile.exists()) targetFile.delete()
                     if (partFile.renameTo(targetFile)) {
                         runCatching { metaFile.delete() }
                         UpdatePrefs.setLastGoodMirrorPrefix(
                             context,
-                            UpdateMirrorResolver.proxyPrefixForUrl(candidate),
+                            UpdateMirrorResolver.proxyPrefixForUrl(raceWin.url),
                         )
                         succeeded = true
-                        break@mirrorLoop
                     } else {
                         lastError = "Unable to save update package"
                     }
-                } else {
-                    if (pauseRequested.get() || cancelRequested.get() || guardPausedReason != null) {
-                        break@mirrorLoop
-                    }
+                } else if (!pauseRequested.get() && !cancelRequested.get() && guardPausedReason == null) {
+                    failedWinnerUrl = raceWin.url
                     lastError = streamResult ?: "Downloaded file is corrupted or incomplete"
-                    val isHardHttpError = streamResult?.startsWith("HTTP 4") == true
-                    val isCorruptComplete = streamResult == null
-                    UHLog.w("update", "Mirror $mirrorLabel attempt $attempt failed: $lastError")
-
-                    if (isCorruptComplete || streamResult == "HTTP 416 range mismatch") {
+                    if (streamResult == null || streamResult == "HTTP 416 range mismatch") {
                         runCatching { partFile.delete(); metaFile.delete() }
                     }
-                    if (isHardHttpError && streamResult != "HTTP 416 range mismatch") {
-                        break
+                    UHLog.w("update", "Raced mirror $mirrorLabel failed mid-stream: $lastError")
+                }
+            }
+        }
+
+        // Phase 2: Sequential failover/retry across remaining mirrors (skipping already-failed race winner first).
+        val orderedFallback = if (failedWinnerUrl != null) {
+            candidates.filter { it != failedWinnerUrl } + failedWinnerUrl
+        } else {
+            candidates
+        }
+
+        if (!succeeded && !pauseRequested.get() && !cancelRequested.get() && guardPausedReason == null) {
+            mirrorLoop@ for (candidate in orderedFallback) {
+                if (pauseRequested.get() || cancelRequested.get()) break
+                if (UpdateMirrorResolver.isMirrorSkipped(candidate)) continue
+                val mirrorLabel = UpdateMirrorResolver.mirrorLabelForUrl(candidate)
+
+                for (attempt in 1..MAX_RETRIES_PER_MIRROR) {
+                    if (pauseRequested.get() || cancelRequested.get()) break@mirrorLoop
+                    val streamResult = streamWithByteRange(
+                        downloadId = downloadId,
+                        startedAtMs = startedAtMs,
+                        url = candidate,
+                        mirrorLabel = mirrorLabel,
+                        part = partFile,
+                        meta = metaFile,
+                        isAutoDownload = isAutoDownload,
+                        onGuardPause = { reason -> guardPausedReason = reason },
+                    )
+
+                    val headerValid = if (requireZipHeader) {
+                        UpdateIntegrityVerifier.isValidZipHeader(partFile)
+                    } else {
+                        partFile.exists() && partFile.length() >= 20L
                     }
-                    if (UpdateMirrorResolver.isMirrorSkipped(candidate)) {
-                        break
-                    }
-                    if (attempt < MAX_RETRIES_PER_MIRROR) {
-                        delay(200L * attempt)
+
+                    if (streamResult == null && headerValid) {
+                        if (targetFile.exists()) targetFile.delete()
+                        if (partFile.renameTo(targetFile)) {
+                            runCatching { metaFile.delete() }
+                            UpdatePrefs.setLastGoodMirrorPrefix(
+                                context,
+                                UpdateMirrorResolver.proxyPrefixForUrl(candidate),
+                            )
+                            succeeded = true
+                            break@mirrorLoop
+                        } else {
+                            lastError = "Unable to save update package"
+                        }
+                    } else {
+                        if (pauseRequested.get() || cancelRequested.get() || guardPausedReason != null) {
+                            break@mirrorLoop
+                        }
+                        lastError = streamResult ?: "Downloaded file is corrupted or incomplete"
+                        val isHardHttpError = streamResult?.startsWith("HTTP 4") == true
+                        val isCorruptComplete = streamResult == null
+                        UHLog.w("update", "Mirror $mirrorLabel attempt $attempt failed: $lastError")
+
+                        if (isCorruptComplete || streamResult == "HTTP 416 range mismatch") {
+                            runCatching { partFile.delete(); metaFile.delete() }
+                        }
+                        if (isHardHttpError && streamResult != "HTTP 416 range mismatch") {
+                            break
+                        }
+                        if (UpdateMirrorResolver.isMirrorSkipped(candidate)) {
+                            break
+                        }
+                        if (attempt < MAX_RETRIES_PER_MIRROR) {
+                            delay(200L * attempt)
+                        }
                     }
                 }
             }
@@ -183,6 +247,74 @@ internal class UpdateDownloadEngine(
         }
     }
 
+    private data class RacedMirrorResponse(val url: String, val response: Response)
+
+    private fun buildByteRangeRequest(url: String, part: File, meta: File): Request {
+        val savedMeta = readMeta(meta)
+        val existingBytes = if (part.exists()) part.length() else 0L
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", "UH-Browser-Updater/2.1 (Android)")
+        if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+            if (savedMeta != null && savedMeta.etag.isNotBlank() && savedMeta.url == url) {
+                reqBuilder.header("If-Range", savedMeta.etag)
+            }
+        }
+        return reqBuilder.build()
+    }
+
+    private suspend fun raceInitialMirror(
+        candidates: List<String>,
+        part: File,
+        meta: File,
+    ): RacedMirrorResponse? {
+        val active = candidates.filterNot { UpdateMirrorResolver.isMirrorSkipped(it) }.ifEmpty { candidates }
+        if (active.isEmpty()) return null
+        return suspendCancellableCoroutine { cont ->
+            val won = AtomicBoolean(false)
+            val remaining = AtomicInteger(active.size)
+            val calls = CopyOnWriteArrayList<Call>()
+
+            cont.invokeOnCancellation {
+                calls.forEach { runCatching { it.cancel() } }
+            }
+
+            for (url in active) {
+                val req = buildByteRangeRequest(url, part, meta)
+                val call = downloadClient.newCall(req)
+                calls.add(call)
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!call.isCanceled()) {
+                            UpdateMirrorResolver.reportMirrorFailure(url, e)
+                        }
+                        if (remaining.decrementAndGet() == 0 && won.compareAndSet(false, true)) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val usable = response.isSuccessful || response.code == 206 || response.code == 416
+                        if (usable && !pauseRequested.get() && !cancelRequested.get() && won.compareAndSet(false, true)) {
+                            calls.forEach { other -> if (other !== call) runCatching { other.cancel() } }
+                            if (cont.isActive) {
+                                cont.resume(RacedMirrorResponse(url, response))
+                            } else {
+                                runCatching { response.close() }
+                            }
+                        } else {
+                            runCatching { response.close() }
+                            if (remaining.decrementAndGet() == 0 && won.compareAndSet(false, true)) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
+                    }
+                })
+            }
+        }
+    }
+
     private fun streamWithByteRange(
         downloadId: String,
         startedAtMs: Long,
@@ -194,23 +326,44 @@ internal class UpdateDownloadEngine(
         onGuardPause: (String) -> Unit,
     ): String? {
         try {
-            val savedMeta = readMeta(meta)
-            val existingBytes = if (part.exists()) part.length() else 0L
-            val canAttemptRange = existingBytes > 0L
+            val req = buildByteRangeRequest(url, part, meta)
+            val resp = downloadClient.newCall(req).execute()
+            return consumeResponse(
+                downloadId = downloadId,
+                startedAtMs = startedAtMs,
+                url = url,
+                mirrorLabel = mirrorLabel,
+                resp = resp,
+                part = part,
+                meta = meta,
+                isAutoDownload = isAutoDownload,
+                onGuardPause = onGuardPause,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            UpdateMirrorResolver.reportMirrorFailure(url, e)
+            return e.message ?: "Network error"
+        }
+    }
 
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", "UH-Browser-Updater/2.1 (Android)")
-            if (canAttemptRange) {
-                reqBuilder.header("Range", "bytes=$existingBytes-")
-                if (savedMeta != null && savedMeta.etag.isNotBlank() && savedMeta.url == url) {
-                    reqBuilder.header("If-Range", savedMeta.etag)
-                }
-            }
-
-            downloadClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code == 416) {
-                    val rangeHeader = resp.header("Content-Range").orEmpty()
+    private fun consumeResponse(
+        downloadId: String,
+        startedAtMs: Long,
+        url: String,
+        mirrorLabel: String,
+        resp: Response,
+        part: File,
+        meta: File,
+        isAutoDownload: Boolean,
+        onGuardPause: (String) -> Unit,
+    ): String? {
+        try {
+            resp.use { r ->
+                val savedMeta = readMeta(meta)
+                val existingBytes = if (part.exists()) part.length() else 0L
+                if (r.code == 416) {
+                    val rangeHeader = r.header("Content-Range").orEmpty()
                     val serverTotal = Regex("""bytes\s+\*/(\d+)""", RegexOption.IGNORE_CASE)
                         .find(rangeHeader)?.groupValues?.getOrNull(1)?.toLongOrNull()
                         ?: savedMeta?.totalBytes
@@ -221,18 +374,18 @@ internal class UpdateDownloadEngine(
                         "HTTP 416 range mismatch"
                     }
                 }
-                if (!resp.isSuccessful && resp.code != 206) {
-                    return "HTTP ${resp.code}"
+                if (!r.isSuccessful && r.code != 206) {
+                    return "HTTP ${r.code}"
                 }
-                val isPartial = resp.code == 206
-                val body = resp.body ?: return "Empty response body"
+                val isPartial = r.code == 206
+                val body = r.body ?: return "Empty response body"
                 val contentLength = body.contentLength()
                 val totalBytes = when {
                     isPartial && contentLength > 0L -> existingBytes + contentLength
                     contentLength > 0L -> contentLength
                     else -> savedMeta?.totalBytes ?: -1L
                 }
-                val etag = resp.header("ETag") ?: resp.header("Last-Modified") ?: ""
+                val etag = r.header("ETag") ?: r.header("Last-Modified") ?: ""
                 writeMeta(meta, url, etag, totalBytes)
 
                 val appendMode = isPartial && existingBytes > 0L
@@ -280,7 +433,7 @@ internal class UpdateDownloadEngine(
                 }
                 return null
             }
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+        } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             UpdateMirrorResolver.reportMirrorFailure(url, e)

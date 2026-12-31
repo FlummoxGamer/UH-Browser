@@ -29,10 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.harvester.companion.HomeIntentRouter
 import app.harvester.companion.settings.video.VideoOptionsActivity
 import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
@@ -402,6 +404,7 @@ internal fun UhWebVideoOverflowMenu(
         if (shareTargetUrl.isNotBlank()) {
             DropdownMenuItem(
                 text = { Text("Share") },
+                modifier = Modifier.testTag("video_overflow_share_item"),
                 leadingIcon = {
                     Icon(
                         painter = uhIconPainter(UhIconId.UH_IC_SHARE_24),
@@ -423,6 +426,7 @@ internal fun UhWebVideoOverflowMenu(
                         }
                         putExtra(Intent.EXTRA_TEXT, shareText)
                     }
+                    HomeIntentRouter.suppressAutoPipForContext(context)
                     runCatching {
                         context.startActivity(Intent.createChooser(sendIntent, "Share video"))
                     }
@@ -482,6 +486,7 @@ internal fun UhWebVideoOverflowMenu(
             text = { Text("Video Options") },
             onClick = {
                 onDismiss()
+                HomeIntentRouter.suppressAutoPipForContext(context)
                 context.startActivity(Intent(context, VideoOptionsActivity::class.java))
             },
         )

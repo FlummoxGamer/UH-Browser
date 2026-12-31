@@ -124,6 +124,10 @@ internal object UpdateRepository {
                 UpdatePrefs.clearCachedManifest(appCtx)
             }
         }
+        // Precompute installed base-APK SHA-256 asynchronously on launch so starting a download is instant.
+        scope.launch {
+            runCatching { UpdateDeltaPatcher.getInstalledApkSha256(appCtx) }
+        }
     }
 
     fun needsNotificationPermissionPrompt(context: Context): Boolean {
@@ -165,12 +169,13 @@ internal object UpdateRepository {
 
     fun ensureLaunchSheetPromptedIfEligible(context: Context) {
         val appCtx = context.applicationContext
-        if (!UpdatePrefs.isAutoCheckEnabled(appCtx)) {
+        val ready = (_downloadState.value as? UpdateDownloadState.ReadyToInstall)
+            ?.takeIf { it.versionCode > BuildConfig.VERSION_CODE }
+        if (!UpdatePrefs.isAutoCheckEnabled(appCtx) && ready == null) {
             _showLaunchSheet.value = false
             return
         }
         val channel = UpdatePrefs.getChannel(appCtx)
-        val ready = _downloadState.value as? UpdateDownloadState.ReadyToInstall
         val existingManifest = _manifest.value?.takeIf {
             it.versionCode > BuildConfig.VERSION_CODE &&
                 (it.channel == channel || (ready != null && ready.versionCode == it.versionCode))
@@ -179,7 +184,7 @@ internal object UpdateRepository {
             it.versionCode > BuildConfig.VERSION_CODE &&
                 (it.channel == channel || (ready != null && ready.versionCode == it.versionCode))
         }
-        val candidate = cachedManifest ?: if (ready != null && ready.versionCode > BuildConfig.VERSION_CODE) {
+        val candidate = cachedManifest ?: if (ready != null) {
             val hist = _releaseHistory.value.firstOrNull { it.versionCode == ready.versionCode }
             val readyChannel = if (hist != null) {
                 if (hist.isPrerelease) UpdateChannel.DEV else UpdateChannel.STABLE
@@ -478,14 +483,25 @@ internal object UpdateRepository {
         channel: UpdateChannel,
         userInitiated: Boolean,
     ) {
-        if (userInitiated) return
-        if (!UpdatePrefs.isAutoCheckEnabled(context)) return
         if (info.versionCode <= BuildConfig.VERSION_CODE) return
-        if (UpdatePrefs.isVersionSkipped(context, info.versionCode, channel)) return
+        val isReadyForVersion = (_downloadState.value as? UpdateDownloadState.ReadyToInstall)
+            ?.versionCode == info.versionCode
+        if (!isReadyForVersion) {
+            if (userInitiated) return
+            if (!UpdatePrefs.isAutoCheckEnabled(context)) return
+            if (UpdatePrefs.isVersionSkipped(context, info.versionCode, channel)) return
+        }
         if (launchSheetPromptedCode == info.versionCode) return
-        launchSheetPromptedCode = info.versionCode
+        if (_showLaunchSheet.value && _manifest.value?.versionCode == info.versionCode) return
         lastLaunchSheetShownMs = System.currentTimeMillis()
         _showLaunchSheet.value = true
+    }
+
+    fun markLaunchSheetPresented(versionCode: Int) {
+        if (versionCode > BuildConfig.VERSION_CODE) {
+            launchSheetPromptedCode = versionCode
+            lastLaunchSheetShownMs = System.currentTimeMillis()
+        }
     }
 
     private fun handlePostCheckState(
@@ -669,6 +685,9 @@ internal object UpdateRepository {
         ignoreNetworkPolicy: Boolean = false,
     ) {
         val appCtx = context.applicationContext
+        if (UpdatePrefs.isVersionSkipped(appCtx, info.versionCode, info.channel)) {
+            UpdatePrefs.clearSkippedVersion(appCtx)
+        }
         val policy = UpdatePrefs.getNetworkPolicy(appCtx)
         val delta = if (info.hasUsableDelta()) info.deltaPatch else null
         val plannedSize = info.effectiveDownloadSizeBytes().coerceAtLeast(-1L)
@@ -819,11 +838,15 @@ internal object UpdateRepository {
     }
 
     fun dismissLaunchSheet() {
+        _manifest.value?.versionCode?.let { vc ->
+            if (vc > BuildConfig.VERSION_CODE) launchSheetPromptedCode = vc
+        }
         _showLaunchSheet.value = false
     }
 
     fun skipCurrentVersion(context: Context) {
         val info = _manifest.value ?: return
+        launchSheetPromptedCode = info.versionCode
         UpdatePrefs.setSkippedVersion(context.applicationContext, info.versionCode, info.channel)
         _showLaunchSheet.value = false
         recomputeBadge(context.applicationContext, info)

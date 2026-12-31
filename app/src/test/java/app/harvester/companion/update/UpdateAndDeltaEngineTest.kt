@@ -142,4 +142,26 @@ class UpdateAndDeltaEngineTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun mirrorResolver_dropsDeadGhfastAndSkipsDnsFailedProxy() {
+        val rawGitHubApk = "https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.17/uh-browser.apk"
+        val legacyGhfastUrl = "https://ghfast.top/$rawGitHubApk"
+
+        val candidatesFromLegacy = UpdateMirrorResolver.apkCandidateUrls(legacyGhfastUrl)
+        assertTrue(candidatesFromLegacy.none { it.contains("ghfast.top", ignoreCase = true) })
+        assertTrue(candidatesFromLegacy.contains(rawGitHubApk))
+        assertTrue(candidatesFromLegacy.any { it.startsWith("https://gh-proxy.com/") })
+
+        val manifestUrls = UpdateMirrorResolver.manifestCandidateUrls(UpdateChannel.DEV)
+        assertTrue(manifestUrls.none { it.contains("ghfast.top", ignoreCase = true) })
+        assertTrue(manifestUrls.first().startsWith("https://raw.githubusercontent.com/"))
+
+        val dnsMarked = UpdateMirrorResolver.reportMirrorFailure(
+            "https://mirror.ghproxy.com/$rawGitHubApk",
+            java.net.UnknownHostException("Unable to resolve host"),
+        )
+        assertTrue(dnsMarked)
+        assertTrue(UpdateMirrorResolver.isMirrorSkipped("https://mirror.ghproxy.com/$rawGitHubApk"))
+    }
 }

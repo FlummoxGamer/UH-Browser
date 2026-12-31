@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +78,7 @@ fun UhMediaDownloaderScreen(
     initialUrl: String? = null,
     currentTabUrl: String = "",
     isCurrentTabPrivate: Boolean = false,
+    onSettingsClick: () -> Unit = {},
     onBackClick: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -240,10 +242,13 @@ fun UhMediaDownloaderScreen(
                     subtitle = "Download videos, audio, subtitles, images, or files",
                     onBack = onBackClick,
                     actions = {
-                        IconButton(onClick = {
-                            recentStartMultiSelect = false
-                            showRecentSheet = true
-                        }) {
+                        IconButton(
+                            onClick = {
+                                recentStartMultiSelect = false
+                                showRecentSheet = true
+                            },
+                            modifier = Modifier.testTag("uh_downloader_recent_button"),
+                        ) {
                             Icon(
                                 painter = uhIconPainter(UhIconId.IC_HISTORY),
                                 contentDescription = "Recent scans",
@@ -251,13 +256,26 @@ fun UhMediaDownloaderScreen(
                             )
                         }
                         if (activeCard != null || recentScans.isNotEmpty()) {
-                            IconButton(onClick = { showDeleteActionDialog = true }) {
+                            IconButton(
+                                onClick = { showDeleteActionDialog = true },
+                                modifier = Modifier.testTag("uh_downloader_delete_button"),
+                            ) {
                                 Icon(
                                     painter = uhIconPainter(UhIconId.UH_IC_DELETE_24),
                                     contentDescription = "Manage or clear scans",
                                     tint = scheme.onSurface,
                                 )
                             }
+                        }
+                        IconButton(
+                            onClick = onSettingsClick,
+                            modifier = Modifier.testTag("uh_downloader_settings_button"),
+                        ) {
+                            Icon(
+                                painter = uhIconPainter(UhIconId.UH_IC_SETTINGS_24),
+                                contentDescription = "UH Downloader settings",
+                                tint = scheme.onSurface,
+                            )
                         }
                     },
                 )

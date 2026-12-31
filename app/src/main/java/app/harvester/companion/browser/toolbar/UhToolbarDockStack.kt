@@ -163,8 +163,17 @@ internal fun UhToolbarDockStack(
                     onEditTextChanged = { viewModel.onTextChanged(it) },
                     onSubmit = actions.onSearchSubmit,
                     onEditStart = {
-                        viewModel.enterEditMode("")
-                        searchViewModel.onQueryChanged("", isBarBottom, showCurrentTab = isBrowser)
+                        val initialEditUrl = if (
+                            isBrowser &&
+                            displayUrl.isNotBlank() &&
+                            !displayUrl.equals("about:blank", ignoreCase = true)
+                        ) {
+                            displayUrl
+                        } else {
+                            ""
+                        }
+                        viewModel.enterEditMode(initialEditUrl)
+                        searchViewModel.onQueryChanged(initialEditUrl, isBarBottom, showCurrentTab = isBrowser)
                     },
                     onClear = {},
                     onSearchEngineClick = onOpenSearchEnginePicker,

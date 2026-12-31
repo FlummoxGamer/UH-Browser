@@ -310,7 +310,6 @@ internal object UhShieldUrlCleaner {
         "spm", "scm", "aff_id", "aff_sub", "click_id", "clickid", "irclickid",
         "s_cid", "s_kwcid", "ef_id", "icid", "ncid", "sr_share", "share_id",
         "guccounter", "guce_referrer", "guce_referrer_sig",
-        "nb", "ei", "ved", "uact", "oq", "gs_lcp", "sclient",
         "is_from_webapp", "sender_device", "sender_web_id",
         "rb_clickid", "scid", "sscid", "ttclid", "li_fat_id",
         "epik", "ndclid", "oborigurl", "dicbo", "ad_id", "adset_id", "campaign_id",

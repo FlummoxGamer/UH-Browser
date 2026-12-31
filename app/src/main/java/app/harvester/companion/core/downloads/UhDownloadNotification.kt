@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat.IMPORTANCE_NONE
 import androidx.core.content.ContextCompat
@@ -25,7 +26,8 @@ import app.harvester.companion.utils.truncateMiddle
 
 internal object UhDownloadNotification {
 
-    private const val NOTIFICATION_CHANNEL_ID = "uh_downloads_channel"
+    private const val LEGACY_NOTIFICATION_CHANNEL_ID = "uh_downloads_channel"
+    private const val NOTIFICATION_CHANNEL_ID = "uh_downloads_channel_v2"
     private const val NOTIFICATION_GROUP_KEY = "uh_downloads_group"
     internal const val NOTIFICATION_DOWNLOAD_GROUP_ID = 100
     internal const val PERCENTAGE_MULTIPLIER = 100
@@ -93,10 +95,10 @@ internal object UhDownloadNotification {
             .setOngoing(true)
             .setWhen(downloadState.createdTime)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .addAction(UhSystemIconHelper.notificationAction(context, UhIconId.UH_IC_MEDIA_PAUSE_24, "Pause", getAction(context, ACTION_PAUSE, downloadState.id)))
             .addAction(UhSystemIconHelper.notificationAction(context, UhIconId.IC_CLOSE, "Cancel", getAction(context, ACTION_CANCEL, downloadState.id)))
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setGroup(NOTIFICATION_GROUP_KEY)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
     }
 
@@ -127,10 +129,11 @@ internal object UhDownloadNotification {
             .setOngoing(false)
             .setWhen(createdTime)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .addAction(UhSystemIconHelper.notificationAction(context, UhIconId.UH_IC_MEDIA_PLAY_24, "Resume", getAction(context, ACTION_RESUME, downloadState.id)))
             .addAction(UhSystemIconHelper.notificationAction(context, UhIconId.IC_CLOSE, "Cancel", getAction(context, ACTION_CANCEL, downloadState.id)))
             .setDeleteIntent(createDismissPendingIntent(context, downloadState.id))
-            .setGroup(NOTIFICATION_GROUP_KEY)
             .build()
     }
 
@@ -148,12 +151,12 @@ internal object UhDownloadNotification {
             .setContentTitle(fileName)
             .setWhen(createdTime)
             .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setContentText(context.getString(R.string.mozac_feature_downloads_completed_notification_text2))
             .setColor(ContextCompat.getColor(context, notificationAccentColor))
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setDeleteIntent(createDismissPendingIntent(context, downloadState.id))
-            .setGroup(NOTIFICATION_GROUP_KEY)
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent)
         }
@@ -178,9 +181,9 @@ internal object UhDownloadNotification {
             .addAction(UhSystemIconHelper.notificationAction(context, UhIconId.IC_CLOSE, "Cancel", getAction(context, ACTION_CANCEL, downloadState.id)))
             .setWhen(createdTime)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setDeleteIntent(createDismissPendingIntent(context, downloadState.id))
-            .setGroup(NOTIFICATION_GROUP_KEY)
             .build()
     }
 
@@ -206,8 +209,20 @@ internal object UhDownloadNotification {
         if (!channelCreated) {
             val notificationManager: NotificationManager? = context.applicationContext.getSystemService()
             if (notificationManager != null) {
-                val channel = NotificationChannel(NOTIFICATION_CHANNEL_ID, "Downloads", NotificationManager.IMPORTANCE_LOW)
-                notificationManager.createNotificationChannel(channel)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { notificationManager.deleteNotificationChannel(LEGACY_NOTIFICATION_CHANNEL_ID) }
+                    val channel = NotificationChannel(
+                        NOTIFICATION_CHANNEL_ID,
+                        "Downloads",
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply {
+                        description = "Active, completed, and paused file downloads"
+                        setShowBadge(false)
+                        setSound(null, null)
+                        enableVibration(false)
+                    }
+                    notificationManager.createNotificationChannel(channel)
+                }
                 channelCreated = true
             }
         }

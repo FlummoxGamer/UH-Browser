@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.activityViewModels
 import app.harvester.companion.HomeActivity
+import app.harvester.companion.HomeIntentRouter
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHApp
 import app.harvester.companion.capture.CaptureStudioEngine
@@ -243,6 +244,7 @@ class MainMenuDialogFragment : BottomSheetDialogFragment() {
                                                     type = "text/plain"
                                                     putExtra(Intent.EXTRA_TEXT, cleanUrl)
                                                 }
+                                                HomeIntentRouter.suppressAutoPipForContext(ctx)
                                                 startActivity(Intent.createChooser(intent, "Share"))
                                             }
                                         },

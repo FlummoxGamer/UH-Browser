@@ -134,7 +134,9 @@ _opts = {
     "no_warnings": True,
     "noplaylist": True,
     "skip_download": True,
-    "socket_timeout": 10,
+    "socket_timeout": 8,
+    "extractor_retries": 1,
+    "retries": 2,
 }
 if _uh_private:
     _opts["cachedir"] = False
@@ -147,16 +149,14 @@ if _uh_qjs_path:
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv", "mweb", "web_safari"]}}
-    _opts["remote_components"] = ["ejs:github"]
+    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb", "web_safari"]}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
 except TypeError:
     _opts.pop("js_runtimes", None)
-    _opts.pop("remote_components", None)
     if _uh_is_yt:
-        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "ios"]}}
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
 _uh_json = json.dumps(_info or {}, default=str)
@@ -177,11 +177,12 @@ _uh_json = json.dumps(_info or {}, default=str)
         expectedBytes: Long,
         concurrentFragments: Int,
         isCancelledOrPaused: () -> Boolean,
+        allowYtCookies: Boolean = false,
         onProgress: (Long, Long) -> Unit,
     ): File {
         val py = preparePythonGlobals(appCtx)
         val isYt = UhMediaExtractorEngine.isYouTubeUrl(meta.pageUrl)
-        val cookieFile = if (!meta.isPrivate && !isYt) writeCookieFile(workDir, meta.pageUrl, meta.headers) else null
+        val cookieFile = if (!meta.isPrivate && (!isYt || allowYtCookies)) writeCookieFile(workDir, meta.pageUrl, meta.headers) else null
         val cancelFlagFile = File(workDir, ".cancel_$prefix")
 
         val safeHeaders = JSONObject()
@@ -248,16 +249,14 @@ if _uh_qjs_path:
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv", "mweb", "web_safari"]}}
-    _opts["remote_components"] = ["ejs:github"]
+    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb", "web_safari"]}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 except TypeError:
     _opts.pop("js_runtimes", None)
-    _opts.pop("remote_components", None)
     if _uh_is_yt:
-        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "ios"]}}
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "mweb"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 """.trimIndent()
@@ -702,8 +701,13 @@ except TypeError:
     fun writeCookieFile(tempDir: File, url: String, headers: Map<String, String>): File? {
         val cookieHeader = headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value
         if (cookieHeader.isNullOrBlank()) return null
-        val host = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
-        if (host.isBlank()) return null
+        val rawHost = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        if (rawHost.isBlank()) return null
+        val netscapeDomain = when {
+            rawHost == "youtu.be" || rawHost == "youtube.com" || rawHost.endsWith(".youtube.com") -> ".youtube.com"
+            rawHost.startsWith("www.") -> rawHost.removePrefix("www")
+            else -> ".$rawHost"
+        }
         tempDir.mkdirs()
         val cookieFile = File(tempDir, "c_${System.nanoTime()}.txt")
         val sb = StringBuilder("# Netscape HTTP Cookie File\n")
@@ -712,7 +716,7 @@ except TypeError:
             if (idx > 0) {
                 val n = pair.substring(0, idx).trim()
                 val v = pair.substring(idx + 1).trim()
-                if (n.isNotEmpty()) sb.append(host).append("\tTRUE\t/\tTRUE\t0\t").append(n).append('\t').append(v).append('\n')
+                if (n.isNotEmpty()) sb.append(netscapeDomain).append("\tTRUE\t/\tTRUE\t0\t").append(n).append('\t').append(v).append('\n')
             }
         }
         cookieFile.writeText(sb.toString())

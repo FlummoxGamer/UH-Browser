@@ -99,20 +99,26 @@
         return false;
     }
 
-    function isSearchRedirectFlow(urlStr, reqHost) {
+    const SEARCH_ENGINE_FLOW_HOSTS = new Set([
+        "search.brave.com", "duckduckgo.com", "html.duckduckgo.com",
+        "startpage.com", "www.startpage.com", "kagi.com", "ecosia.org",
+        "www.ecosia.org", "qwant.com", "www.qwant.com", "r.search.yahoo.com",
+        "search.yahoo.com", "bing.com", "www.bing.com", "mojeek.com", "www.mojeek.com"
+    ]);
+
+    function isSearchEngineHost(host) {
+        const h = (host || "").toLowerCase();
+        if (!h) return false;
+        if (SEARCH_ENGINE_FLOW_HOSTS.has(h) || h.endsWith(".bing.com")) return true;
+        return h === "google.com" || h.startsWith("www.google.") || h.startsWith("encrypted.google.") ||
+            /(?:^|\.)google\.[a-z.]{2,}$/i.test(h);
+    }
+
+    function isSearchRedirectFlow(urlStr, reqHost, tabUrl) {
         if (!urlStr) return false;
         const h = (reqHost || "").toLowerCase();
-        if (h === "r.search.yahoo.com" || h === "search.brave.com") {
-            return true;
-        }
-        try {
-            const p = new URL(urlStr).pathname.toLowerCase();
-            if ((h.includes("google.") && p === "/url") ||
-                ((h === "duckduckgo.com" || h === "html.duckduckgo.com") && p.startsWith("/l/")) ||
-                (h.endsWith(".bing.com") && p.startsWith("/ck/"))) {
-                return true;
-            }
-        } catch (_e) {}
+        if (isSearchEngineHost(h)) return true;
+        if (tabUrl && isSearchEngineHost(B.normalizeHost(tabUrl))) return true;
         return false;
     }
 
@@ -152,13 +158,6 @@
                     // Never rewrite Referer, UA, Client Hints, or privacy headers when Privacy Guard is OFF or site is paused
                     if (shieldState.shieldLevel === 0 || isPaused) return {};
 
-                    const isCaptcha = B.isCaptchaOrChallengeUrl(details.url, reqHost);
-                    const isSearchFlow = isSearchRedirectFlow(details.url, reqHost);
-                    const isSearchAi1P = reqHost && pageHost &&
-                        B.getRegistrableBase(reqHost) === B.getRegistrableBase(pageHost) &&
-                        typeof B.isSearchAiFirstPartyRequest === "function" &&
-                        B.isSearchAiFirstPartyRequest(details, reqHost, pageHost);
-                    const preserveReferer = isCaptcha || isSearchFlow || isMediaReq || isSearchAi1P;
                     const fpActive = shieldState.antiFingerprint && !isPaused;
                     // Force DNT off when Anti-Fingerprinting is active so we never leak the DNT entropy bit
                     const effectiveDnt = !fpActive && shieldState.dnt === true;
@@ -200,16 +199,13 @@
                         }
                         if (lname === "sec-gpc") hasGpc = true;
 
-                        // Strip cross-site Referer when Anti-Fingerprinting is active; trim preserved verification/embed Referer to origin only
+                        // Trim cross-site Referer to origin only (matching XOriginTrimmingPolicy = 2) rather than
+                        // deleting it outright, preventing anti-bot challenges triggered by missing Referer headers.
                         if (lname === "referer" && (fpActive || shieldState.refererTrim) && reqBase && h.value) {
                             try {
                                 const refUrl = new URL(h.value);
                                 const refHost = refUrl.hostname.toLowerCase().replace(/^www\./, "");
                                 if (refHost && B.getRegistrableBase(refHost) !== reqBase) {
-                                    if (!preserveReferer && fpActive) {
-                                        modified = true;
-                                        continue;
-                                    }
                                     const trimmed = refUrl.origin + "/";
                                     if (h.value !== trimmed) {
                                         headers.push({ name: h.name, value: trimmed });

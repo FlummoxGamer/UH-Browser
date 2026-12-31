@@ -20,8 +20,7 @@
         "rb_clickid", "scid", "sscid", "ttclid", "li_fat_id", "epik", "ndclid",
         "oborigurl", "dicbo", "ad_id", "adset_id", "campaign_id",
         "ref_", "dib", "dib_tag", "ascsubtag", "linkcode", "linkid",
-        "cxt", "ref_campaign", "ref_source", "share_source",
-        "si", "sxsrf", "ved", "ei", "gs_lcrp", "oq", "uact", "aqs",
+        "cxt", "ref_campaign", "ref_source", "share_source", "si",
         "ml_subscriber", "ml_subscriber_hash", "_branch_match_id", "_branch_referrer",
         "ck_subscriber_id", "mc_cid", "mc_eid", "oft_id", "oft_k", "oft_lk", "oft_d"
     ]);

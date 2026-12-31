@@ -96,16 +96,25 @@ internal class BrowserGeckoCompositorHelper(
         } catch (_: Throwable) {}
     }
 
+    private fun scheduleCoverFailsafe() {
+        coverClearJob?.cancel()
+        coverClearJob = scope.launch(Dispatchers.Main) {
+            delay(COVER_FAILSAFE_MS)
+            clearCover(engineViewProvider())
+        }
+    }
+
     /**
-     * Previously invoked GeckoView.coverUntilFirstPaint(bg), which can remain stuck opaque black
-     * when SurfaceView transitions INVISIBLE -> VISIBLE or when a session is already bound.
-     * Instead, rely on engine clear-color + controlled snapshot overlays and actively clear covers.
+     * Applies a theme-matched cover via GeckoView.coverUntilFirstPaint(bg) with a bounded
+     * failsafe so uninitialized SurfaceView frames never flash black before first paint.
      */
     fun applyCoverColor(rootView: View?, colorInt: Int) {
         if (rootView == null || colorInt == Color.TRANSPARENT) return
         if (ReaderModeManager.state.value.isActive) return
         rootView.setBackgroundColor(Color.TRANSPARENT)
-        invokeCoverUntilFirstPaint(rootView, Color.TRANSPARENT)
+        if (invokeCoverUntilFirstPaint(rootView, colorInt)) {
+            scheduleCoverFailsafe()
+        }
     }
 
     fun clearCover(engineView: EngineView?) {
@@ -126,8 +135,10 @@ internal class BrowserGeckoCompositorHelper(
         applyClearColor(selectedTab, bg)
         val evView = engineViewProvider()?.asView()
         evView?.setBackgroundColor(Color.TRANSPARENT)
-        if (forceCoverUntilPaint) {
-            invokeCoverUntilFirstPaint(evView, Color.TRANSPARENT)
+        if (forceCoverUntilPaint && !ReaderModeManager.state.value.isActive && evView != null) {
+            if (invokeCoverUntilFirstPaint(evView, bg)) {
+                scheduleCoverFailsafe()
+            }
         }
     }
 
@@ -152,19 +163,29 @@ internal class BrowserGeckoCompositorHelper(
         if (androidView.visibility != View.VISIBLE) {
             androidView.visibility = View.VISIBLE
         }
-        clearCover(ev)
 
         val tab = components.store.state.selectedTab ?: run {
+            clearCover(ev)
             onFrameRendered?.invoke(null)
             return
         }
-        if (context != null) {
-            val bg = resolveEffectiveBgColor(context)
+        val bg = context?.let { resolveEffectiveBgColor(it) }
+        if (bg != null) {
             applyClearColor(tab, bg)
         }
 
         val needsPendingRecovery = AppSleepManager.peekTabNeedsRecovery(tab.id)
         val hasRealUrl = tab.content.url.isNotBlank() && tab.content.url != "about:blank"
+        val keepInitialLoadingCover = bg != null &&
+            hasRealUrl &&
+            tab.content.loading &&
+            tab.content.progress < 25 &&
+            (lastRenderedTabId != tab.id || lastRenderedSession !== tab.engineState.engineSession)
+        if (keepInitialLoadingCover) {
+            applyCoverColor(androidView, bg)
+        } else {
+            clearCover(ev)
+        }
 
         if (tab.engineState.crashed || needsPendingRecovery) {
             pendingSessionWaitJob?.cancel()
@@ -219,7 +240,9 @@ internal class BrowserGeckoCompositorHelper(
         scrollCoordinator?.attachToSession(engineSession)
         val shouldRebindSameSession = surfaceRecreated && sameRendered
         val renderTask: () -> Unit = {
-            clearCover(ev)
+            if (!keepInitialLoadingCover) {
+                clearCover(ev)
+            }
             setSessionActive(engineSession, true)
             if (shouldRebindSameSession) {
                 // Force GeckoEngineView to re-acquire GeckoDisplay on the recreated Surface

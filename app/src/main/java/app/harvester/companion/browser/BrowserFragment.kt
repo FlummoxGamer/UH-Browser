@@ -160,8 +160,11 @@ class BrowserFragment : Fragment() {
         val canReuseBlank = activeTab != null &&
             (activeTab.content.url.isBlank() || activeTab.content.url == "about:blank")
         if (ctx != null) {
-            compositorHelper?.applyClearColor(activeTab, ThemePrefs.resolveWebCoverColorInt(ctx))
-            compositorHelper?.clearCover(engineViewRef)
+            compositorHelper?.applyNativeCover(
+                context = ctx,
+                selectedTab = activeTab,
+                forceCoverUntilPaint = true,
+            )
         }
         if (activeTab != null && canReuseBlank) {
             components.useCases.sessionUseCases.loadUrl(cleanUrl, activeTab.id)

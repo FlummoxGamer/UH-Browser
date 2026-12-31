@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -177,7 +178,13 @@ class ImagePreviewActivity : AppCompatActivity() {
                         onSearchWeb = { query ->
                             val components = (context.applicationContext as UHApp).components
                             val searchUrl = SearchEnginePrefs.getSearchUrl(context, query)
-                            components.useCases.tabsUseCases.addTab(searchUrl, selectTab = true)
+                            val newTabId = components.useCases.tabsUseCases.addTab(searchUrl, selectTab = true)
+                            startActivity(
+                                Intent(this@ImagePreviewActivity, HomeActivity::class.java).apply {
+                                    putExtra(HomeActivity.EXTRA_SELECT_TAB_ID, newTabId)
+                                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                },
+                            )
                             finish()
                         },
                         onDismiss = { ocrText = null },
@@ -251,17 +258,22 @@ class ImagePreviewActivity : AppCompatActivity() {
                         ) {
                             IconButton(
                                 onClick = { finish() },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier.testTag("image_preview_close_button"),
                             ) {
-                                Icon(
-                                    painter = uhIconPainter(id = UhIconId.UH_IC_CLOSE_24),
-                                    contentDescription = "Close",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = uhIconPainter(id = UhIconId.UH_IC_CLOSE_24),
+                                        contentDescription = "Close",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                             Text(
                                 text = displayName,
@@ -292,6 +304,7 @@ class ImagePreviewActivity : AppCompatActivity() {
                                 if (!isLocalUri) {
                                     IconButton(
                                         enabled = !isBusy,
+                                        modifier = Modifier.testTag("image_preview_download_button"),
                                         onClick = {
                                             ContextMenuActions.enqueueSmartDownload(
                                                 context = context,
@@ -314,6 +327,7 @@ class ImagePreviewActivity : AppCompatActivity() {
                                 }
                                 IconButton(
                                     enabled = !isBusy,
+                                    modifier = Modifier.testTag("image_preview_copy_button"),
                                     onClick = {
                                         isBusy = true
                                         scope.launch {
@@ -335,6 +349,7 @@ class ImagePreviewActivity : AppCompatActivity() {
                                 }
                                 IconButton(
                                     enabled = !isBusy,
+                                    modifier = Modifier.testTag("image_preview_ocr_button"),
                                     onClick = {
                                         isBusy = true
                                         scope.launch {
@@ -351,7 +366,7 @@ class ImagePreviewActivity : AppCompatActivity() {
                                     },
                                 ) {
                                     Icon(
-                                        painter = uhIconPainter(id = UhIconId.UH_IC_TRANSLATE_24),
+                                        painter = uhIconPainter(id = UhIconId.UH_IC_OCR_TEXT_24),
                                         contentDescription = "Extract text",
                                         tint = Color.White,
                                         modifier = Modifier.size(20.dp),
@@ -359,6 +374,7 @@ class ImagePreviewActivity : AppCompatActivity() {
                                 }
                                 IconButton(
                                     enabled = !isBusy,
+                                    modifier = Modifier.testTag("image_preview_share_button"),
                                     onClick = {
                                         isBusy = true
                                         scope.launch {

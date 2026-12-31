@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import app.harvester.companion.theme.uhIconPainter
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,13 +136,21 @@ fun UHAddressBar(
 
     val textState = rememberTextFieldState()
     val focusRequester = remember { FocusRequester() }
+    var selectAllOnInitialEdit by remember(isEditing) { mutableStateOf(isEditing && editText.isNotEmpty()) }
 
     LaunchedEffect(url, isEditing, editText) {
         val targetText = if (!isEditing) formatUrl(url) else editText
         if (textState.text.toString() != targetText) {
             textState.edit {
                 replace(0, length, targetText)
-                placeCursorAtEnd()
+                if (isEditing && selectAllOnInitialEdit && targetText.isNotEmpty()) {
+                    selection = TextRange(0, length)
+                } else {
+                    placeCursorAtEnd()
+                }
+            }
+            if (isEditing && targetText.isNotEmpty()) {
+                selectAllOnInitialEdit = false
             }
         }
     }

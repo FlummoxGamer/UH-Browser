@@ -183,6 +183,44 @@
                     }
                     return;
                 }
+                if (msg.action === "REQUEST_COOKIE_HEADER" && msg.requestId && msg.url) {
+                    const reqUrl = String(msg.url);
+                    let lookupUrl = reqUrl;
+                    try {
+                        const parsed = new URL(reqUrl);
+                        if (parsed.hostname.toLowerCase() === "youtu.be") {
+                            lookupUrl = "https://www.youtube.com/";
+                        }
+                    } catch (_e) {}
+                    if (!api.cookies || !api.cookies.getAll) {
+                        api.runtime.sendNativeMessage("uhApp", {
+                            type: "COOKIE_HEADER_RESULT",
+                            requestId: msg.requestId,
+                            cookie: ""
+                        }).catch(() => {});
+                        return;
+                    }
+                    api.cookies.getAll({ url: lookupUrl })
+                        .then((cookies) => {
+                            const pair = (cookies || [])
+                                .filter((c) => c && c.name && (!c.storeId || !String(c.storeId).toLowerCase().includes("private")))
+                                .map((c) => `${c.name}=${c.value || ""}`)
+                                .join("; ");
+                            api.runtime.sendNativeMessage("uhApp", {
+                                type: "COOKIE_HEADER_RESULT",
+                                requestId: msg.requestId,
+                                cookie: pair
+                            }).catch(() => {});
+                        })
+                        .catch(() => {
+                            api.runtime.sendNativeMessage("uhApp", {
+                                type: "COOKIE_HEADER_RESULT",
+                                requestId: msg.requestId,
+                                cookie: ""
+                            }).catch(() => {});
+                        });
+                    return;
+                }
                 if (msg.action === "APPLY_WEB_SUBTITLE_STYLE") {
                     if (B.activeMainHost && !msg.topHost) {
                         msg.topHost = B.activeMainHost;

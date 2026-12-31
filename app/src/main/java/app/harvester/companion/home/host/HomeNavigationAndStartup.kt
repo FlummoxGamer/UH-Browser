@@ -50,6 +50,7 @@ sealed interface UhRoute {
     data object Downloads : UhRoute
     data object DownloadSettings : UhRoute
     data class MediaDownloader(val initialUrl: String? = null) : UhRoute
+    data object MediaDownloaderSettings : UhRoute
     data object History : UhRoute
     data object Bookmarks : UhRoute
 }
@@ -381,6 +382,7 @@ internal class HomeActivityNavHelper(
             is UhRoute.Downloads,
             is UhRoute.DownloadSettings,
             is UhRoute.MediaDownloader,
+            is UhRoute.MediaDownloaderSettings,
             is UhRoute.History,
             is UhRoute.Bookmarks,
             -> {
@@ -587,6 +589,7 @@ internal class HomeBackNavigator(
                     is UhRoute.Downloads,
                     is UhRoute.DownloadSettings,
                     is UhRoute.MediaDownloader,
+                    is UhRoute.MediaDownloaderSettings,
                     is UhRoute.History,
                     is UhRoute.Bookmarks,
                     -> {

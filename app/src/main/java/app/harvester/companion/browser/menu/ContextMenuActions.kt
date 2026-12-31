@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import app.harvester.companion.HomeIntentRouter
 import app.harvester.companion.ImagePreviewActivity
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.downloads.UhDownloadPromptController
@@ -73,6 +74,7 @@ object ContextMenuActions {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, clean)
             }
+            HomeIntentRouter.suppressAutoPipForContext(context)
             context.startActivity(Intent.createChooser(intent, title))
         } catch (e: Exception) {
             UHLog.w("context", "shareText failed: ${e.message}")

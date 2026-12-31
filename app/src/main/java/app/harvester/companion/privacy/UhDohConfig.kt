@@ -98,8 +98,9 @@ data class ResolvedDohConfig(
 )
 
 /**
- * Resolves strict DoH (TRR mode 3) settings with automatic secondary DoH failover,
- * VPN / Android Private DNS auto-yield, and strict custom endpoint validation.
+ * Resolves Encrypted DNS (DoH TRR mode 2 / INCREASED with OS DNS fallback),
+ * automatic secondary DoH failover, VPN / Android Private DNS auto-yield, and
+ * strict custom endpoint validation.
  */
 object UhDohConfig {
 
@@ -157,7 +158,7 @@ object UhDohConfig {
 
         val nextStep = failoverIndex.incrementAndGet()
         val fallback = pickFailoverProvider(appCtx, nextStep) ?: return false
-        UHLog.i("dns", "Strict DoH auto-failover -> ${fallback.label} (${fallback.dohUrl})")
+        UHLog.i("dns", "DoH auto-failover -> ${fallback.label} (${fallback.dohUrl})")
         UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
         return true
     }
@@ -197,7 +198,7 @@ object UhDohConfig {
             val secondary = pickFailoverProvider(appCtx, step)
             if (secondary != null) {
                 return ResolvedDohConfig(
-                    mode = Engine.DohSettingsMode.MAX,
+                    mode = Engine.DohSettingsMode.INCREASED,
                     url = secondary.dohUrl,
                     bootstrapIp = secondary.bootstrapIp,
                     provider = secondary,
@@ -208,7 +209,7 @@ object UhDohConfig {
         if (configured == DohProvider.OFF && sessionActive) {
             val def = DohProvider.DEFAULT_PROVIDER
             return ResolvedDohConfig(
-                mode = Engine.DohSettingsMode.MAX,
+                mode = Engine.DohSettingsMode.INCREASED,
                 url = def.dohUrl,
                 bootstrapIp = def.bootstrapIp,
                 provider = def,
@@ -219,7 +220,7 @@ object UhDohConfig {
             val customUrl = SettingsPrefs.getString(appCtx, SettingsPrefs.K_ADV_DOH_CUSTOM_URL, "").trim()
             return if (isValidCustomDohUrl(customUrl)) {
                 ResolvedDohConfig(
-                    mode = Engine.DohSettingsMode.MAX,
+                    mode = Engine.DohSettingsMode.INCREASED,
                     url = customUrl,
                     bootstrapIp = "",
                     provider = DohProvider.CUSTOM,
@@ -227,7 +228,7 @@ object UhDohConfig {
             } else {
                 val def = DohProvider.DEFAULT_PROVIDER
                 ResolvedDohConfig(
-                    mode = Engine.DohSettingsMode.MAX,
+                    mode = Engine.DohSettingsMode.INCREASED,
                     url = def.dohUrl,
                     bootstrapIp = def.bootstrapIp,
                     provider = def,
@@ -236,7 +237,7 @@ object UhDohConfig {
         }
 
         return ResolvedDohConfig(
-            mode = Engine.DohSettingsMode.MAX,
+            mode = Engine.DohSettingsMode.INCREASED,
             url = configured.dohUrl,
             bootstrapIp = configured.bootstrapIp,
             provider = configured,

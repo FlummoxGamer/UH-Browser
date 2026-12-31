@@ -145,6 +145,10 @@ internal object BrowserTabObserver {
                                 if (currentSession != null) {
                                     val watchedTabId = tab.id
                                     val listener = object : mozilla.components.concept.engine.EngineSession.Observer {
+                                        override fun onFirstContentfulPaint() {
+                                            compositorHelper.clearCover(engineViewProvider())
+                                        }
+
                                         override fun onCrash() {
                                             val latest = components.store.state.selectedTab ?: return
                                             if (latest.id == watchedTabId) {
@@ -250,7 +254,15 @@ internal object BrowserTabObserver {
                                     if (!ReaderModeManager.state.value.isActive) {
                                         val bg = ThemePrefs.resolveWebCoverColorInt(ctx)
                                         compositorHelper.applyClearColor(tab, bg)
-                                        compositorHelper.clearCover(engineViewProvider())
+                                        if (content.loading && !viewModel.isHoldingHomeForFirstPaint.value) {
+                                            compositorHelper.applyNativeCover(
+                                                context = ctx,
+                                                selectedTab = tab,
+                                                forceCoverUntilPaint = true,
+                                            )
+                                        } else if (!content.loading) {
+                                            compositorHelper.clearCover(engineViewProvider())
+                                        }
                                     }
                                 }
                                 if (tabChanged) {

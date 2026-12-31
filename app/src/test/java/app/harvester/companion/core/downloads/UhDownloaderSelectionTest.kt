@@ -180,4 +180,16 @@ class UhDownloaderSelectionTest {
             UhMediaProbeCacheAndCheckpoints.canonicalUrlKey("https://www.example.com/watch/?v=123"),
         )
     }
+
+    @Test
+    fun subtitleLangOptions_coversAllIsoLanguagesWithPinnedCommonTop() {
+        val options = UhDownloaderPrefs.subtitleLangOptions
+        val codes = options.map { it.first }
+        assertEquals("auto", codes.first())
+        assertEquals(codes.size, codes.distinct().size)
+        assertTrue("Expected full ISO-639 coverage (>150 languages)", codes.size > 150)
+        // Pinned languages appear right after "auto" and before remaining sorted languages
+        val topCodes = codes.take(10)
+        assertTrue(topCodes.containsAll(listOf("auto", "en", "es", "hi", "ja")))
+    }
 }

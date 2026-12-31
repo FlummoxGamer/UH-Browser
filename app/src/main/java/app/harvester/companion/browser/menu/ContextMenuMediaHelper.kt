@@ -10,6 +10,7 @@ import android.net.Uri
 import android.util.Base64
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import app.harvester.companion.HomeIntentRouter
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.network.UhHttpClient
 import app.harvester.companion.startup.MlKitLazyInit
@@ -85,6 +86,7 @@ internal object ContextMenuMediaHelper {
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
+                    HomeIntentRouter.suppressAutoPipForContext(context)
                     context.startActivity(Intent.createChooser(intent, "Share image"))
                 }
                 true

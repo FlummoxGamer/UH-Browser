@@ -45,7 +45,7 @@
 
         const targetBase = B.getRegistrableBase(reqHost);
         const sourceBase = sourceHost ? B.getRegistrableBase(sourceHost) : "";
-        if (sourceBase && SAFE_SEARCH_SOURCE_BASES.has(sourceBase) && !(opts && opts.isNewPopupTab)) {
+        if (sourceBase && SAFE_SEARCH_SOURCE_BASES.has(sourceBase)) {
             return false;
         }
         const isThirdParty = !sourceBase || targetBase !== sourceBase;

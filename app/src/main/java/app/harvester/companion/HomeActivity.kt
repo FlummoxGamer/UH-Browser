@@ -31,6 +31,7 @@ import androidx.lifecycle.lifecycleScope
 import app.harvester.companion.browser.BrowserViewModel
 import app.harvester.companion.browser.toolbar.UhGlobalToolbar
 import app.harvester.companion.capture.CaptureFloatingPill
+import app.harvester.companion.core.downloads.UhDownloaderSettingsScreen
 import app.harvester.companion.core.downloads.UhMediaDownloaderScreen
 import app.harvester.companion.data.downloads.ui.UhDownloadSettingsScreen
 import app.harvester.companion.data.downloads.ui.UhDownloadsRouteScreen
@@ -210,13 +211,23 @@ class HomeActivity : AppCompatActivity() {
             val updateManifest by UpdateRepository.manifest.collectAsState()
             val updateDownloadState by UpdateRepository.downloadState.collectAsState()
 
-            LaunchedEffect(mountHostLayers, showComposeSplash, updateBadgeVisible) {
+            LaunchedEffect(
+                mountHostLayers,
+                showComposeSplash,
+                updateBadgeVisible,
+                updateManifest,
+                updateDownloadState,
+            ) {
                 if (mountHostLayers && !showComposeSplash) {
                     if (!launchUpdateChecked) {
                         launchUpdateChecked = true
                         UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
                     }
-                    if (updateBadgeVisible) {
+                    if (
+                        updateBadgeVisible ||
+                        updateManifest != null ||
+                        updateDownloadState is app.harvester.companion.update.UpdateDownloadState.ReadyToInstall
+                    ) {
                         UpdateRepository.ensureLaunchSheetPromptedIfEligible(this@HomeActivity)
                     }
                 }
@@ -292,9 +303,11 @@ class HomeActivity : AppCompatActivity() {
                                     initialUrl = currentRoute.initialUrl,
                                     currentTabUrl = selectedTab?.content?.url.orEmpty(),
                                     isCurrentTabPrivate = selectedTab?.content?.private == true,
+                                    onSettingsClick = { appRouter.openLibrary(UhRoute.MediaDownloaderSettings) },
                                     onBackClick = { appRouter.popBack() },
                                 )
                             }
+                            is UhRoute.MediaDownloaderSettings -> UhDownloaderSettingsScreen(onBack = { appRouter.popBack() })
                             is UhRoute.History -> HistoryScreen(
                                 onNavigateBack = { appRouter.popBack() },
                                 onOpenUrl = { url -> appRouter.navigateToBrowser(url = url) },
@@ -344,6 +357,9 @@ class HomeActivity : AppCompatActivity() {
 
                     val activeManifest = updateManifest
                     if (showLaunchUpdateSheet && activeManifest != null && !showComposeSplash && !isInPipMode && !isHtml5VideoFullscreen) {
+                        LaunchedEffect(activeManifest.versionCode) {
+                            UpdateRepository.markLaunchSheetPresented(activeManifest.versionCode)
+                        }
                         UpdateAvailableBottomSheet(
                             manifest = activeManifest,
                             downloadState = updateDownloadState,
@@ -398,6 +414,12 @@ class HomeActivity : AppCompatActivity() {
 
     fun requestVideoPipNow() = requestWebPipOnly()
 
+    fun suppressAutoPipForChooser(durationMs: Long = 4_500L) {
+        if (::pipController.isInitialized) {
+            pipController.suppressAutoPipTemporarily(durationMs)
+        }
+    }
+
     fun isPersistentBrowserVisible(): Boolean =
         if (::navHelper.isInitialized) navHelper.isBrowserFragmentAttachedAndVisible() else isBrowserFragmentVisible
 
@@ -429,6 +451,9 @@ class HomeActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::pipController.isInitialized) {
+            pipController.clearTemporaryPipSuppression()
+        }
         if (!isInPictureInPictureMode && ::pipController.isInitialized && !pipController.isTransitioning()) {
             isInPipMode = false
         }

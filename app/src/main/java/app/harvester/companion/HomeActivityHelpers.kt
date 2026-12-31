@@ -5,12 +5,14 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.View
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -74,6 +76,22 @@ object HomeIntentRouter {
         }
     }
 
+    fun suppressAutoPipForContext(context: Context?, durationMs: Long = 4_500L) {
+        var current = context
+        var hops = 0
+        while (current is ContextWrapper && hops < 8) {
+            if (current is HomeActivity) {
+                current.suppressAutoPipForChooser(durationMs)
+                return
+            }
+            current = current.baseContext
+            hops++
+        }
+        if (current is HomeActivity) {
+            current.suppressAutoPipForChooser(durationMs)
+        }
+    }
+
     fun navigateFromMenu(activity: HomeActivity, router: UhAppRouter, route: UhRoute) {
         activity.window?.decorView?.post {
             try {
@@ -121,7 +139,10 @@ object HomeIntentRouter {
             if (components != null) {
                 components.useCases.tabsUseCases.selectTab(targetTabId)
                 if (router.currentRoute !is UhRoute.Browser) {
-                    router.navigateToBrowser(deferRevealUntilFirstPaint = false)
+                    router.navigateToBrowser(
+                        deferRevealUntilFirstPaint = false,
+                        targetTabId = targetTabId,
+                    )
                 }
             }
             return
@@ -207,6 +228,8 @@ class HomePipController(
     @Volatile
     private var lockedPipAspectRatio: android.util.Rational? = null
     @Volatile
+    private var pipSuppressedUntilElapsedMs: Long = 0L
+    @Volatile
     private var activePipTabId: String? = null
     private var scopeRef: LifecycleCoroutineScope? = null
 
@@ -270,7 +293,7 @@ class HomePipController(
                         val onBrowser = activity.appRouter.currentRoute is UhRoute.Browser &&
                             activity.isPersistentBrowserVisible()
                         val tab = (activity.application as? UHApp)?.components?.store?.state?.selectedTab
-                        val canAutoEnter = pipEnabled && onBrowser &&
+                        val canAutoEnter = pipEnabled && onBrowser && !isPipSuppressed() &&
                             UhMediaController.hasActivePlayingVideo(tab, allowPaused = false)
                         val ratio = if (canAutoEnter) UhMediaController.resolveActiveVideoAspectRatio() else null
                         val rectSig = if (canAutoEnter && snap.videoRect != null) {
@@ -300,10 +323,36 @@ class HomePipController(
         }
     }
 
+    private fun isPipSuppressed(): Boolean = SystemClock.elapsedRealtime() < pipSuppressedUntilElapsedMs
+
+    fun suppressAutoPipTemporarily(durationMs: Long = 4_500L) {
+        pipSuppressedUntilElapsedMs = SystemClock.elapsedRealtime() + durationMs
+        autoEnterArmed = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isInPipMode && !isTransitioningPip) {
+            runCatching {
+                val snap = UhMediaController.state.value
+                activity.setPictureInPictureParams(
+                    buildPipParams(
+                        isPlaying = snap.isPlaying,
+                        isMuted = snap.isMuted,
+                        includeSourceRect = false,
+                        autoEnter = false,
+                        aspectOverride = lockedPipAspectRatio,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun clearTemporaryPipSuppression() {
+        pipSuppressedUntilElapsedMs = 0L
+    }
+
     fun isTransitioning(): Boolean = isTransitioningPip
 
     fun shouldHideChromeForLeave(isOnBrowserDestination: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isOnBrowserDestination) return false
+        if (isPipSuppressed()) return false
         if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)) return false
         val tab = (activity.application as? UHApp)?.components?.store?.state?.selectedTab ?: return false
         return UhMediaController.hasActivePlayingVideo(tab, allowPaused = false)
@@ -320,6 +369,7 @@ class HomePipController(
 
     fun tryEnterPipIfVideoPlaying(isOnBrowserDestination: Boolean, isManualRequest: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (!isManualRequest && isPipSuppressed()) return
         if (!SettingsPrefs.getBool(activity, SettingsPrefs.K_PIP_ENABLED, true)) {
             if (isManualRequest) {
                 android.widget.Toast.makeText(activity, "Picture-in-Picture is disabled in Video Options", android.widget.Toast.LENGTH_SHORT).show()

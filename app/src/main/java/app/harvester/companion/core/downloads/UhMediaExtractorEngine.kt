@@ -1,6 +1,7 @@
 package app.harvester.companion.core.downloads
 
 import android.content.Context
+import app.harvester.companion.GeckoWebExtensionBridge
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.network.UhHttpClient
 import dev.ffmpegkit_maintained.ytdlp.YtDlp
@@ -86,6 +87,29 @@ internal object UhMediaExtractorEngine {
         return host.endsWith("googlevideo.com") || host == "youtube.com" || host.endsWith(".youtube.com")
     }
 
+    private fun isYouTubeSignInGateError(message: String?): Boolean {
+        val msg = message.orEmpty().lowercase(Locale.ROOT)
+        if (msg.isBlank()) return false
+        return msg.contains("sign in") ||
+            msg.contains("confirm you") ||
+            msg.contains("not a bot") ||
+            msg.contains("accounts.google.com") ||
+            msg.contains("signin/rejected") ||
+            msg.contains("login_required") ||
+            msg.contains("cookies are required") ||
+            msg.contains("age-restricted")
+    }
+
+    private suspend fun resolveNonPrivateYouTubeHeaders(
+        pageUrl: String,
+        baseHeaders: Map<String, String>,
+    ): Map<String, String> {
+        val existing = baseHeaders.entries.firstOrNull { it.key.equals("Cookie", true) }?.value.orEmpty()
+        if (existing.isNotBlank()) return baseHeaders
+        val geckoCookie = runCatching { GeckoWebExtensionBridge.requestSiteCookieHeader(pageUrl) }.getOrDefault("")
+        return if (geckoCookie.isNotBlank()) baseHeaders + ("Cookie" to geckoCookie) else baseHeaders
+    }
+
     private fun ensurePythonEngineInitialized(context: Context): Boolean {
         if (pythonEngineReady.get()) return true
         synchronized(engineInitLock) {
@@ -137,18 +161,40 @@ internal object UhMediaExtractorEngine {
                         downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
                     )
                     if (betaFirst.isSuccess) return@withTimeoutOrNull betaFirst
-                    extractWithAlphaEngine(appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate, headers)
+                    val condHeaders = if (!isPrivate) resolveNonPrivateYouTubeHeaders(cleanUrl, headers) else emptyMap()
+                    extractWithAlphaEngine(
+                        appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                        isPrivate, condHeaders, allowYtCookies = !isPrivate && condHeaders.isNotEmpty(),
+                    )
                 } else {
-                    val alphaBudget = (effectiveTimeout * 2L / 3L).coerceAtLeast(4_500L)
-                    val primaryRes = withTimeoutOrNull(alphaBudget) {
-                        extractWithAlphaEngine(appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate, headers)
+                    val alphaBudget = (effectiveTimeout / 2L).coerceIn(4_500L, 7_500L)
+                    var primaryRes = withTimeoutOrNull(alphaBudget) {
+                        extractWithAlphaEngine(
+                            appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                            isPrivate, headers, allowYtCookies = false,
+                        )
                     } ?: Result.failure(IllegalStateException("Primary extractor timed out"))
+
+                    // Conditional non-Private YouTube cookie retry ONLY when unauthenticated Alpha hits a sign-in gate.
+                    if (!isPrivate && primaryRes.isFailure && isYouTubeSignInGateError(primaryRes.exceptionOrNull()?.message)) {
+                        val ytHeaders = resolveNonPrivateYouTubeHeaders(cleanUrl, headers)
+                        val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
+                        if (hasCookies) {
+                            primaryRes = withTimeoutOrNull(4_500L) {
+                                extractWithAlphaEngine(
+                                    appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                                    isPrivate = false, headers = ytHeaders, allowYtCookies = true,
+                                )
+                            } ?: primaryRes
+                        }
+                    }
+
                     val primaryMedia = primaryRes.getOrNull()
                     val maxAlphaHeight = primaryMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
                     if (primaryMedia != null && maxAlphaHeight >= 720) {
                         return@withTimeoutOrNull primaryRes
                     }
-                    // Automatic upgrade if Alpha failed OR returned only low-res <= 360p/480p formats
+                    // Automatic fast escalation to Beta if Alpha is sign-in gated, fails, or is <= 480p.
                     val betaRes = UhMediaExtractorParsers.extractWithBetaEngine(
                         downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
                     )
@@ -168,7 +214,10 @@ internal object UhMediaExtractorEngine {
                     }
                 }
             } else {
-                extractWithAlphaEngine(appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate, headers)
+                extractWithAlphaEngine(
+                    appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                    isPrivate, headers, allowYtCookies = false,
+                )
             }
         } ?: Result.failure(IllegalStateException("Timed out after ${effectiveTimeout / 1000L} seconds"))
 
@@ -186,6 +235,7 @@ internal object UhMediaExtractorEngine {
         fallbackDurationSec: Long,
         isPrivate: Boolean,
         headers: Map<String, String>,
+        allowYtCookies: Boolean = false,
     ): Result<UhExtractedMedia> {
         if (!ensurePythonEngineInitialized(appCtx)) {
             return Result.failure(IllegalStateException("Built-in Media Engine unavailable on this device"))
@@ -194,7 +244,9 @@ internal object UhMediaExtractorEngine {
         var cookieFile: File? = null
         return try {
             val isYt = isYouTubeUrl(pageUrl)
-            cookieFile = if (!isPrivate && !isYt) UhMediaExtractorParsers.writeCookieFile(tempDir, pageUrl, headers) else null
+            cookieFile = if (!isPrivate && (!isYt || allowYtCookies)) {
+                UhMediaExtractorParsers.writeCookieFile(tempDir, pageUrl, headers)
+            } else null
             val rawOut = UhMediaExtractorParsers.probeViaPythonBridge(
                 appCtx = appCtx,
                 pageUrl = pageUrl,
@@ -585,7 +637,7 @@ internal object UhMediaExtractorEngine {
         }
 
         if (ensurePythonEngineInitialized(appCtx)) {
-            val pyRes = runCatching {
+            var pyRes = runCatching {
                 UhMediaExtractorParsers.downloadWithPythonEngine(
                     appCtx = appCtx,
                     meta = currentMeta,
@@ -596,8 +648,32 @@ internal object UhMediaExtractorEngine {
                     expectedBytes = expectedBytes,
                     concurrentFragments = concurrentFragments,
                     isCancelledOrPaused = isCancelledOrPaused,
+                    allowYtCookies = false,
                     onProgress = onProgress,
                 )
+            }
+            val firstPyErr = pyRes.exceptionOrNull()
+            if (pyRes.isFailure && !currentMeta.isPrivate && isYouTubeUrl(currentMeta.pageUrl) && isYouTubeSignInGateError(firstPyErr?.message)) {
+                val ytHeaders = resolveNonPrivateYouTubeHeaders(currentMeta.pageUrl, currentMeta.headers)
+                val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
+                if (hasCookies) {
+                    val authedMeta = currentMeta.copy(headers = ytHeaders)
+                    pyRes = runCatching {
+                        UhMediaExtractorParsers.downloadWithPythonEngine(
+                            appCtx = appCtx,
+                            meta = authedMeta,
+                            formatSelector = formatSelector,
+                            trackHeaders = activeHeaders,
+                            workDir = workDir,
+                            prefix = prefix,
+                            expectedBytes = expectedBytes,
+                            concurrentFragments = concurrentFragments,
+                            isCancelledOrPaused = isCancelledOrPaused,
+                            allowYtCookies = true,
+                            onProgress = onProgress,
+                        )
+                    }
+                }
             }
             val pyFile = pyRes.getOrNull()
             if (pyFile != null) {

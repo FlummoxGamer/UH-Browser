@@ -395,12 +395,13 @@ internal object UpdateMirrorResolver {
     private const val REPO_PATH = "FlummoxGamer/UH-Browser"
     private val KNOWN_PROXY_PREFIXES = listOf(
         "https://gh-proxy.com/",
-        "https://ghfast.top/",
         "https://mirror.ghproxy.com/",
     )
 
+    private val LEGACY_STRIP_PREFIXES = KNOWN_PROXY_PREFIXES + "https://ghfast.top/"
+
     private val deadProxyHosts = ConcurrentHashMap.newKeySet<String>()
-    private val KNOWN_PROXY_HOSTS = setOf("gh-proxy.com", "ghfast.top", "mirror.ghproxy.com")
+    private val KNOWN_PROXY_HOSTS = setOf("gh-proxy.com", "mirror.ghproxy.com")
 
     fun isMirrorSkipped(url: String): Boolean {
         val host = extractHost(url) ?: return false
@@ -438,7 +439,6 @@ internal object UpdateMirrorResolver {
         return listOf(
             directRaw,
             "https://gh-proxy.com/$directRaw",
-            "https://ghfast.top/$directRaw",
         ).filterNot(::isMirrorSkipped)
     }
 
@@ -490,10 +490,9 @@ internal object UpdateMirrorResolver {
         candidates.add(canonical)
         if (isGitHubAsset) {
             candidates.add("https://gh-proxy.com/$canonical")
-            candidates.add("https://ghfast.top/$canonical")
             candidates.add("https://mirror.ghproxy.com/$canonical")
         }
-        if (trimmed != canonical) {
+        if (trimmed != canonical && !trimmed.contains("ghfast.top", ignoreCase = true)) {
             candidates.add(trimmed)
         }
         val active = candidates.filterNot(::isMirrorSkipped)
@@ -511,13 +510,12 @@ internal object UpdateMirrorResolver {
 
     fun mirrorLabelForUrl(url: String): String = when {
         url.startsWith("https://gh-proxy.com/", ignoreCase = true) -> "Mirror 1"
-        url.startsWith("https://ghfast.top/", ignoreCase = true) -> "Mirror 2"
-        url.startsWith("https://mirror.ghproxy.com/", ignoreCase = true) -> "Mirror 3"
+        url.startsWith("https://mirror.ghproxy.com/", ignoreCase = true) -> "Mirror 2"
         else -> "Direct"
     }
 
     private fun stripKnownProxyPrefix(url: String): String {
-        for (prefix in KNOWN_PROXY_PREFIXES) {
+        for (prefix in LEGACY_STRIP_PREFIXES) {
             if (url.startsWith(prefix, ignoreCase = true)) {
                 val inner = url.substring(prefix.length)
                 if (inner.startsWith("https://") || inner.startsWith("http://")) {
