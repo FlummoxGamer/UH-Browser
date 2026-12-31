@@ -10,6 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mozilla.components.browser.state.selector.selectedTab
@@ -133,27 +135,35 @@ object IspBlockRecoveryState {
             if (upperErr.contains("UNKNOWN_HOST") || upperErr.contains("NET_TIMEOUT") || upperErr.contains("NET_RESET")) {
                 val now = System.currentTimeMillis()
                 val prevAttempt = recentlyReloadedHosts[host] ?: 0L
-                if (now - prevAttempt < 8_000L) return
+                if (now - prevAttempt < 12_000L) return
+                recentlyReloadedHosts[host] = now
                 scope.launch {
                     val currentProvider = UhDohConfig.resolve(appCtx).provider
-                    val healthyDoh = findHealthyDohProviderExcluding(host, currentProvider)
-                    if (healthyDoh != null) {
-                        recentlyReloadedHosts[host] = System.currentTimeMillis()
-                        UhDohConfig.switchToVerifiedProvider(appCtx, healthyDoh) {
+                    val healthyForTarget = findHealthyDohProviderExcluding(host, currentProvider)
+                    if (healthyForTarget != null) {
+                        UhDohConfig.switchToVerifiedProvider(appCtx, healthyForTarget, preferIpEndpoint = true) {
+                            reloadOrLoadTarget(appCtx, url)
+                        }
+                        return@launch
+                    }
+
+                    // If current DoH resolves known-good domains cleanly, the failure is genuine
+                    // domain/server unavailability (NXDOMAIN or host down) — stop flapping resolvers
+                    // so the inline error page commits cleanly on the failed URL.
+                    if (isCurrentDohHealthy(currentProvider)) {
+                        return@launch
+                    }
+
+                    // Active DoH endpoint appears unreachable on this network: try a healthy IP-based
+                    // DoH fallback first, or yield cleanly to OS DNS.
+                    val workingIpDoh = findHealthyDohProviderExcluding("example.com", currentProvider)
+                    if (workingIpDoh != null) {
+                        UhDohConfig.switchToVerifiedProvider(appCtx, workingIpDoh, preferIpEndpoint = true) {
                             reloadOrLoadTarget(appCtx, url)
                         }
                     } else {
-                        val osIps = resolveOsIpsFast(host)
-                        if (osIps.any { !isSinkholeIp(it) }) {
-                            recentlyReloadedHosts[host] = System.currentTimeMillis()
-                            UhDohConfig.switchToVerifiedProvider(appCtx, DohProvider.OFF) {
-                                reloadOrLoadTarget(appCtx, url)
-                            }
-                        } else if (!isCurrentDohHealthy(currentProvider)) {
-                            recentlyReloadedHosts[host] = System.currentTimeMillis()
-                            UhDohConfig.advanceFailover(appCtx) {
-                                reloadOrLoadTarget(appCtx, url)
-                            }
+                        UhDohConfig.switchToVerifiedProvider(appCtx, DohProvider.OFF, preferIpEndpoint = false) {
+                            reloadOrLoadTarget(appCtx, url)
                         }
                     }
                 }
@@ -233,19 +243,29 @@ object IspBlockRecoveryState {
         return probeEndpoint(template, "example.com")
     }
 
-    private fun findHealthyDohProviderExcluding(host: String, exclude: DohProvider): DohProvider? {
-        for ((provider, template) in DOH_PROVIDER_PROBES) {
-            if (provider == exclude) continue
-            if (probeEndpoint(template, host)) return provider
+    private suspend fun findHealthyDohProviderExcluding(host: String, exclude: DohProvider): DohProvider? {
+        return coroutineScope {
+            val candidates = DOH_PROVIDER_PROBES.filter { it.first != exclude }
+            val checks = candidates.map { (provider, template) ->
+                async {
+                    provider to probeEndpoint(template, host)
+                }
+            }
+            checks.firstOrNull { it.await().second }?.let { deferred ->
+                deferred.await().first
+            }
         }
-        return null
     }
 
-    private fun probeDohReachable(host: String): Boolean {
-        for (template in DOH_PROBE_ENDPOINTS) {
-            if (probeEndpoint(template, host)) return true
+    private suspend fun probeDohReachable(host: String): Boolean {
+        return coroutineScope {
+            val checks = DOH_PROBE_ENDPOINTS.map { template ->
+                async {
+                    probeEndpoint(template, host)
+                }
+            }
+            checks.any { it.await() }
         }
-        return false
     }
 
     private fun probeEndpoint(template: String, host: String): Boolean {

@@ -93,7 +93,7 @@ internal fun UhInstantAnswerCard(
             }
             IconButton(
                 onClick = { onFillResult(item.result) },
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     painter = uhIconPainter(id = UhIconId.UH_IC_EDIT_24),
@@ -104,7 +104,7 @@ internal fun UhInstantAnswerCard(
             }
             IconButton(
                 onClick = copyResult,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     painter = uhIconPainter(id = UhIconId.UH_IC_COPY_24),

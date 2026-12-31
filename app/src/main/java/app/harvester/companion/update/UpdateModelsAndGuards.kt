@@ -403,6 +403,10 @@ internal object UpdateMirrorResolver {
     private val deadProxyHosts = ConcurrentHashMap.newKeySet<String>()
     private val KNOWN_PROXY_HOSTS = setOf("gh-proxy.com", "mirror.ghproxy.com")
 
+    fun clearDeadMirrors() {
+        deadProxyHosts.clear()
+    }
+
     fun isMirrorSkipped(url: String): Boolean {
         val host = extractHost(url) ?: return false
         return host in KNOWN_PROXY_HOSTS && host in deadProxyHosts
@@ -436,9 +440,12 @@ internal object UpdateMirrorResolver {
 
     fun manifestCandidateUrls(channel: UpdateChannel = defaultChannel()): List<String> {
         val directRaw = "https://raw.githubusercontent.com/$REPO_PATH/${channel.branch}/${channel.jsonFile}"
+        val jsDelivr = "https://cdn.jsdelivr.net/gh/$REPO_PATH@${channel.branch}/${channel.jsonFile}"
         return listOf(
             directRaw,
+            jsDelivr,
             "https://gh-proxy.com/$directRaw",
+            "https://mirror.ghproxy.com/$directRaw",
         ).filterNot(::isMirrorSkipped)
     }
 
@@ -524,5 +531,35 @@ internal object UpdateMirrorResolver {
             }
         }
         return url
+    }
+}
+
+// --- Section: UpdateLaunchPromptPolicy ---
+
+/**
+ * Pure decision helper determining whether the System Update bottom sheet should automatically
+ * appear on launch while strictly respecting auto-check, skipped versions, and per-launch deduplication.
+ */
+internal object UpdateLaunchPromptPolicy {
+
+    fun shouldShowSheet(
+        manifestVersionCode: Int,
+        installedVersionCode: Int,
+        autoCheckEnabled: Boolean,
+        isVersionSkipped: Boolean,
+        promptedVersionCode: Int,
+        isReadyForVersion: Boolean,
+        userInitiated: Boolean,
+        isAlreadyShowingSameVersion: Boolean = false,
+    ): Boolean {
+        if (manifestVersionCode <= installedVersionCode) return false
+        if (!isReadyForVersion) {
+            if (userInitiated) return false
+            if (!autoCheckEnabled) return false
+            if (isVersionSkipped) return false
+        }
+        if (promptedVersionCode == manifestVersionCode) return false
+        if (isAlreadyShowingSameVersion) return false
+        return true
     }
 }

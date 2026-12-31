@@ -388,12 +388,13 @@ internal object BrowserLifecycleObservers {
                 launch {
                     viewModel.geckoCoverSignal.collect {
                         if (!isHostVisibleProvider()) return@collect
+                        val tab = components.store.state.selectedTab
+                        compositor.invalidateSessionPaint(tab?.engineState?.engineSession)
                         compositor.applyNativeCover(
                             context = context,
-                            selectedTab = components.store.state.selectedTab,
-                            forceCoverUntilPaint = false,
+                            selectedTab = tab,
+                            forceCoverUntilPaint = true,
                         )
-                        compositor.clearCover(engineViewProvider())
                     }
                 }
                 launch {

@@ -507,7 +507,7 @@ internal class HomeActivityNavHelper(
                 val loadCompletedFallback = hasRealUrl &&
                     sawLoadingStarted &&
                     !tab.content.loading &&
-                    tab.content.progress >= 95
+                    (tab.content.progress >= 95 || url.startsWith("data:text/html", ignoreCase = true))
                 if (loadCompletedFallback && !revealed) {
                     revealed = true
                     revealAfterTwoFrames()
@@ -527,7 +527,7 @@ internal class HomeActivityNavHelper(
     companion object {
         const val PERSISTENT_HOME_TAG = "uh_persistent_home"
         const val PERSISTENT_BROWSER_TAG = "uh_persistent_browser"
-        private const val FIRST_PAINT_HOLD_MAX_MS = 1_600L
+        private const val FIRST_PAINT_HOLD_MAX_MS = 12_000L
     }
 }
 

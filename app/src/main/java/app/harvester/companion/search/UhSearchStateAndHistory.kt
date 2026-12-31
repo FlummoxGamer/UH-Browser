@@ -13,6 +13,7 @@ import app.harvester.companion.utils.SearchHistoryUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -120,6 +121,9 @@ class UhSearchViewModel(application: Application) : AndroidViewModel(application
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
             try {
+                if (query.isNotBlank()) {
+                    delay(120L)
+                }
                 val result = UhSearchDataProvider.fetchData(getApplication(), query, includeCurrentTab = showCurrentTab)
                 store.dispatch(UhSearchAction.UpdateResults(result.items, result.clipboardUrl, result.currentTab))
             } catch (e: CancellationException) {

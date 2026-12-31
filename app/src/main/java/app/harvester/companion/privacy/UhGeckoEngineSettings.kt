@@ -76,6 +76,7 @@ internal object UhGeckoEngineSettings {
             dohProviderUrl = doh.url,
             emailTrackerBlockingPrivateBrowsing = true,
             historyTrackingDelegate = historyDelegate,
+            requestInterceptor = UhNavigationRequestInterceptor(ctx.applicationContext),
         )
     }
 

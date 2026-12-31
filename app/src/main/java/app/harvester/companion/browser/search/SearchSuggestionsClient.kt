@@ -53,9 +53,18 @@ class SearchSuggestionClient {
 
     private fun parse(response: String?): List<String>? {
         if (response.isNullOrBlank()) return emptyList()
+        val trimmed = response.trimStart()
         val results = mutableListOf<String>()
+        if (trimmed.startsWith("<")) {
+            val xmlAttrRx = Regex("""data\s*=\s*"([^"\n]{1,120})"""", RegexOption.IGNORE_CASE)
+            for (m in xmlAttrRx.findAll(trimmed)) {
+                val decoded = m.groupValues[1].trim()
+                if (decoded.isNotBlank()) results.add(decoded)
+            }
+            return results.distinct().take(6)
+        }
         try {
-            val jsonArray = JSONArray(response)
+            val jsonArray = JSONArray(trimmed)
             if (jsonArray.length() > 1) {
                 val suggestions = jsonArray.getJSONArray(1)
                 for (i in 0 until suggestions.length()) {
@@ -65,13 +74,13 @@ class SearchSuggestionClient {
             }
         } catch (_: Exception) {
             val rx = Regex(""""([^"\\\n]{2,80})"""")
-            for (m in rx.findAll(response)) {
+            for (m in rx.findAll(trimmed)) {
                 val s = m.groupValues[1].trim()
                 if (s.isNotBlank() && !s.startsWith("http")) {
                     results.add(s)
                 }
             }
         }
-        return results.distinct().take(5)
+        return results.distinct().take(6)
     }
 }

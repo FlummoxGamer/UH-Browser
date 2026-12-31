@@ -146,7 +146,7 @@ internal object BrowserTabObserver {
                                     val watchedTabId = tab.id
                                     val listener = object : mozilla.components.concept.engine.EngineSession.Observer {
                                         override fun onFirstContentfulPaint() {
-                                            compositorHelper.clearCover(engineViewProvider())
+                                            compositorHelper.markSessionFirstPaint(currentSession, engineViewProvider())
                                         }
 
                                         override fun onCrash() {
@@ -252,9 +252,15 @@ internal object BrowserTabObserver {
                                         isPrivate = tab.content.private,
                                     )
                                     if (!ReaderModeManager.state.value.isActive) {
-                                        val bg = ThemePrefs.resolveWebCoverColorInt(ctx)
-                                        compositorHelper.applyClearColor(tab, bg)
-                                        compositorHelper.clearCover(engineViewProvider())
+                                        val holdPaint = content.loading || !compositorHelper.hasSessionPainted(currentSession)
+                                        if (hostChanged && content.loading && content.progress < 15) {
+                                            compositorHelper.invalidateSessionPaint(currentSession)
+                                        }
+                                        compositorHelper.applyNativeCover(
+                                            context = ctx,
+                                            selectedTab = tab,
+                                            forceCoverUntilPaint = holdPaint,
+                                        )
                                     }
                                 }
                                 if (tabChanged) {
@@ -283,7 +289,7 @@ internal object BrowserTabObserver {
                             }
 
                             if (!content.loading) {
-                                compositorHelper.clearCover(engineViewProvider())
+                                compositorHelper.markSessionFirstPaint(currentSession, engineViewProvider())
                                 if (content.url.isNotBlank() && content.url != "about:blank") {
                                     viewModel.clearPendingUrl()
                                 }
@@ -335,7 +341,13 @@ internal object BrowserTabObserver {
                                 UHLog.w("nav_diag", "Silent HTTPS-Only fallback for $watchedHost after ${SILENT_TLS_RECOVERY_MS}ms (Shield remains active)")
                                 viewModel.setPendingUrl(httpUrl)
                                 UhNavigationCompatState.onMainFrameNavigating(httpUrl, watchedHost)
-                                components.useCases.sessionUseCases.loadUrl(httpUrl, watchedTabId)
+                                components.useCases.sessionUseCases.loadUrl(
+                                    httpUrl,
+                                    watchedTabId,
+                                    mozilla.components.concept.engine.EngineSession.LoadUrlFlags.select(
+                                        mozilla.components.concept.engine.EngineSession.LoadUrlFlags.LOAD_FLAGS_REPLACE_HISTORY
+                                    ),
+                                )
                             }
                         }
                     }

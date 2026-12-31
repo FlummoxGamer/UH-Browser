@@ -111,8 +111,6 @@
         return false;
     }
 
-    // Modern Android versions rotated per domain + real engine Gecko version (prevents TLS/JS mismatch)
-    const ANDROID_CROWD_VERSIONS = ["13", "14", "15"];
     const FALLBACK_GECKO_VER = "154.0";
 
     function extractRealGeckoVersion(rawUa) {
@@ -122,6 +120,11 @@
             if (major >= 100 && major < 300) return `${major}.0`;
         }
         return FALLBACK_GECKO_VER;
+    }
+
+    function extractRealAndroidVersion(rawUa) {
+        const m = String(rawUa || "").match(/\bAndroid\s+(\d+(?:\.\d+)?)/i);
+        return m && m[1] ? m[1] : "";
     }
 
     function fnv1a(str) {
@@ -145,38 +148,36 @@
         return String(Date.now().toString(16)) + Math.random().toString(16).slice(2, 10);
     }
 
-    function resolveDomainIdentity(sessionSalt, topSiteBase, rawUa) {
+    function resolveDomainIdentity(_sessionSalt, _topSiteBase, rawUa) {
         const cleaned = String(rawUa || "").replace(/;\s*wv\b/gi, "").replace(/\s{2,}/g, " ").trim();
         const isDesktop = Boolean(
             cleaned && /X11;\s*Linux|Windows\s+NT|Macintosh/i.test(cleaned) && !/Android|Mobile/i.test(cleaned)
         );
-        const domainKey = `${String(sessionSalt || "uh_session")}|${String(topSiteBase || "local")}`;
         const geckoVer = extractRealGeckoVersion(cleaned);
-        const androidVer = ANDROID_CROWD_VERSIONS[fnv1a(`android_ver:${domainKey}`) % ANDROID_CROWD_VERSIONS.length];
+        const androidVer = extractRealAndroidVersion(cleaned);
         if (isDesktop) {
             return {
                 isDesktop: true,
                 androidVer,
                 geckoVer,
-                ua: `Mozilla/5.0 (X11; Linux x86_64; rv:${geckoVer}) Gecko/20100101 Firefox/${geckoVer}`,
+                ua: cleaned || `Mozilla/5.0 (X11; Linux x86_64; rv:${geckoVer}) Gecko/20100101 Firefox/${geckoVer}`,
                 appVersion: "5.0 (X11)"
             };
         }
+        const effectiveAndroid = androidVer || "10";
         return {
             isDesktop: false,
-            androidVer,
+            androidVer: effectiveAndroid,
             geckoVer,
-            ua: `Mozilla/5.0 (Android ${androidVer}; Mobile; rv:${geckoVer}) Gecko/${geckoVer} Firefox/${geckoVer}`,
-            appVersion: `5.0 (Android ${androidVer})`
+            ua: cleaned || `Mozilla/5.0 (Android ${effectiveAndroid}; Mobile; rv:${geckoVer}) Gecko/${geckoVer} Firefox/${geckoVer}`,
+            appVersion: androidVer ? `5.0 (Android ${androidVer})` : "5.0 (Android)"
         };
     }
 
     function sanitizeGeckoUserAgent(rawUa, topSiteBase, sessionSalt) {
         if (!rawUa || typeof rawUa !== "string") return rawUa;
         const cleaned = rawUa.replace(/;\s*wv\b/gi, "").replace(/\s{2,}/g, " ").trim();
-        if (!/Gecko\//i.test(cleaned) && !/Firefox\//i.test(cleaned)) {
-            return cleaned;
-        }
+        if (!cleaned) return rawUa;
         return resolveDomainIdentity(sessionSalt || shieldState.fpSessionSalt, topSiteBase, cleaned).ua;
     }
 

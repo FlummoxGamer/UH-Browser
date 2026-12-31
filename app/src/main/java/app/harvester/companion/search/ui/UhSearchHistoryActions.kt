@@ -116,6 +116,7 @@ internal fun SearchItemActionPopupMenu(
     val context = LocalContext.current
     val (title, target, isUrl) = when (item) {
         is UhSearchListItem.History -> Triple(item.title.ifBlank { item.url }, item.url, true)
+        is UhSearchListItem.Bookmark -> Triple(item.title.ifBlank { item.url }, item.url, true)
         is UhSearchListItem.Suggestion -> Triple(item.title, item.title, false)
         else -> return
     }

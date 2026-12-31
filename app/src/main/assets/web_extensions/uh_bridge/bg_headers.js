@@ -185,8 +185,7 @@
                             continue;
                         }
 
-                        // Synchronized per-domain crowd User-Agent (matches navigator.userAgent & Workers 100%;
-                        // skip on challenge frames so HTTP headers stay aligned with unpatched frame JS).
+                        // Preserve genuine engine User-Agent (stripping only WebView tokens so HTTP, JS & Workers match 100%).
                         if (lname === "user-agent" && fpActive && !isChallengeContext && h.value) {
                             const cleanedUa = B.sanitizeUserAgent(h.value, topSiteBase, shieldState.fpSessionSalt);
                             if (cleanedUa && cleanedUa !== h.value) {

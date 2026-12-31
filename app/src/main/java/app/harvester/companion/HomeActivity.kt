@@ -56,6 +56,8 @@ import app.harvester.companion.startup.StartupSessionState
 import app.harvester.companion.startup.StartupWarmupCoordinator
 import app.harvester.companion.theme.UHTheme
 import app.harvester.companion.update.PackageInstallerStager
+import app.harvester.companion.update.UpdateDownloadState
+import app.harvester.companion.update.UpdatePrefs
 import app.harvester.companion.update.UpdateRepository
 import kotlinx.coroutines.launch
 import mozilla.components.browser.state.selector.selectedTab
@@ -89,6 +91,7 @@ class HomeActivity : AppCompatActivity() {
     private var pendingStartupIntent by mutableStateOf<Intent?>(null)
     private var isInPipMode by mutableStateOf(false)
     private var launchUpdateChecked = false
+    private var launchGeckoRetryTriggered = false
     private var backgroundedAtMs = 0L
     private var restoreBrowserAfterKill by mutableStateOf(false)
 
@@ -212,6 +215,7 @@ class HomeActivity : AppCompatActivity() {
             val updateDownloadState by UpdateRepository.downloadState.collectAsState()
 
             LaunchedEffect(
+                isCoreReady,
                 mountHostLayers,
                 showComposeSplash,
                 updateBadgeVisible,
@@ -222,11 +226,20 @@ class HomeActivity : AppCompatActivity() {
                     if (!launchUpdateChecked) {
                         launchUpdateChecked = true
                         UpdateRepository.checkForUpdatesOnLaunch(this@HomeActivity)
+                    } else if (
+                        !launchGeckoRetryTriggered &&
+                        isCoreReady &&
+                        updateManifest == null &&
+                        UpdatePrefs.isAutoCheckEnabled(this@HomeActivity) &&
+                        updateDownloadState !is UpdateDownloadState.Checking
+                    ) {
+                        launchGeckoRetryTriggered = true
+                        UpdateRepository.checkForUpdates(this@HomeActivity, userInitiated = false)
                     }
                     if (
                         updateBadgeVisible ||
                         updateManifest != null ||
-                        updateDownloadState is app.harvester.companion.update.UpdateDownloadState.ReadyToInstall
+                        updateDownloadState is UpdateDownloadState.ReadyToInstall
                     ) {
                         UpdateRepository.ensureLaunchSheetPromptedIfEligible(this@HomeActivity)
                     }

@@ -37,7 +37,7 @@ internal class BrowserGeckoCompositorHelper(
     private val engineViewProvider: () -> EngineView?,
 ) {
     companion object {
-        private const val COVER_FAILSAFE_MS = 900L
+        private const val COVER_FAILSAFE_MS = 1_800L
         private const val RECOVERY_COOLDOWN_MS = 2_500L
         private const val RENDER_COALESCE_MS = 60L
         private const val PENDING_SESSION_GRACE_MS = 320L
@@ -60,6 +60,27 @@ internal class BrowserGeckoCompositorHelper(
     private var lastRenderedTabId: String? = null
     private var lastRenderedSession: EngineSession? = null
     private var lastEnsureAtMs: Long = 0L
+    private val paintedSessions = java.util.Collections.newSetFromMap(
+        java.util.WeakHashMap<EngineSession, Boolean>()
+    )
+
+    fun hasSessionPainted(engineSession: EngineSession?): Boolean {
+        val s = engineSession ?: return false
+        return synchronized(paintedSessions) { s in paintedSessions }
+    }
+
+    fun markSessionFirstPaint(engineSession: EngineSession?, engineView: EngineView?) {
+        if (engineSession != null) {
+            synchronized(paintedSessions) { paintedSessions.add(engineSession) }
+        }
+        clearCover(engineView)
+    }
+
+    fun invalidateSessionPaint(engineSession: EngineSession?) {
+        if (engineSession != null) {
+            synchronized(paintedSessions) { paintedSessions.remove(engineSession) }
+        }
+    }
 
     fun resolveEffectiveBgColor(context: Context): Int {
         val readerState = ReaderModeManager.state.value
@@ -144,8 +165,8 @@ internal class BrowserGeckoCompositorHelper(
 
     /**
      * Ensures the active GeckoSession renders on screen without prematurely tearing down
-     * brand-new tabs whose EngineSession is still binding asynchronously, and forces a
-     * real display rebind whenever the underlying SurfaceView was recreated.
+     * brand-new tabs whose EngineSession is still binding asynchronously, and holds a
+     * theme-matched native compositor cover until Frame 1 paints.
      */
     fun ensureSessionActiveAndRendered(
         context: Context?,
@@ -176,10 +197,9 @@ internal class BrowserGeckoCompositorHelper(
 
         val needsPendingRecovery = AppSleepManager.peekTabNeedsRecovery(tab.id)
         val hasRealUrl = tab.content.url.isNotBlank() && tab.content.url != "about:blank"
-        // Paint progressively from Frame 0 using GeckoView's compositor clear-color (never hold a blocking solid curtain).
-        clearCover(ev)
 
         if (tab.engineState.crashed || needsPendingRecovery) {
+            if (bg != null) applyCoverColor(androidView, bg)
             pendingSessionWaitJob?.cancel()
             recoverTabProcess(
                 components = components,
@@ -196,6 +216,7 @@ internal class BrowserGeckoCompositorHelper(
 
         val engineSession = tab.engineState.engineSession
         if (engineSession == null) {
+            if (bg != null) applyCoverColor(androidView, bg)
             if (hasRealUrl) {
                 waitAndRenderPendingSession(
                     context = context,
@@ -206,6 +227,7 @@ internal class BrowserGeckoCompositorHelper(
                     onFrameRendered = onFrameRendered,
                 )
             } else {
+                clearCover(ev)
                 onFrameRendered?.invoke(null)
             }
             return
@@ -215,6 +237,15 @@ internal class BrowserGeckoCompositorHelper(
         val now = SystemClock.elapsedRealtime()
         val sameRendered = lastRenderedTabId == tab.id && lastRenderedSession === engineSession
         val surfaceRecreated = surfaceHelper?.consumeSurfaceRecreated() == true
+        val needsPaintHold = surfaceRecreated ||
+            !hasSessionPainted(engineSession) ||
+            (tab.content.loading && tab.content.progress < 15)
+        if (needsPaintHold && bg != null) {
+            applyCoverColor(androidView, bg)
+        } else if (!tab.content.loading && hasSessionPainted(engineSession) && !surfaceRecreated) {
+            clearCover(ev)
+        }
+
         if (!forceRender &&
             !surfaceRecreated &&
             sameRendered &&
@@ -232,7 +263,9 @@ internal class BrowserGeckoCompositorHelper(
         scrollCoordinator?.attachToSession(engineSession)
         val shouldRebindSameSession = surfaceRecreated && sameRendered
         val renderTask: () -> Unit = {
-            clearCover(ev)
+            if (!tab.content.loading && hasSessionPainted(engineSession) && !surfaceRecreated) {
+                clearCover(ev)
+            }
             setSessionActive(engineSession, true)
             if (shouldRebindSameSession) {
                 // Force GeckoEngineView to re-acquire GeckoDisplay on the recreated Surface

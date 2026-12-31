@@ -26,8 +26,8 @@ internal class BrowserSnapshotTransitionController(
     private val compositorHelper: BrowserGeckoCompositorHelper,
 ) {
     companion object {
-        private const val FAILSAFE_TIMEOUT_MS = 320L
-        private const val POST_RENDER_SETTLE_MS = 32L
+        private const val FAILSAFE_TIMEOUT_MS = 900L
+        private const val NO_CALLBACK_SETTLE_MS = 140L
     }
 
     private var failsafeJob: Job? = null
@@ -103,7 +103,7 @@ internal class BrowserSnapshotTransitionController(
         val hostView = engineView?.asView() ?: overlay
 
         detachDrawCallback()
-        attachOneShotCompositorDrawCallback(
+        val attached = attachOneShotCompositorDrawCallback(
             geckoSession = compositorHelper.unwrapGeckoSession(engineSession),
             overlay = overlay,
             hostView = hostView,
@@ -111,18 +111,15 @@ internal class BrowserSnapshotTransitionController(
         )
 
         clearSettleRunnable()
-        settleHostView = hostView
-        val secondTick = Runnable {
-            settleRunnable = null
-            releaseNow(overlay, gen)
+        if (!attached) {
+            settleHostView = hostView
+            val settle = Runnable {
+                settleRunnable = null
+                releaseNow(overlay, gen)
+            }
+            settleRunnable = settle
+            hostView.postDelayed(settle, NO_CALLBACK_SETTLE_MS)
         }
-        val firstTick = Runnable {
-            if (gen != transitionGeneration) return@Runnable
-            settleRunnable = secondTick
-            hostView.postDelayed(secondTick, POST_RENDER_SETTLE_MS)
-        }
-        settleRunnable = firstTick
-        hostView.postOnAnimation(firstTick)
     }
 
     fun clearImmediately(overlay: ImageView? = activeOverlay) {
@@ -178,15 +175,15 @@ internal class BrowserSnapshotTransitionController(
         overlay: ImageView,
         hostView: View,
         expectedGen: Long,
-    ) {
-        if (geckoSession == null) return
+    ): Boolean {
+        if (geckoSession == null) return false
         try {
             val cc = geckoSession.compositorController
             val addMethod = cc.javaClass.methods.firstOrNull {
                 it.name == "addDrawCallback" &&
                     it.parameterTypes.size == 1 &&
                     it.parameterTypes[0] == Runnable::class.java
-            } ?: return
+            } ?: return false
 
             lateinit var drawRunnable: Runnable
             drawRunnable = Runnable {
@@ -198,9 +195,11 @@ internal class BrowserSnapshotTransitionController(
             activeCompositorController = cc
             activeDrawCallback = drawRunnable
             addMethod.invoke(cc, drawRunnable)
+            return true
         } catch (_: Throwable) {
             activeCompositorController = null
             activeDrawCallback = null
+            return false
         }
     }
 

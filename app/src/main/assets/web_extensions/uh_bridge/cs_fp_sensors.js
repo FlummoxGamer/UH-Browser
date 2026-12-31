@@ -47,7 +47,8 @@
                 // Prime desktop detection for orientation & touch checks
                 getDomainIdentity();
 
-                if (origUaGetter) {
+                const hasWebViewToken = /;\s*wv\b/i.test(rawInitialUa);
+                if (origUaGetter && hasWebViewToken) {
                     defineProtoGetter(navProto, "userAgent", function () {
                         if (fpState.disabled) return origUaGetter.call(this);
                         return getDomainIdentity().ua;
@@ -80,21 +81,25 @@
                     if (fpState.disabled && origDntDesc && origDntDesc.get) return origDntDesc.get.call(this);
                     return "unspecified";
                 }, true);
-                defineProtoGetter(navProto, "platform", function () {
-                    if (fpState.disabled && origPlatformDesc && origPlatformDesc.get) return origPlatformDesc.get.call(this);
-                    return getDomainIdentity().isDesktop ? "Linux x86_64" : "Linux aarch64";
-                }, true);
-                defineProtoGetter(navProto, "oscpu", function () {
-                    if (fpState.disabled && origOscpuDesc && origOscpuDesc.get) return origOscpuDesc.get.call(this);
-                    return getDomainIdentity().isDesktop ? "Linux x86_64" : "Linux aarch64";
-                }, true);
+                if (cachedDesktop) {
+                    defineProtoGetter(navProto, "platform", function () {
+                        if (fpState.disabled && origPlatformDesc && origPlatformDesc.get) return origPlatformDesc.get.call(this);
+                        return "Linux x86_64";
+                    }, true);
+                    defineProtoGetter(navProto, "oscpu", function () {
+                        if (fpState.disabled && origOscpuDesc && origOscpuDesc.get) return origOscpuDesc.get.call(this);
+                        return "Linux x86_64";
+                    }, true);
+                }
+                if (hasWebViewToken && origAppVerDesc && origAppVerDesc.get) {
+                    defineProtoGetter(navProto, "appVersion", function () {
+                        if (fpState.disabled) return origAppVerDesc.get.call(this);
+                        return getDomainIdentity().appVersion;
+                    }, true);
+                }
                 defineProtoGetter(navProto, "buildID", function () {
                     if (fpState.disabled && origBuildDesc && origBuildDesc.get) return origBuildDesc.get.call(this);
                     return "20181001000000";
-                }, true);
-                defineProtoGetter(navProto, "appVersion", function () {
-                    if (fpState.disabled && origAppVerDesc && origAppVerDesc.get) return origAppVerDesc.get.call(this);
-                    return getDomainIdentity().appVersion;
                 }, true);
                 defineProtoGetter(navProto, "productSub", function () {
                     if (fpState.disabled && origProdSubDesc && origProdSubDesc.get) return origProdSubDesc.get.call(this);

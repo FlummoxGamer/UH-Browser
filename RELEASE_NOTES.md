@@ -1,15 +1,11 @@
-## v3.1.18 (Build 289)
+## v3.1.19 (Build 290)
 
-### Browsing, Video Loading & Shields
-- **Fixed Bouncing Search Links & DNS Fallbacks**: Tapping a site in search results that fails to connect no longer bounces back to the search results page, and encrypted DNS now steps safely to backup resolvers—or your device network when encrypted servers are blocked—so pages keep loading.
-- **Fewer Human-Check Prompts & Faster Video Starts**: Adjusted timing and privacy sync checks to reduce repeat "verify you are human" challenges after browsing a few pages while keeping all tracking and fingerprinting shields turned on, and sped up online video startup under Aggressive Shield.
-- **Smoother Page Loads While Drawing**: Removed full-screen loading covers so slow websites paint cleanly as content arrives instead of stalling on a dark screen before displaying.
+### Search & Browsing Reliability
+- **Inline Error Pages Instead of Bouncing Back**: When a website cannot be reached, UH now shows a clean, theme-matching error page directly on that address with one-tap **Try Again**, **Switch to OS DNS**, **Continue to HTTP**, and **Go Back** buttons—never jumping back to search results or the previous page.
+- **Smarter Encrypted DNS & Automatic Network Fallback**: Encrypted DNS now tests direct server IP addresses in parallel and falls back cleanly to your device's regular network DNS if encrypted resolvers are blocked.
+- **No More Black Screens on Load or Tab Switch**: UH smoothly holds your Home screen or previous tab preview until the destination webpage draws its very first real frame, removing sudden black flashes on slow connections.
+- **Smarter Address Bar & Instant Suggestions**: Typing in the address bar responds smoothly, distinguishes real web addresses (including ports, local hosts, and numeric internet addresses) from dotted terms like `v1.2`, `3.14`, `e.g.`, or `notes.txt`, clearly labels **Visit address** vs **Search**, and shows matching Bookmarks alongside History and live search suggestions.
+- **Consistent Browser Identity & Uninterrupted Browsing**: Kept browser identity uniform across every webpage layer and exempted login, redirect, and verification clearance steps from short-hop cleanup so human checks stop re-appearing mid-session.
 
-### UH Native Player
-- **Pure Black & White Theme & Cleaner Tools Menu**: Updated the built-in video and audio player along with its 2-dot tools menu to follow your Light, Dark, or AMOLED theme in pure black and white with zero blue accents, and aligned all tool tiles into a neat uniform grid.
-
-### UH Downloader & Video Toolbar
-- **Switch Engines Any Time**: Added a clean **Auto / Alpha / Beta / Stream** engine switcher to both the video toolbar download popup and the main UH Downloader screen so you can inspect or switch results from any engine while keeping smart automatic selection by default.
-- **Scrollable Download Popup That Fits Every Screen**: Fixed the video toolbar download popup cutting off below the screen—the entire quality, audio, subtitle, and filename area now scrolls smoothly with the Download button pinned at the bottom.
-- **Full YouTube Quality, Real Audio Tracks & Real File Sizes**: Restored high-definition YouTube qualities in Engine Alpha, normalized mobile mix links for Engine Beta, removed fake placeholder audio tracks, and resolved real file sizes across all engines.
-- **Reliable Subtitles & Stream Downloads**: Fixed subtitle downloads and embedding across YouTube, streaming video playlists, and automatic container selection, and fixed stream downloads failing on missing temporary segment files.
+### System Updates
+- **Reliable Update Sheet on App Launch**: Fixed the update bottom sheet missing launches when a check resolves right after startup, added backup download mirrors plus an encrypted browser-network fallback when your device network blocks update checks, and ensured the auto-check on launch setting is strictly respected.

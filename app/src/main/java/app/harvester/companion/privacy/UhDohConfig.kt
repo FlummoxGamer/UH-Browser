@@ -19,6 +19,7 @@ enum class DohProvider(
     val label: String,
     val summary: String,
     val dohUrl: String,
+    val dohIpUrl: String,
     val bootstrapIp: String,
     val recommended: Boolean = false,
 ) {
@@ -27,6 +28,7 @@ enum class DohProvider(
         label = "Cloudflare",
         summary = "Fastest global DoH with DNSSEC & ECH",
         dohUrl = "https://cloudflare-dns.com/dns-query",
+        dohIpUrl = "https://1.1.1.1/dns-query",
         bootstrapIp = "1.1.1.1",
         recommended = true,
     ),
@@ -35,6 +37,7 @@ enum class DohProvider(
         label = "Quad9",
         summary = "Malware-blocking resolver with Swiss privacy",
         dohUrl = "https://dns.quad9.net/dns-query",
+        dohIpUrl = "https://9.9.9.9/dns-query",
         bootstrapIp = "9.9.9.9",
     ),
     ADGUARD(
@@ -42,6 +45,7 @@ enum class DohProvider(
         label = "AdGuard DNS",
         summary = "Network-level ad and tracker filtering",
         dohUrl = "https://dns.adguard-dns.com/dns-query",
+        dohIpUrl = "https://94.140.14.14/dns-query",
         bootstrapIp = "94.140.14.14",
     ),
     OPENDNS(
@@ -49,6 +53,7 @@ enum class DohProvider(
         label = "OpenDNS",
         summary = "High-reliability encrypted global DNS",
         dohUrl = "https://doh.opendns.com/dns-query",
+        dohIpUrl = "https://208.67.222.222/dns-query",
         bootstrapIp = "208.67.222.222",
     ),
     CLEANBROWSING(
@@ -56,6 +61,7 @@ enum class DohProvider(
         label = "CleanBrowsing",
         summary = "Security-filtered encrypted DNS",
         dohUrl = "https://doh.cleanbrowsing.org/doh/security-filter/",
+        dohIpUrl = "https://185.228.168.9/doh/security-filter/",
         bootstrapIp = "185.228.168.9",
     ),
     GOOGLE(
@@ -63,6 +69,7 @@ enum class DohProvider(
         label = "Google Public DNS",
         summary = "Global high-availability fallback resolver",
         dohUrl = "https://dns.google/dns-query",
+        dohIpUrl = "https://8.8.8.8/dns-query",
         bootstrapIp = "8.8.8.8",
     ),
     CUSTOM(
@@ -70,6 +77,7 @@ enum class DohProvider(
         label = "Custom DoH",
         summary = "Use your own HTTPS DNS endpoint",
         dohUrl = "",
+        dohIpUrl = "",
         bootstrapIp = "",
     ),
     OFF(
@@ -77,8 +85,13 @@ enum class DohProvider(
         label = "Off (OS Default)",
         summary = "Use system or carrier DNS resolver",
         dohUrl = "",
+        dohIpUrl = "",
         bootstrapIp = "",
     );
+
+    fun endpointUrl(preferIp: Boolean = false): String {
+        return if (preferIp && dohIpUrl.isNotBlank()) dohIpUrl else dohUrl
+    }
 
     companion object {
         val DEFAULT_PROVIDER: DohProvider = CLOUDFLARE
@@ -117,6 +130,8 @@ object UhDohConfig {
     @Volatile
     private var overrideProvider: DohProvider? = null
     @Volatile
+    private var overridePreferIp: Boolean = false
+    @Volatile
     private var sessionOsFallbackActive: Boolean = false
     private const val FAILOVER_COOLDOWN_MS = 2_500L
 
@@ -141,6 +156,7 @@ object UhDohConfig {
         failoverIndex.set(0)
         lastFailoverAtMs.set(0L)
         overrideProvider = null
+        overridePreferIp = false
         sessionOsFallbackActive = false
     }
 
@@ -151,6 +167,7 @@ object UhDohConfig {
     fun switchToVerifiedProvider(
         ctx: Context,
         provider: DohProvider,
+        preferIpEndpoint: Boolean = true,
         onApplied: (() -> Unit)? = null,
     ): Boolean {
         val appCtx = ctx.applicationContext
@@ -163,19 +180,22 @@ object UhDohConfig {
         if (provider == DohProvider.OFF) {
             sessionOsFallbackActive = true
             overrideProvider = null
+            overridePreferIp = false
             UHLog.i("dns", "DoH unavailable on network -> yielding session to OS DNS")
         } else {
             sessionOsFallbackActive = false
             overrideProvider = provider
-            UHLog.i("dns", "DoH verified failover -> ${provider.label} (${provider.dohUrl})")
+            overridePreferIp = preferIpEndpoint
+            val chosenUrl = provider.endpointUrl(preferIp = preferIpEndpoint)
+            UHLog.i("dns", "DoH verified failover -> ${provider.label} ($chosenUrl)")
         }
         UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
         return true
     }
 
     /**
-     * Advances to the next healthy secondary DoH resolver instead of bouncing or leaking
-     * when a primary DoH endpoint is blocked or degraded.
+     * Advances to the next healthy secondary DoH resolver (using direct IP endpoint to avoid
+     * DNS-bootstrap deadlocks) or yields to OS DNS once fallbacks are exhausted.
      */
     fun advanceFailover(ctx: Context, onApplied: (() -> Unit)? = null): Boolean {
         val appCtx = ctx.applicationContext
@@ -195,6 +215,7 @@ object UhDohConfig {
                 if (!lastFailoverAtMs.compareAndSet(prev, now)) return false
                 sessionOsFallbackActive = true
                 overrideProvider = null
+                overridePreferIp = false
                 UHLog.i("dns", "All DoH fallbacks exhausted -> yielding session to OS DNS")
                 UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
                 return true
@@ -207,7 +228,9 @@ object UhDohConfig {
         val fallback = pickFailoverProvider(appCtx, nextStep) ?: return false
         sessionOsFallbackActive = false
         overrideProvider = fallback
-        UHLog.i("dns", "DoH auto-failover -> ${fallback.label} (${fallback.dohUrl})")
+        overridePreferIp = true
+        val chosenUrl = fallback.endpointUrl(preferIp = true)
+        UHLog.i("dns", "DoH auto-failover -> ${fallback.label} ($chosenUrl)")
         UhPrivacyController.applyAllToEngine(appCtx, onApplied = onApplied)
         return true
     }
@@ -253,9 +276,10 @@ object UhDohConfig {
 
         overrideProvider?.let { direct ->
             if (direct != DohProvider.OFF && direct != DohProvider.CUSTOM) {
+                val chosenUrl = direct.endpointUrl(preferIp = overridePreferIp)
                 return ResolvedDohConfig(
                     mode = Engine.DohSettingsMode.INCREASED,
-                    url = direct.dohUrl,
+                    url = chosenUrl,
                     bootstrapIp = direct.bootstrapIp,
                     provider = direct,
                 )

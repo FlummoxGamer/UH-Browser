@@ -169,6 +169,21 @@
         }).catch(() => {});
     }
 
+    const BOUNCE_AUTH_PATH_RE = /\/(oauth2?|auth|sso|saml|login|signin|sign-in|authorize|callback|token|verify|challenge|cdn-cgi|turnstile|aclk|ck\/a)\b/i;
+    const BOUNCE_AUTH_QUERY_RE = /(?:^|[?&])(?:code|state|id_token|access_token|SAMLRequest|SAMLResponse|__cf_chl|cf_chl_|cf_clearance|turnstile|g-recaptcha-response|h-captcha-response)=/i;
+
+    function isAuthOrChallengeFlow(urlStr, host, base) {
+        if (!urlStr && !host) return false;
+        if (host && BOUNCE_SAFE_BASES.has(host)) return true;
+        if (base && BOUNCE_SAFE_BASES.has(base)) return true;
+        if (B.isCaptchaOrChallengeUrl && B.isCaptchaOrChallengeUrl(urlStr, host)) return true;
+        const lowerUrl = String(urlStr || "").toLowerCase();
+        if (BOUNCE_AUTH_PATH_RE.test(lowerUrl) || BOUNCE_AUTH_QUERY_RE.test(lowerUrl)) {
+            return true;
+        }
+        return false;
+    }
+
     function trackMainFrameHop(tabId, urlStr) {
         if (shieldState.shieldLevel === 0) return;
         if (B.isTabCompat && B.isTabCompat(tabId)) return;
@@ -180,14 +195,16 @@
         const prev = tabLastHop.get(tabId);
         if (prev && prev.base && prev.base !== base) {
             const elapsed = now - prev.arrivedAt;
-            if (elapsed > 0 && elapsed < 2500 && !BOUNCE_SAFE_BASES.has(prev.base) && !BOUNCE_SAFE_BASES.has(prev.host)) {
+            const prevExempt = isAuthOrChallengeFlow(prev.url, prev.host, prev.base);
+            const curExempt = isAuthOrChallengeFlow(urlStr, host, base);
+            if (elapsed > 0 && elapsed < 2500 && !prevExempt && !curExempt) {
                 api.runtime.sendNativeMessage("uhApp", {
                     type: "BOUNCE_TRACKER_EVICT",
                     host: prev.host
                 }).catch(() => {});
             }
         }
-        tabLastHop.set(tabId, { host, base, arrivedAt: now });
+        tabLastHop.set(tabId, { host, base, url: urlStr, arrivedAt: now });
     }
 
     function clearTabHop(tabId) {

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,121 @@ fun UhSearchListItem(
                 item = item,
                 onFillResult = onEditUrl,
             )
+        }
+        is Model.DirectAction -> {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { onSubmit(item.target) },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = uhIconPainter(
+                            id = if (item.isUrl) UhIconId.IC_GLOBE else UhIconId.UH_IC_SEARCH_24,
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 14.dp),
+                    ) {
+                        Text(
+                            text = item.title,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = item.subtitle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        painter = uhIconPainter(id = UhIconId.IC_FORWARD),
+                        contentDescription = item.subtitle,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        is Model.Bookmark -> {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = { onSubmit(item.url) },
+                            onLongClick = onLongPressHistory?.let { cb ->
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    cb(item)
+                                }
+                            },
+                        )
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        painter = uhIconPainter(id = UhIconId.UH_IC_BOOKMARK_FILL_24),
+                        contentDescription = "Bookmark",
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 16.dp, end = 4.dp),
+                    ) {
+                        Text(
+                            text = item.title,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = item.url,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onEditUrl(item.url) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = uhIconPainter(id = UhIconId.IC_FORWARD),
+                            contentDescription = "Edit URL",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
         }
         is Model.CurrentTab -> {
             val context = LocalContext.current
@@ -180,7 +296,7 @@ fun UhSearchListItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -197,9 +313,10 @@ fun UhSearchListItem(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onClearHeader(item.clearKind) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -219,7 +336,7 @@ fun UhSearchListItem(
                                 }
                             } else null,
                         )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val iconRes = when (item.type) {
@@ -241,18 +358,22 @@ fun UhSearchListItem(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(start = 16.dp, end = 8.dp)
+                            .padding(start = 16.dp, end = 4.dp)
                     )
-                    Icon(
-                        painter = uhIconPainter(id = UhIconId.IC_FORWARD),
-                        contentDescription = "Fill query",
+                    Box(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onEditUrl(item.title) }
-                            .padding(5.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onEditUrl(item.title) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = uhIconPainter(id = UhIconId.IC_FORWARD),
+                            contentDescription = "Fill query",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 if (canLongPress && isMenuExpanded) {
@@ -281,7 +402,7 @@ fun UhSearchListItem(
                                 }
                             },
                         )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -293,7 +414,7 @@ fun UhSearchListItem(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(start = 16.dp, end = 8.dp)
+                            .padding(start = 16.dp, end = 4.dp)
                     ) {
                         Text(
                             text = item.title,
@@ -310,16 +431,20 @@ fun UhSearchListItem(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Icon(
-                        painter = uhIconPainter(id = UhIconId.IC_FORWARD),
-                        contentDescription = "Edit URL",
+                    Box(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onEditUrl(item.url) }
-                            .padding(5.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onEditUrl(item.url) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = uhIconPainter(id = UhIconId.IC_FORWARD),
+                            contentDescription = "Edit URL",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 if (onLongPressHistory != null && isMenuExpanded) {

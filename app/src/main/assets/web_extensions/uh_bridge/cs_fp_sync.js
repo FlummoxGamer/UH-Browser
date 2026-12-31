@@ -33,7 +33,7 @@
 
         const cfg = bootCfg || {};
         const isChallenge = isCaptchaFrame();
-        // Exempt verification/CAPTCHA frames before wrapping Function.prototype.toString or Error.prototype.stack.
+        // Exempt verification/CAPTCHA frames from page-level anti-fingerprinting hooks.
         if (isChallenge) {
             return;
         }
@@ -98,31 +98,6 @@
 
         if (!fpState.disabled && !S.fpHardened) {
             patchTargetWindow(window);
-
-            try {
-                const cwDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentWindow");
-                if (cwDesc && typeof cwDesc.get === "function") {
-                    const origCw = cwDesc.get;
-                    utils.defineProtoGetter(HTMLIFrameElement.prototype, "contentWindow", function () {
-                        const cw = origCw.call(this);
-                        if (cw && !fpState.disabled) {
-                            try { patchTargetWindow(cw); } catch (_e) {}
-                        }
-                        return cw;
-                    });
-                }
-                const cdDesc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "contentDocument");
-                if (cdDesc && typeof cdDesc.get === "function") {
-                    const origCd = cdDesc.get;
-                    utils.defineProtoGetter(HTMLIFrameElement.prototype, "contentDocument", function () {
-                        const cd = origCd.call(this);
-                        if (cd && cd.defaultView && !fpState.disabled) {
-                            try { patchTargetWindow(cd.defaultView); } catch (_e) {}
-                        }
-                        return cd;
-                    });
-                }
-            } catch (_e) {}
         }
 
         document.addEventListener("UH_FP_LIVE_UPDATE", (ev) => {

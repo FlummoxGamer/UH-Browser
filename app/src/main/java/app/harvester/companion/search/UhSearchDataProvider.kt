@@ -9,6 +9,7 @@ import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
 import app.harvester.companion.browser.search.SearchSuggestionClient
 import app.harvester.companion.core.network.UhHttpClient
+import app.harvester.companion.privacy.UhShieldEngine
 import app.harvester.companion.search.model.SearchHeaderClearKind
 import app.harvester.companion.search.model.SuggestionType
 import app.harvester.companion.search.model.UhSearchListItem
@@ -19,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import mozilla.components.browser.state.selector.selectedTab
+import mozilla.components.concept.storage.BookmarkNodeType
 import okhttp3.Request
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -54,6 +56,7 @@ object UhSearchDataProvider {
             val appCtx = context.applicationContext
             val components = (appCtx as UHApp).components
             val activeEngine = SearchEnginePrefs.currentEntry(appCtx)
+            val trimmedQuery = query.trim()
 
             val clipboardDeferred = async {
                 if (!SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_CLIPBOARD, true)) return@async null
@@ -87,8 +90,28 @@ object UhSearchDataProvider {
 
             val items = mutableListOf<UhSearchListItem>()
 
-            if (query.isNotBlank()) {
-                UhInstantAnswerEngine.evaluate(query)?.let { answer ->
+            val pslVerified = if (trimmedQuery.isNotEmpty()) {
+                val candidateHost = UhOmniboxClassifier.extractCandidateHost(trimmedQuery)
+                if (candidateHost != null && candidateHost.contains('.') && !candidateHost.startsWith("[")) {
+                    runCatching {
+                        components.publicSuffixList.getPublicSuffix(candidateHost).await() != null
+                    }.getOrNull()
+                } else null
+            } else null
+
+            val classification = if (trimmedQuery.isNotEmpty()) {
+                UhOmniboxClassifier.classify(
+                    rawInput = trimmedQuery,
+                    verifiedPublicSuffix = pslVerified,
+                    httpExceptionResolver = { host -> UhShieldEngine.isHttpException(host) },
+                    searchUrlBuilder = { q -> SearchEnginePrefs.getSearchUrl(appCtx, q) },
+                )
+            } else null
+
+            val isTypedUrl = classification?.intent == OmniboxIntent.URL
+
+            if (trimmedQuery.isNotEmpty()) {
+                UhInstantAnswerEngine.evaluate(trimmedQuery)?.let { answer ->
                     items.add(
                         UhSearchListItem.InstantAnswer(
                             expression = answer.expression,
@@ -97,10 +120,29 @@ object UhSearchDataProvider {
                         )
                     )
                 }
+                if (classification != null) {
+                    items.add(
+                        if (isTypedUrl) {
+                            UhSearchListItem.DirectAction(
+                                title = classification.displayUrl,
+                                subtitle = "Visit address",
+                                target = classification.normalizedTarget,
+                                isUrl = true,
+                            )
+                        } else {
+                            UhSearchListItem.DirectAction(
+                                title = trimmedQuery,
+                                subtitle = "Search with ${activeEngine.name}",
+                                target = trimmedQuery,
+                                isUrl = false,
+                            )
+                        }
+                    )
+                }
             }
 
             if (isPrivate) {
-                if (query.isBlank()) {
+                if (trimmedQuery.isEmpty()) {
                     val tempPrivate = PrivateSearchHistoryStore.recent(6)
                     if (tempPrivate.isNotEmpty()) {
                         items.add(UhSearchListItem.Header("Private Session", SearchHeaderClearKind.PRIVATE_SESSION))
@@ -125,52 +167,17 @@ object UhSearchDataProvider {
                         }
                     }
                 } else {
+                    val bookmarksDeferred = async {
+                        queryMatchingBookmarks(components, trimmedQuery)
+                    }
                     val remoteDeferred = async {
-                        val showRemote = SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_REMOTE, true)
-                        if (!showRemote || !SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_SUGGESTIONS, true)) {
-                            return@async listOf(query)
-                        }
-                        try {
-                            val remote = suggestionClient.getSuggestions(activeEngine.suggestionsUrl, query)
-                            if (remote.isNullOrEmpty()) listOf(query) else remote.take(5)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            UHLog.w("search_warn", "Remote suggestions failed: ${e.message}")
-                            listOf(query)
-                        }
+                        fetchRemoteSuggestions(appCtx, activeEngine.suggestionsUrl, trimmedQuery, isTypedUrl)
                     }
                     val historyDeferred = async {
-                        if (!SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_HISTORY, true)) {
-                            return@async emptyList<UhSearchListItem.History>()
-                        }
-                        try {
-                            val since = System.currentTimeMillis() - 90L * 24 * 60 * 60 * 1000
-                            val visits = components.placesHistoryStorage.getDetailedVisits(since, System.currentTimeMillis())
-                            visits.asSequence()
-                                .filter {
-                                    !SearchHistoryUtils.isSearchUrl(appCtx, it.url) &&
-                                        (it.url.contains(query, ignoreCase = true) ||
-                                            (it.title?.contains(query, ignoreCase = true) == true))
-                                }
-                                .sortedByDescending { it.visitTime }
-                                .distinctBy { it.url }
-                                .take(5)
-                                .map { visit ->
-                                    val cleanTitle = visit.title?.let { SearchHistoryUtils.stripEngineSuffix(it) }
-                                        ?.takeIf { it.isNotBlank() } ?: visit.url
-                                    UhSearchListItem.History(cleanTitle, visit.url, null)
-                                }
-                                .toList()
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            UHLog.e("search_error", "Local history search failed: ${e.message}")
-                            emptyList()
-                        }
+                        queryMatchingHistory(appCtx, components, trimmedQuery)
                     }
 
-                    val privateMatches = PrivateSearchHistoryStore.matching(query, limit = 3)
+                    val privateMatches = PrivateSearchHistoryStore.matching(trimmedQuery, limit = 3)
                     if (privateMatches.isNotEmpty()) {
                         items.add(UhSearchListItem.Header("Private Session", SearchHeaderClearKind.PRIVATE_SESSION))
                         privateMatches.forEach { term ->
@@ -178,8 +185,17 @@ object UhSearchDataProvider {
                         }
                     }
 
+                    val bookmarkMatches = bookmarksDeferred.await()
+                    if (bookmarkMatches.isNotEmpty()) {
+                        items.add(UhSearchListItem.Header("Bookmarks"))
+                        items.addAll(bookmarkMatches)
+                    }
+
                     val suggestions = remoteDeferred.await()
-                        .filter { sug -> privateMatches.none { it.equals(sug, ignoreCase = true) } }
+                        .filter { sug ->
+                            !sug.equals(trimmedQuery, ignoreCase = true) &&
+                                privateMatches.none { it.equals(sug, ignoreCase = true) }
+                        }
                     if (suggestions.isNotEmpty()) {
                         items.add(UhSearchListItem.Header("Search"))
                         suggestions.forEach { sug ->
@@ -187,13 +203,14 @@ object UhSearchDataProvider {
                         }
                     }
 
-                    val historyMatches = historyDeferred.await()
+                    val bookmarkUrls = bookmarkMatches.map { it.url }.toSet()
+                    val historyMatches = historyDeferred.await().filterNot { it.url in bookmarkUrls }
                     if (historyMatches.isNotEmpty()) {
                         items.add(UhSearchListItem.Header("History", SearchHeaderClearKind.HISTORY))
                         items.addAll(historyMatches)
                     }
                 }
-            } else if (query.isBlank()) {
+            } else if (trimmedQuery.isEmpty()) {
                 val showTrending = SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_TRENDING, true)
                 val recentDeferred = async { fetchRecentSearchTerms(appCtx, components) }
                 val trendsDeferred = async {
@@ -223,53 +240,24 @@ object UhSearchDataProvider {
                     }
                 }
             } else {
+                val bookmarksDeferred = async {
+                    queryMatchingBookmarks(components, trimmedQuery)
+                }
                 val remoteDeferred = async {
-                    val showRemote = SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_REMOTE, true)
-                    if (!showRemote || !SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_SUGGESTIONS, true)) {
-                        return@async listOf(query)
-                    }
-                    try {
-                        val remote = suggestionClient.getSuggestions(activeEngine.suggestionsUrl, query)
-                        if (remote.isNullOrEmpty()) listOf(query) else remote.take(5)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        UHLog.w("search_warn", "Remote suggestions failed: ${e.message}")
-                        listOf(query)
-                    }
+                    fetchRemoteSuggestions(appCtx, activeEngine.suggestionsUrl, trimmedQuery, isTypedUrl)
+                }
+                val historyDeferred = async {
+                    queryMatchingHistory(appCtx, components, trimmedQuery)
                 }
 
-                val historyDeferred = async {
-                    if (!SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_HISTORY, true)) {
-                        return@async emptyList<UhSearchListItem.History>()
-                    }
-                    try {
-                        val since = System.currentTimeMillis() - 90L * 24 * 60 * 60 * 1000
-                        val visits = components.placesHistoryStorage.getDetailedVisits(since, System.currentTimeMillis())
-                        visits.asSequence()
-                            .filter {
-                                !SearchHistoryUtils.isSearchUrl(appCtx, it.url) &&
-                                    (it.url.contains(query, ignoreCase = true) ||
-                                        (it.title?.contains(query, ignoreCase = true) == true))
-                            }
-                            .sortedByDescending { it.visitTime }
-                            .distinctBy { it.url }
-                            .take(5)
-                            .map { visit ->
-                                val cleanTitle = visit.title?.let { SearchHistoryUtils.stripEngineSuffix(it) }
-                                    ?.takeIf { it.isNotBlank() } ?: visit.url
-                                UhSearchListItem.History(cleanTitle, visit.url, null)
-                            }
-                            .toList()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        UHLog.e("search_error", "Local history search failed: ${e.message}")
-                        emptyList()
-                    }
+                val bookmarkMatches = bookmarksDeferred.await()
+                if (bookmarkMatches.isNotEmpty()) {
+                    items.add(UhSearchListItem.Header("Bookmarks"))
+                    items.addAll(bookmarkMatches)
                 }
 
                 val suggestions = remoteDeferred.await()
+                    .filterNot { it.equals(trimmedQuery, ignoreCase = true) }
                 if (suggestions.isNotEmpty()) {
                     items.add(UhSearchListItem.Header("Search"))
                     suggestions.forEach { sug ->
@@ -277,7 +265,8 @@ object UhSearchDataProvider {
                     }
                 }
 
-                val historyMatches = historyDeferred.await()
+                val bookmarkUrls = bookmarkMatches.map { it.url }.toSet()
+                val historyMatches = historyDeferred.await().filterNot { it.url in bookmarkUrls }
                 if (historyMatches.isNotEmpty()) {
                     items.add(UhSearchListItem.Header("History", SearchHeaderClearKind.HISTORY))
                     items.addAll(historyMatches)
@@ -289,6 +278,90 @@ object UhSearchDataProvider {
                 clipboardUrl = clipboardDeferred.await(),
                 currentTab = currentTabItem
             )
+        }
+    }
+
+    private suspend fun fetchRemoteSuggestions(
+        appCtx: Context,
+        suggestionsUrl: String?,
+        query: String,
+        isTypedUrl: Boolean,
+    ): List<String> {
+        if (isTypedUrl || query.length < 2) return emptyList()
+        val showRemote = SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_REMOTE, true)
+        if (!showRemote || !SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_SUGGESTIONS, true)) {
+            return emptyList()
+        }
+        return try {
+            suggestionClient.getSuggestions(suggestionsUrl, query).orEmpty().take(5)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            UHLog.w("search_warn", "Remote suggestions failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private suspend fun queryMatchingBookmarks(
+        components: app.harvester.companion.components.Components,
+        query: String,
+    ): List<UhSearchListItem.Bookmark> {
+        return try {
+            components.placesBookmarksStorage.searchBookmarks(query, 5)
+                .getOrNull()
+                .orEmpty()
+                .asSequence()
+                .filter { it.type == BookmarkNodeType.ITEM && !it.url.isNullOrBlank() }
+                .distinctBy { it.url }
+                .take(4)
+                .map { node ->
+                    val bUrl = node.url.orEmpty()
+                    UhSearchListItem.Bookmark(
+                        title = node.title?.takeIf { it.isNotBlank() } ?: bUrl,
+                        url = bUrl,
+                        icon = null,
+                    )
+                }
+                .toList()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            UHLog.w("search_warn", "Bookmark search failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private suspend fun queryMatchingHistory(
+        appCtx: Context,
+        components: app.harvester.companion.components.Components,
+        query: String,
+    ): List<UhSearchListItem.History> {
+        if (!SettingsPrefs.getBool(appCtx, SettingsPrefs.K_SEARCH_HISTORY, true)) {
+            return emptyList()
+        }
+        return try {
+            val since = System.currentTimeMillis() - 90L * 24 * 60 * 60 * 1000
+            val visits = components.placesHistoryStorage.getDetailedVisits(since, System.currentTimeMillis())
+            visits.asSequence()
+                .filter {
+                    !SearchHistoryUtils.isSearchUrl(appCtx, it.url) &&
+                        (it.url.contains(query, ignoreCase = true) ||
+                            (it.title?.contains(query, ignoreCase = true) == true))
+                }
+                .sortedByDescending { it.visitTime }
+                .distinctBy { it.url }
+                .take(5)
+                .map { visit ->
+                    val cleanTitle = visit.title?.let { SearchHistoryUtils.stripEngineSuffix(it) }
+                        ?.takeIf { it.isNotBlank() } ?: visit.url
+                    UhSearchListItem.History(cleanTitle, visit.url, null)
+                }
+                .toList()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            UHLog.e("search_error", "Local history search failed: ${e.message}")
+            emptyList()
         }
     }
 

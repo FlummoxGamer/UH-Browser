@@ -21,6 +21,19 @@ sealed class UhSearchListItem {
         val category: String,
     ) : UhSearchListItem()
 
+    data class DirectAction(
+        val title: String,
+        val subtitle: String,
+        val target: String,
+        val isUrl: Boolean,
+    ) : UhSearchListItem()
+
+    data class Bookmark(
+        val title: String,
+        val url: String,
+        val icon: Bitmap?,
+    ) : UhSearchListItem()
+
     data class Suggestion(
         val title: String,
         val type: SuggestionType,
@@ -46,7 +59,9 @@ sealed class UhSearchListItem {
     fun stableKey(): String = when (this) {
         is Header -> "header_${title}_${clearKind.name}"
         is InstantAnswer -> "instant_${category}_${expression}"
+        is DirectAction -> "direct_${isUrl}_${target}"
         is CurrentTab -> "current_tab"
+        is Bookmark -> "bmk_${url}"
         is Suggestion -> "sug_${type.name}_${isPrivate}_${title}"
         is History -> "hist_${url}"
     }

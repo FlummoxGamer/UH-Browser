@@ -77,8 +77,6 @@
             return out;
         };
 
-        // Must stay bit-for-bit identical to bg_rules.js resolveDomainIdentity for 100% HTTP/JS/Worker parity
-        const ANDROID_CROWD_VERSIONS = ["13", "14", "15"];
         const FALLBACK_GECKO_VER = "154.0";
 
         const extractRealGeckoVersion = (rawUa) => {
@@ -90,90 +88,39 @@
             return FALLBACK_GECKO_VER;
         };
 
-        const resolveDomainIdentity = (sessionSalt, topSiteBase, rawUa) => {
+        const extractRealAndroidVersion = (rawUa) => {
+            const m = String(rawUa || "").match(/\bAndroid\s+(\d+(?:\.\d+)?)/i);
+            return m && m[1] ? m[1] : "";
+        };
+
+        const resolveDomainIdentity = (_sessionSalt, _topSiteBase, rawUa) => {
             const cleaned = String(rawUa || "").replace(/;\s*wv\b/gi, "").replace(/\s{2,}/g, " ").trim();
             const isDesktop = Boolean(
                 cleaned && /X11;\s*Linux|Windows\s+NT|Macintosh/i.test(cleaned) && !/Android|Mobile/i.test(cleaned)
             );
-            const domainKey = `${String(sessionSalt || "uh_session")}|${String(topSiteBase || "local")}`;
             const geckoVer = extractRealGeckoVersion(cleaned);
-            const androidVer = ANDROID_CROWD_VERSIONS[fnv1a(`android_ver:${domainKey}`) % ANDROID_CROWD_VERSIONS.length];
+            const androidVer = extractRealAndroidVersion(cleaned);
             if (isDesktop) {
                 return {
                     isDesktop: true,
                     androidVer,
                     geckoVer,
-                    ua: `Mozilla/5.0 (X11; Linux x86_64; rv:${geckoVer}) Gecko/20100101 Firefox/${geckoVer}`,
+                    ua: cleaned || `Mozilla/5.0 (X11; Linux x86_64; rv:${geckoVer}) Gecko/20100101 Firefox/${geckoVer}`,
                     appVersion: "5.0 (X11)"
                 };
             }
+            const effectiveAndroid = androidVer || "10";
             return {
                 isDesktop: false,
-                androidVer,
+                androidVer: effectiveAndroid,
                 geckoVer,
-                ua: `Mozilla/5.0 (Android ${androidVer}; Mobile; rv:${geckoVer}) Gecko/${geckoVer} Firefox/${geckoVer}`,
-                appVersion: `5.0 (Android ${androidVer})`
+                ua: cleaned || `Mozilla/5.0 (Android ${effectiveAndroid}; Mobile; rv:${geckoVer}) Gecko/${geckoVer} Firefox/${geckoVer}`,
+                appVersion: androidVer ? `5.0 (Android ${androidVer})` : "5.0 (Android)"
             };
         };
 
-        // Preserve [native code] signatures across both direct and Xray exports
-        const nativeCloakMap = S._cloakMap || (S._cloakMap = new WeakMap());
-        if (!S._toStringCloaked) {
-            try { S._toStringCloaked = true; } catch (_e) {}
-            try {
-                const origFnToString = win.Function.prototype.toString;
-                const toStringImpl = function toString() {
-                    if (nativeCloakMap.has(this)) {
-                        return nativeCloakMap.get(this);
-                    }
-                    return origFnToString.apply(this, arguments);
-                };
-                const exportedToString = (xray && typeof exportFunction === "function")
-                    ? exportFunction(toStringImpl, win, { defineAs: "toString" })
-                    : toStringImpl;
-                nativeCloakMap.set(exportedToString, "function toString() { [native code] }");
-                Object.defineProperty(win.Function.prototype, "toString", {
-                    value: exportedToString,
-                    writable: true,
-                    enumerable: false,
-                    configurable: true
-                });
-            } catch (_e) {}
-        }
-
-        // Strip internal extension/guard frames from Error.prototype.stack
-        if (!S._stackScrubbed && win.Error && win.Error.prototype) {
-            try { S._stackScrubbed = true; } catch (_e) {}
-            try {
-                const stackDesc = Object.getOwnPropertyDescriptor(win.Error.prototype, "stack");
-                if (stackDesc && typeof stackDesc.get === "function") {
-                    const origStackGet = stackDesc.get;
-                    const origStackSet = stackDesc.set;
-                    const cleanStackGet = function stack() {
-                        const raw = origStackGet.call(this);
-                        if (typeof raw !== "string" || raw.length === 0) return raw;
-                        if (!raw.includes("moz-extension://") && !raw.includes("__uhSyncPageGuard")) {
-                            return raw;
-                        }
-                        return raw
-                            .split("\n")
-                            .filter((line) => !line.includes("moz-extension://") && !line.includes("__uhSyncPageGuard"))
-                            .join("\n");
-                    };
-                    const exportedStackGet = (xray && typeof exportFunction === "function")
-                        ? exportFunction(cleanStackGet, win)
-                        : cleanStackGet;
-                    nativeCloakMap.set(exportedStackGet, "function get stack() { [native code] }");
-                    Object.defineProperty(win.Error.prototype, "stack", {
-                        get: exportedStackGet,
-                        set: origStackSet,
-                        enumerable: stackDesc.enumerable === true,
-                        configurable: true
-                    });
-                }
-            } catch (_e) {}
-        }
-
+        // Export functions safely across Xray without patching global Function.prototype.toString
+        // or Error.prototype.stack, which anti-bot telemetry flags immediately.
         const cloak = (fn, name, arity) => {
             if (typeof fn !== "function") return fn;
             const label = name !== undefined ? String(name) : (fn.name || "");
@@ -181,14 +128,17 @@
                 ? exportFunction(fn, win)
                 : fn;
             try {
-                nativeCloakMap.set(wrapped, `function ${label}() { [native code] }`);
-            } catch (_e) {}
-            try {
-                Object.defineProperty(wrapped, "name", { value: label, configurable: true });
+                const nameDesc = Object.getOwnPropertyDescriptor(wrapped, "name");
+                if (!nameDesc || nameDesc.configurable !== false) {
+                    Object.defineProperty(wrapped, "name", { value: label, configurable: true });
+                }
             } catch (_e) {}
             if (typeof arity === "number" && arity >= 0) {
                 try {
-                    Object.defineProperty(wrapped, "length", { value: arity, configurable: true });
+                    const lenDesc = Object.getOwnPropertyDescriptor(wrapped, "length");
+                    if (!lenDesc || lenDesc.configurable !== false) {
+                        Object.defineProperty(wrapped, "length", { value: arity, configurable: true });
+                    }
                 } catch (_e) {}
             }
             return wrapped;

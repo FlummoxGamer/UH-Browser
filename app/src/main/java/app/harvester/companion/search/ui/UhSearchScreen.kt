@@ -253,7 +253,7 @@ private fun SearchResultsArea(
                     .clickable { onFillUrl(url) },
             ) {
                 Box(
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

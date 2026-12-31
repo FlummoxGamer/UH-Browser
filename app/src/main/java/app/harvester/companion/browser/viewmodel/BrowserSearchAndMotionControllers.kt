@@ -17,17 +17,20 @@ import app.harvester.companion.browser.search.SearchSuggestionClient
 import app.harvester.companion.components.Components
 import app.harvester.companion.components.appstate.AppAction
 import app.harvester.companion.privacy.UhShieldEngine
+import app.harvester.companion.search.UhOmniboxClassifier
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mozilla.components.browser.state.selector.selectedTab
+import mozilla.components.concept.storage.BookmarkNodeType
 
 // --- Section: BrowserSearchController ---
 
@@ -51,6 +54,7 @@ internal class BrowserSearchController(
     val suggestions: StateFlow<List<String>> = _suggestions
 
     private var suggestJob: Job? = null
+    private val pslCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     fun onEnterEditMode(currentUrl: String) {
         _editText.value = currentUrl
@@ -82,14 +86,14 @@ internal class BrowserSearchController(
     fun normalize(input: String): String {
         val t = input.trim()
         if (t.isEmpty()) return ""
-        if (t.startsWith("http://") || t.startsWith("https://") || t.startsWith("about:") || t.startsWith("file:")) {
-            return t
-        }
-        if (t.contains(".") && !t.contains(" ")) {
-            val scheme = if (UhShieldEngine.isHttpException(t)) "http" else "https"
-            return "$scheme://$t"
-        }
-        return SearchEnginePrefs.getSearchUrl(context, t)
+        val host = UhOmniboxClassifier.extractCandidateHost(t)
+        val pslVerified = if (host != null) pslCache[host] else null
+        return UhOmniboxClassifier.normalizeToUrlOrSearch(
+            context = context,
+            rawInput = t,
+            verifiedPublicSuffix = pslVerified,
+            httpExceptionResolver = { h -> UhShieldEngine.isHttpException(h) },
+        )
     }
 
     private fun refreshSuggestions(typed: String) {
@@ -107,9 +111,32 @@ internal class BrowserSearchController(
                 return@launch
             }
 
-            val isUrl = typed.contains(".") && !typed.contains(" ")
+            if (typed.isNotBlank()) {
+                delay(120L)
+            }
+
+            val host = UhOmniboxClassifier.extractCandidateHost(typed)
+            val pslVerified = if (host != null && host.contains('.') && !host.startsWith("[")) {
+                pslCache[host] ?: runCatching {
+                    (components.publicSuffixList.getPublicSuffix(host).await() != null)
+                        .also { verified -> pslCache[host] = verified }
+                }.getOrNull()
+            } else null
+            val isUrl = UhOmniboxClassifier.isUrl(typed, verifiedPublicSuffix = pslVerified)
             val showHistory = SettingsPrefs.getBool(context, SettingsPrefs.K_SEARCH_HISTORY, true)
             val showRemote = SettingsPrefs.getBool(context, SettingsPrefs.K_SEARCH_REMOTE, true)
+
+            val bookmarkUrls = if (typed.isNotBlank()) withContext(Dispatchers.IO) {
+                runCatching {
+                    components.placesBookmarksStorage.searchBookmarks(typed, 4)
+                        .getOrNull()
+                        .orEmpty()
+                        .asSequence()
+                        .filter { it.type == BookmarkNodeType.ITEM && !it.url.isNullOrBlank() }
+                        .mapNotNull { it.url }
+                        .toList()
+                }.getOrDefault(emptyList())
+            } else emptyList()
 
             val pages = if (showHistory && typed.isNotBlank()) withContext(Dispatchers.IO) {
                 try {
@@ -133,13 +160,13 @@ internal class BrowserSearchController(
                 }
             } else emptyList()
 
-            var combined = pages
+            var combined = bookmarkUrls + pages
             if (!isUrl && typed.length >= 2 && showRemote) {
                 try {
                     val engine = SearchEnginePrefs.currentEntry(context)
                     val remote = suggestionClient.getSuggestions(engine.suggestionsUrl, typed)
                     if (remote != null) {
-                        combined = remote + combined
+                        combined = combined + remote
                     }
                 } catch (ce: CancellationException) {
                     throw ce

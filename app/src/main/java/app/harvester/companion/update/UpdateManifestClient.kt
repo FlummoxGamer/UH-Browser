@@ -1,8 +1,11 @@
 package app.harvester.companion.update
 
 import android.content.Context
+import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
 import app.harvester.companion.core.network.UhHttpClient
+import mozilla.components.concept.fetch.MutableHeaders
+import mozilla.components.concept.fetch.Request as FetchRequest
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Request
@@ -17,8 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Fetches channel update manifests with mirror failover, ETag-cached release history
- * with guaranteed Stable pagination, and optional HEAD size probing.
+ * Fetches channel update manifests with mirror failover, Gecko DoH fallback when system DNS fails,
+ * ETag-cached release history with guaranteed Stable pagination, and optional HEAD size probing.
  */
 internal object UpdateManifestClient {
 
@@ -30,7 +33,7 @@ internal object UpdateManifestClient {
             .build()
     }
 
-    fun fetchManifest(channel: UpdateChannel): UpdateManifestInfo? {
+    fun fetchManifest(channel: UpdateChannel, context: Context? = null): UpdateManifestInfo? {
         val urls = UpdateMirrorResolver.manifestCandidateUrls(channel)
         if (urls.isEmpty()) return null
 
@@ -78,10 +81,49 @@ internal object UpdateManifestClient {
 
         runCatching { completeLatch.await(16, TimeUnit.SECONDS) }
         val result = winner.get()
-        if (result == null) {
-            calls.forEach { it.cancel() }
+        if (result != null) return result
+        calls.forEach { it.cancel() }
+
+        // Fallback via GeckoViewFetchClient (inherits active DoH + HTTP/3 stack when system DNS blocks GitHub)
+        val geckoClient = runCatching {
+            val app = context?.applicationContext as? UHApp ?: return@runCatching null
+            if (!app.isCoreInitialized() && !app.components.isRuntimeReady()) return@runCatching null
+            app.components.client
+        }.getOrNull()
+        if (geckoClient != null) {
+            for (url in urls) {
+                val body = fetchTextViaGeckoClient(geckoClient, url) ?: continue
+                if (body.startsWith("{")) {
+                    parseManifestJson(body, channel)?.let { return it }
+                }
+            }
         }
-        return result
+        return null
+    }
+
+    private fun fetchTextViaGeckoClient(
+        client: mozilla.components.concept.fetch.Client,
+        url: String,
+    ): String? {
+        return runCatching {
+            val req = FetchRequest(
+                url = url,
+                headers = MutableHeaders(
+                    "User-Agent" to "UH-Browser-Updater/2.1 (Android)",
+                    "Cache-Control" to "no-cache, no-store, max-age=0",
+                ),
+                connectTimeout = 8L to TimeUnit.SECONDS,
+                readTimeout = 10L to TimeUnit.SECONDS,
+                useCaches = false,
+            )
+            client.fetch(req).use { resp ->
+                if (resp.status in 200..299) {
+                    resp.body.string(Charsets.UTF_8).trim().takeIf { it.isNotBlank() }
+                } else null
+            }
+        }.onFailure { err ->
+            UHLog.w("update", "Gecko fetch fallback failed ($url): ${err.message}")
+        }.getOrNull()
     }
 
     internal fun parseManifestJson(
@@ -178,12 +220,25 @@ internal object UpdateManifestClient {
         val merged = linkedMapOf<String, ReleaseHistoryItem>()
         val storageDeltas = mutableMapOf<DeltaTargetKey, StorageDeltaAssets>()
         try {
-            val page1Body = UpdateReleaseCache.fetchWithEtag(
+            var page1Body = UpdateReleaseCache.fetchWithEtag(
                 context = context,
                 client = apiClient,
                 cacheKey = "releases_p1",
                 url = UpdateMirrorResolver.releasesApiUrl(perPage = 100, page = 1),
             )
+            if (page1Body.isNullOrBlank()) {
+                val geckoClient = runCatching {
+                    val app = context?.applicationContext as? UHApp ?: return@runCatching null
+                    if (!app.isCoreInitialized() && !app.components.isRuntimeReady()) return@runCatching null
+                    app.components.client
+                }.getOrNull()
+                if (geckoClient != null) {
+                    page1Body = fetchTextViaGeckoClient(
+                        geckoClient,
+                        UpdateMirrorResolver.releasesApiUrl(perPage = 100, page = 1),
+                    )
+                }
+            }
             collectReleasesAndStorage(page1Body, merged, storageDeltas)
 
             val hasStable = merged.values.any { !it.isPrerelease }

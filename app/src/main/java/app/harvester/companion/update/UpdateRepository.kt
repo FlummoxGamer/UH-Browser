@@ -276,7 +276,7 @@ internal object UpdateRepository {
                         runCatching { UpdateManifestClient.fetchReleaseHistory(appCtx) }.getOrDefault(emptyList())
                     }
                     val manifestDeferred = async {
-                        runCatching { UpdateManifestClient.fetchManifest(channel) }.getOrNull()
+                        runCatching { UpdateManifestClient.fetchManifest(channel, appCtx) }.getOrNull()
                     }
 
                     // Fast path: publish raw manifest and reveal launch sheet IMMEDIATELY without
@@ -483,16 +483,19 @@ internal object UpdateRepository {
         channel: UpdateChannel,
         userInitiated: Boolean,
     ) {
-        if (info.versionCode <= BuildConfig.VERSION_CODE) return
         val isReadyForVersion = (_downloadState.value as? UpdateDownloadState.ReadyToInstall)
             ?.versionCode == info.versionCode
-        if (!isReadyForVersion) {
-            if (userInitiated) return
-            if (!UpdatePrefs.isAutoCheckEnabled(context)) return
-            if (UpdatePrefs.isVersionSkipped(context, info.versionCode, channel)) return
-        }
-        if (launchSheetPromptedCode == info.versionCode) return
-        if (_showLaunchSheet.value && _manifest.value?.versionCode == info.versionCode) return
+        val shouldShow = UpdateLaunchPromptPolicy.shouldShowSheet(
+            manifestVersionCode = info.versionCode,
+            installedVersionCode = BuildConfig.VERSION_CODE,
+            autoCheckEnabled = UpdatePrefs.isAutoCheckEnabled(context),
+            isVersionSkipped = UpdatePrefs.isVersionSkipped(context, info.versionCode, channel),
+            promptedVersionCode = launchSheetPromptedCode,
+            isReadyForVersion = isReadyForVersion,
+            userInitiated = userInitiated,
+            isAlreadyShowingSameVersion = _showLaunchSheet.value && _manifest.value?.versionCode == info.versionCode,
+        )
+        if (!shouldShow) return
         lastLaunchSheetShownMs = System.currentTimeMillis()
         _showLaunchSheet.value = true
     }

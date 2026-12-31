@@ -135,14 +135,21 @@ class BrowserFragment : Fragment() {
         if (!isAdded || !isHostVisible) return
         val vp = _viewport ?: return
         val components = (context?.applicationContext as? UHApp)?.components ?: return
-        val session = components.store.state.selectedTab?.engineState?.engineSession
+        val selectedTab = components.store.state.selectedTab
+        val session = selectedTab?.engineState?.engineSession
         vp.swipeRefresh.visibility = View.VISIBLE
         surfaceHelper?.setEngineViewportVisible(
             visible = true,
             compositor = compositorHelper,
             engineSession = session,
         )
-        compositorHelper?.clearCover(engineViewRef)
+        if (session == null || compositorHelper?.hasSessionPainted(session) != true) {
+            compositorHelper?.applyNativeCover(
+                context = context,
+                selectedTab = selectedTab,
+                forceCoverUntilPaint = true,
+            )
+        }
         recoverCompositorSurface(forceRender = false)
     }
 
@@ -160,12 +167,12 @@ class BrowserFragment : Fragment() {
         val canReuseBlank = activeTab != null &&
             (activeTab.content.url.isBlank() || activeTab.content.url == "about:blank")
         if (ctx != null) {
+            compositorHelper?.invalidateSessionPaint(activeTab?.engineState?.engineSession)
             compositorHelper?.applyNativeCover(
                 context = ctx,
                 selectedTab = activeTab,
-                forceCoverUntilPaint = false,
+                forceCoverUntilPaint = true,
             )
-            compositorHelper?.clearCover(engineViewRef)
         }
         if (activeTab != null && canReuseBlank) {
             components.useCases.sessionUseCases.loadUrl(cleanUrl, activeTab.id)
@@ -244,8 +251,14 @@ class BrowserFragment : Fragment() {
         vp.swipeRefresh.setBackgroundColor(initialBg)
         engineAndroidView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         val initialTab = components.store.state.selectedTab
-        compositor.applyClearColor(initialTab, initialBg)
-        compositor.clearCover(engineView)
+        val shouldHoldInitialCover = initialTab == null ||
+            initialTab.content.loading ||
+            !compositor.hasSessionPainted(initialTab.engineState.engineSession)
+        compositor.applyNativeCover(
+            context = context,
+            selectedTab = initialTab,
+            forceCoverUntilPaint = shouldHoldInitialCover,
+        )
 
         val overlayComposeView = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)

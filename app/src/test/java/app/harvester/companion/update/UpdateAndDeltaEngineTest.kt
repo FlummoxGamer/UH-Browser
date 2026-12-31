@@ -157,11 +157,15 @@ class UpdateAndDeltaEngineTest {
         assertTrue(manifestUrls.none { it.contains("ghfast.top", ignoreCase = true) })
         assertTrue(manifestUrls.first().startsWith("https://raw.githubusercontent.com/"))
 
-        val dnsMarked = UpdateMirrorResolver.reportMirrorFailure(
-            "https://mirror.ghproxy.com/$rawGitHubApk",
-            java.net.UnknownHostException("Unable to resolve host"),
-        )
-        assertTrue(dnsMarked)
-        assertTrue(UpdateMirrorResolver.isMirrorSkipped("https://mirror.ghproxy.com/$rawGitHubApk"))
+        try {
+            val dnsMarked = UpdateMirrorResolver.reportMirrorFailure(
+                "https://mirror.ghproxy.com/$rawGitHubApk",
+                java.net.UnknownHostException("Unable to resolve host"),
+            )
+            assertTrue(dnsMarked)
+            assertTrue(UpdateMirrorResolver.isMirrorSkipped("https://mirror.ghproxy.com/$rawGitHubApk"))
+        } finally {
+            UpdateMirrorResolver.clearDeadMirrors()
+        }
     }
 }
