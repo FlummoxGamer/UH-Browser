@@ -207,14 +207,14 @@ fun PlayerCustomizeDialog(
     var hudTimeoutMs by remember(initialConfig) { mutableLongStateOf(initialConfig.hudTimeoutMs) }
 
     val chipColors = FilterChipDefaults.filterChipColors(
-        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         labelColor = MaterialTheme.colorScheme.onSurface,
-        selectedContainerColor = MaterialTheme.colorScheme.onSurface,
-        selectedLabelColor = MaterialTheme.colorScheme.surface,
+        selectedContainerColor = MaterialTheme.colorScheme.primary,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
     )
     val switchColors = SwitchDefaults.colors(
-        checkedThumbColor = MaterialTheme.colorScheme.surface,
-        checkedTrackColor = MaterialTheme.colorScheme.onSurface,
+        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+        checkedTrackColor = MaterialTheme.colorScheme.primary,
         uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
         uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
         uncheckedBorderColor = MaterialTheme.colorScheme.outline,
@@ -312,13 +312,14 @@ fun PlayerCustomizeDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable {
                                         val nextHidden = hiddenButtons.toMutableSet()
                                         if (isShown) nextHidden.add(btn.id) else nextHidden.remove(btn.id)
                                         hiddenButtons = nextHidden
                                         preset = PlayerPreset.CUSTOM
                                     }
-                                    .padding(vertical = 5.dp),
+                                    .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(btn.label, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -349,7 +350,7 @@ fun PlayerCustomizeDialog(
         },
         confirmButton = {
             TextButton(
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
                 onClick = {
                     onSave(
                         initialConfig.copy(

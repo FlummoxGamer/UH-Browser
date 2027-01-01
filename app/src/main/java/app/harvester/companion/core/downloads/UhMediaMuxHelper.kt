@@ -18,12 +18,19 @@ internal data class LocalSubtitleArtifact(
     val file: File,
     val langCode: String,
     val label: String,
+    val srtFallbackFile: File? = null,
+)
+
+internal data class MuxResult(
+    val outputFile: File,
+    val actualExt: String,
+    val actualMime: String,
 )
 
 /**
  * Shared local FFmpeg muxing pipeline for [UhMediaExtractorEngine] and [UhStreamDownloadEngine].
- * Downloads & normalizes subtitle tracks, converts thumbnail cover art to JPEG when needed,
- * and safely muxes video + audio + subtitles + metadata + artwork with non-fatal fallbacks.
+ * Downloads & preserves styled subtitles, embeds FFMETADATA1 chapters & artwork, supports clip
+ * range trimming, and upgrades containers to MKV whenever subtitles require full compatibility.
  */
 internal object UhMediaMuxHelper {
 
@@ -40,10 +47,34 @@ internal object UhMediaMuxHelper {
             if (isCancelledOrPaused()) throw CancellationException("Download stopped")
             if (track.url.isBlank()) return@forEachIndexed
 
+            val cachedAss = File(workDir, "sub_$idx.ass")
+            val cachedSsa = File(workDir, "sub_$idx.ssa")
+            val cachedVtt = File(workDir, "sub_$idx.vtt")
             val cachedSrt = File(workDir, "sub_$idx.srt")
-            if (cachedSrt.isFile && cachedSrt.length() > 8L) {
-                out.add(LocalSubtitleArtifact(cachedSrt, track.langCode, track.label))
-                return@forEachIndexed
+            when {
+                cachedAss.isFile && cachedAss.length() > 8L -> {
+                    out.add(LocalSubtitleArtifact(cachedAss, track.langCode, track.label))
+                    return@forEachIndexed
+                }
+                cachedSsa.isFile && cachedSsa.length() > 8L -> {
+                    out.add(LocalSubtitleArtifact(cachedSsa, track.langCode, track.label))
+                    return@forEachIndexed
+                }
+                cachedVtt.isFile && cachedVtt.length() > 8L -> {
+                    out.add(
+                        LocalSubtitleArtifact(
+                            file = cachedVtt,
+                            langCode = track.langCode,
+                            label = track.label,
+                            srtFallbackFile = cachedSrt.takeIf { it.isFile && it.length() > 8L },
+                        ),
+                    )
+                    return@forEachIndexed
+                }
+                cachedSrt.isFile && cachedSrt.length() > 8L -> {
+                    out.add(LocalSubtitleArtifact(cachedSrt, track.langCode, track.label, cachedSrt))
+                    return@forEachIndexed
+                }
             }
 
             val rawExt = track.ext.lowercase(Locale.ROOT).ifBlank { "vtt" }.take(6)
@@ -64,9 +95,25 @@ internal object UhMediaMuxHelper {
             }
 
             val normalizedSrt = convertSubtitleTextToSrt(rawText, rawExt)
+            val isStyledVtt = (rawExt == "vtt" || rawText.trimStart().startsWith("WEBVTT", true)) &&
+                (rawText.contains("STYLE", true) || rawText.contains("<c", true) || rawText.contains("align:", true) || rawText.contains("line:", true))
+            if (isStyledVtt) {
+                cachedVtt.writeText(rawText.removePrefix("\uFEFF"), Charsets.UTF_8)
+                if (normalizedSrt.isNotBlank()) cachedSrt.writeText(normalizedSrt, Charsets.UTF_8)
+                out.add(
+                    LocalSubtitleArtifact(
+                        file = cachedVtt,
+                        langCode = track.langCode,
+                        label = track.label,
+                        srtFallbackFile = cachedSrt.takeIf { it.isFile && it.length() > 8L },
+                    ),
+                )
+                return@forEachIndexed
+            }
+
             if (normalizedSrt.isNotBlank()) {
                 cachedSrt.writeText(normalizedSrt, Charsets.UTF_8)
-                out.add(LocalSubtitleArtifact(cachedSrt, track.langCode, track.label))
+                out.add(LocalSubtitleArtifact(cachedSrt, track.langCode, track.label, cachedSrt))
                 return@forEachIndexed
             }
 
@@ -79,7 +126,7 @@ internal object UhMediaMuxHelper {
             )
             val convSession = FFmpegKit.executeWithArguments(convCmd)
             if (ReturnCode.isSuccess(convSession.returnCode) && cachedSrt.isFile && cachedSrt.length() > 8L) {
-                out.add(LocalSubtitleArtifact(cachedSrt, track.langCode, track.label))
+                out.add(LocalSubtitleArtifact(cachedSrt, track.langCode, track.label, cachedSrt))
             } else {
                 UHLog.w("download_warn", "Could not parse subtitle track '${track.label}' ($rawExt)")
             }
@@ -382,16 +429,39 @@ internal object UhMediaMuxHelper {
         outputFile: File,
         outputExt: String,
         primaryIsTs: Boolean = false,
-    ) {
+        chapters: List<UhChapterItem> = emptyList(),
+        embedChapters: Boolean = true,
+        clipStartSec: Long? = null,
+        clipEndSec: Long? = null,
+    ): MuxResult {
         val extLower = outputExt.lowercase(Locale.ROOT)
-        val isMkv = extLower == "mkv"
+        val hasStyledAss = subtitleFiles.any {
+            val e = it.file.extension.lowercase(Locale.ROOT)
+            e == "ass" || e == "ssa"
+        }
+        // Styled ASS/SSA subs require Matroska (.mkv) to preserve styling faithfully.
+        val initialTargetExt = if (hasStyledAss && extLower != "mkv") "mkv" else extLower
+        val initialTargetFile = if (initialTargetExt == extLower) {
+            outputFile
+        } else {
+            File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.$initialTargetExt")
+        }
+
+        val trimStartSec = clipStartSec?.takeIf { it > 0L }
+        val trimEndSec = clipEndSec?.takeIf { it > (trimStartSec ?: 0L) }
+        val trimDurSec = trimEndSec?.let { it - (trimStartSec ?: 0L) }
+        val ffMetaFile = if (embedChapters && chapters.isNotEmpty()) {
+            writeChaptersMetadataFile(outputFile.parentFile ?: videoFile.parentFile, chapters, trimStartSec, trimEndSec)
+        } else null
 
         fun tryExecute(
             includeSubs: Boolean,
             includeCover: Boolean,
             audioCodec: String?,
-            targetFile: File = outputFile,
-            targetExt: String = extLower,
+            videoCodec: String? = null,
+            preferRawSubs: Boolean = true,
+            targetFile: File = initialTargetFile,
+            targetExt: String = initialTargetExt,
         ): Boolean {
             if (targetFile.exists()) targetFile.delete()
             val targetIsMkv = targetExt == "mkv"
@@ -399,18 +469,40 @@ internal object UhMediaMuxHelper {
             val targetFastStart = targetExt == "mp4" || targetExt == "m4a"
             val args = ArrayList<String>().apply {
                 add("-y"); add("-protocol_whitelist"); add("file")
+                if (trimStartSec != null) { add("-ss"); add(trimStartSec.toString()) }
                 add("-i"); add(videoFile.absolutePath)
 
                 var nextInput = 1
                 val audioStartIdx = nextInput
-                audioFiles.forEach { (af, _) -> add("-i"); add(af.absolutePath); nextInput++ }
+                audioFiles.forEach { (af, _) ->
+                    if (trimStartSec != null) { add("-ss"); add(trimStartSec.toString()) }
+                    add("-i"); add(af.absolutePath); nextInput++
+                }
 
                 val subsToUse = if (includeSubs) subtitleFiles else emptyList()
+                val chosenSubFiles = subsToUse.map { sub ->
+                    val ext = sub.file.extension.lowercase(Locale.ROOT)
+                    when {
+                        targetIsMp4 -> sub.srtFallbackFile ?: sub.file
+                        preferRawSubs -> sub.file
+                        else -> sub.srtFallbackFile ?: sub.file
+                    }
+                }
                 val subStartIdx = nextInput
-                subsToUse.forEach { sub -> add("-i"); add(sub.file.absolutePath); nextInput++ }
+                chosenSubFiles.forEach { sf ->
+                    if (trimStartSec != null) { add("-ss"); add(trimStartSec.toString()) }
+                    add("-i"); add(sf.absolutePath); nextInput++
+                }
 
                 val coverInputIdx = if (includeCover && coverFile != null && coverFile.isFile && targetIsMp4) {
                     add("-i"); add(coverFile.absolutePath)
+                    nextInput++
+                } else {
+                    -1
+                }
+
+                val metaInputIdx = if (ffMetaFile != null && ffMetaFile.isFile) {
+                    add("-i"); add(ffMetaFile.absolutePath)
                     nextInput++
                 } else {
                     -1
@@ -445,7 +537,17 @@ internal object UhMediaMuxHelper {
                     add("-disposition:v:1"); add("attached_pic")
                 }
 
-                add("-c:v:0"); add("copy")
+                if (metaInputIdx >= 0) {
+                    add("-map_metadata"); add("$metaInputIdx")
+                    add("-map_chapters"); add("$metaInputIdx")
+                }
+
+                if (videoCodec == null) {
+                    add("-c:v:0"); add("copy")
+                } else {
+                    add("-c:v:0"); add(videoCodec)
+                    if (videoCodec == "libx264") { add("-preset"); add("veryfast"); add("-crf"); add("23") }
+                }
                 if (coverInputIdx >= 0) {
                     add("-c:v:1"); add("copy")
                 }
@@ -459,9 +561,14 @@ internal object UhMediaMuxHelper {
                     add("-c:a"); add(audioCodec); add("-b:a"); add("192k")
                 }
 
-                if (subsToUse.isNotEmpty()) {
-                    add("-c:s")
-                    add(if (targetIsMp4) "mov_text" else "srt")
+                chosenSubFiles.forEachIndexed { idx, sf ->
+                    val sExt = sf.extension.lowercase(Locale.ROOT)
+                    add("-c:s:$idx")
+                    when {
+                        targetIsMp4 -> add("mov_text")
+                        targetIsMkv && (sExt == "ass" || sExt == "ssa" || sExt == "vtt") -> add("copy")
+                        else -> add("srt")
+                    }
                 }
 
                 if (includeCover && coverFile != null && coverFile.isFile && targetIsMkv) {
@@ -473,7 +580,11 @@ internal object UhMediaMuxHelper {
                 if (title.isNotBlank()) { add("-metadata"); add("title=$title") }
                 if (artist.isNotBlank()) { add("-metadata"); add("artist=$artist") }
 
-                if (audioFiles.isNotEmpty()) add("-shortest")
+                if (trimDurSec != null && trimDurSec > 0L) {
+                    add("-t"); add(trimDurSec.toString())
+                } else if (audioFiles.isNotEmpty()) {
+                    add("-shortest")
+                }
                 if (targetFastStart) {
                     add("-movflags"); add("+faststart")
                 }
@@ -484,39 +595,67 @@ internal object UhMediaMuxHelper {
             return ReturnCode.isSuccess(sess.returnCode) && targetFile.isFile && targetFile.length() > 0L
         }
 
-        val fallbackCodec = if (extLower == "webm") "libopus" else "aac"
+        val fallbackCodec = if (initialTargetExt == "webm") "libopus" else "aac"
+        var finalFile = initialTargetFile
+        var finalExt = initialTargetExt
         var ok = tryExecute(includeSubs = true, includeCover = true, audioCodec = null)
             || tryExecute(includeSubs = true, includeCover = true, audioCodec = fallbackCodec)
             || (coverFile != null && tryExecute(includeSubs = true, includeCover = false, audioCodec = null))
             || (coverFile != null && tryExecute(includeSubs = true, includeCover = false, audioCodec = fallbackCodec))
 
-        // If user selected subtitles and target container rejected mov_text/subtitle codec (e.g., MP4),
-        // retry muxing into Matroska (.mkv) so user subtitles are preserved rather than silently dropped.
-        if (!ok && subtitleFiles.isNotEmpty() && !isMkv) {
-            val mkvTemp = File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.subfallback.mkv")
-            val mkvOk = tryExecute(includeSubs = true, includeCover = false, audioCodec = null, targetFile = mkvTemp, targetExt = "mkv")
-                || tryExecute(includeSubs = true, includeCover = false, audioCodec = fallbackCodec, targetFile = mkvTemp, targetExt = "mkv")
-            if (mkvOk && mkvTemp.isFile && mkvTemp.length() > 0L) {
-                if (outputFile.exists()) outputFile.delete()
-                if (!mkvTemp.renameTo(outputFile)) {
-                    mkvTemp.copyTo(outputFile, overwrite = true)
-                    mkvTemp.delete()
+        if (!ok && subtitleFiles.isNotEmpty()) {
+            // Try normalized SRT in initial container, or auto-upgrade cleanly to a real .mkv file!
+            ok = tryExecute(includeSubs = true, includeCover = false, audioCodec = null, preferRawSubs = false)
+                || tryExecute(includeSubs = true, includeCover = false, audioCodec = fallbackCodec, preferRawSubs = false)
+
+            if (!ok && finalExt != "mkv") {
+                val mkvOut = File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.mkv")
+                val mkvOk = tryExecute(includeSubs = true, includeCover = true, audioCodec = null, preferRawSubs = true, targetFile = mkvOut, targetExt = "mkv")
+                    || tryExecute(includeSubs = true, includeCover = false, audioCodec = null, preferRawSubs = true, targetFile = mkvOut, targetExt = "mkv")
+                    || tryExecute(includeSubs = true, includeCover = false, audioCodec = fallbackCodec, preferRawSubs = false, targetFile = mkvOut, targetExt = "mkv")
+                if (mkvOk && mkvOut.isFile && mkvOut.length() > 0L) {
+                    if (initialTargetFile != mkvOut && initialTargetFile.exists()) initialTargetFile.delete()
+                    finalFile = mkvOut
+                    finalExt = "mkv"
+                    ok = true
                 }
-                ok = true
-            } else {
-                mkvTemp.delete()
             }
         }
 
-        if (!ok) {
-            ok = (subtitleFiles.isNotEmpty() && tryExecute(includeSubs = false, includeCover = false, audioCodec = fallbackCodec))
-                || tryExecute(includeSubs = false, includeCover = false, audioCodec = fallbackCodec)
+        // Only try transcoding video if clipping failed under stream copy (never silently drop selected subtitles).
+        if (!ok && (trimStartSec != null || trimEndSec != null)) {
+            ok = tryExecute(
+                includeSubs = subtitleFiles.isNotEmpty(),
+                includeCover = false,
+                audioCodec = fallbackCodec,
+                videoCodec = "libx264",
+                preferRawSubs = false,
+                targetFile = finalFile,
+                targetExt = finalExt,
+            )
         }
 
-        if (!ok) {
-            UHLog.w("download_warn", "Local FFmpeg mux failed for ${outputFile.name}")
-            throw IllegalStateException("Could not combine media streams cleanly")
+        // Non-subtitle retry only when NO subtitles were requested.
+        if (!ok && subtitleFiles.isEmpty()) {
+            ok = tryExecute(includeSubs = false, includeCover = false, audioCodec = fallbackCodec, targetFile = finalFile, targetExt = finalExt)
         }
+
+        runCatching { ffMetaFile?.delete() }
+        if (!ok) {
+            UHLog.w("download_warn", "Local FFmpeg mux failed for ${outputFile.name} (subs=${subtitleFiles.size})")
+            throw IllegalStateException(
+                if (subtitleFiles.isNotEmpty()) {
+                    "Could not embed selected subtitles into $finalExt cleanly"
+                } else {
+                    "Could not combine media streams cleanly"
+                },
+            )
+        }
+        return MuxResult(
+            outputFile = finalFile,
+            actualExt = finalExt,
+            actualMime = UhMediaSelectionHelpers.mimeForExt(finalExt),
+        )
     }
 
     fun applyCoverAndMetadataToAudio(
@@ -526,9 +665,14 @@ internal object UhMediaMuxHelper {
         artist: String,
         outputFile: File,
         targetExt: String,
+        clipStartSec: Long? = null,
+        clipEndSec: Long? = null,
     ) {
         val extLower = targetExt.lowercase(Locale.ROOT)
         val canAttachPic = coverFile != null && coverFile.isFile && (extLower == "m4a" || extLower == "mp3")
+        val trimStartSec = clipStartSec?.takeIf { it > 0L }
+        val trimEndSec = clipEndSec?.takeIf { it > (trimStartSec ?: 0L) }
+        val trimDurSec = trimEndSec?.let { it - (trimStartSec ?: 0L) }
         val codecArgs = when (extLower) {
             "opus" -> listOf("-c:a", "libopus", "-b:a", "160k")
             "mp3" -> listOf("-c:a", "libmp3lame", "-b:a", "192k")
@@ -539,6 +683,7 @@ internal object UhMediaMuxHelper {
             if (outputFile.exists()) outputFile.delete()
             val args = ArrayList<String>().apply {
                 add("-y"); add("-protocol_whitelist"); add("file")
+                if (trimStartSec != null) { add("-ss"); add(trimStartSec.toString()) }
                 add("-i"); add(inputAudio.absolutePath)
                 if (withCover && canAttachPic) {
                     add("-i"); add(coverFile.absolutePath)
@@ -555,6 +700,9 @@ internal object UhMediaMuxHelper {
                 } else {
                     addAll(codecArgs)
                 }
+                if (trimDurSec != null && trimDurSec > 0L) {
+                    add("-t"); add(trimDurSec.toString())
+                }
                 if (title.isNotBlank()) { add("-metadata"); add("title=$title") }
                 if (artist.isNotBlank()) { add("-metadata"); add("artist=$artist") }
                 add(outputFile.absolutePath)
@@ -564,14 +712,56 @@ internal object UhMediaMuxHelper {
         }
 
         val ok = runPass(withCover = canAttachPic, copyAudio = true)
-            || runPass(withCover = canAttachPic, copyAudio = false)
             || (canAttachPic && runPass(withCover = false, copyAudio = true))
+            || runPass(withCover = canAttachPic, copyAudio = false)
             || runPass(withCover = false, copyAudio = false)
 
         if (!ok) {
             throw IllegalStateException("Could not save audio-only file")
         }
     }
+
+    private fun writeChaptersMetadataFile(
+        dir: File?,
+        chapters: List<UhChapterItem>,
+        clipStartSec: Long?,
+        clipEndSec: Long?,
+    ): File? {
+        if (dir == null || chapters.isEmpty()) return null
+        val shiftMs = (clipStartSec ?: 0L).coerceAtLeast(0L) * 1000L
+        val limitMs = clipEndSec?.takeIf { it > 0L }?.times(1000L)
+        val filtered = chapters.mapNotNull { ch ->
+            val rawEnd = ch.endMs.coerceAtLeast(ch.startMs + 500L)
+            if (rawEnd <= shiftMs) return@mapNotNull null
+            if (limitMs != null && ch.startMs >= limitMs) return@mapNotNull null
+            val adjStart = (ch.startMs - shiftMs).coerceAtLeast(0L)
+            val adjEnd = (limitMs?.let { minOf(rawEnd, it) } ?: rawEnd) - shiftMs
+            if (adjEnd <= adjStart) return@mapNotNull null
+            UhChapterItem(title = ch.title, startMs = adjStart, endMs = adjEnd)
+        }
+        if (filtered.isEmpty()) return null
+        return runCatching {
+            val f = File(dir, "chapters_${System.nanoTime()}.ffmeta")
+            val sb = StringBuilder(";FFMETADATA1\n")
+            filtered.forEach { ch ->
+                sb.append("[CHAPTER]\n")
+                    .append("TIMEBASE=1/1000\n")
+                    .append("START=").append(ch.startMs).append('\n')
+                    .append("END=").append(ch.endMs).append('\n')
+                    .append("title=").append(escapeFfMetadata(ch.title)).append('\n')
+            }
+            f.writeText(sb.toString(), Charsets.UTF_8)
+            f
+        }.getOrNull()
+    }
+
+    private fun escapeFfMetadata(raw: String): String = raw
+        .replace("\\", "\\\\")
+        .replace("=", "\\=")
+        .replace(";", "\\;")
+        .replace("#", "\\#")
+        .replace("\r", "")
+        .replace("\n", "\\\n")
 
     private fun iso6392OrRaw(code: String): String {
         val base = code.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')

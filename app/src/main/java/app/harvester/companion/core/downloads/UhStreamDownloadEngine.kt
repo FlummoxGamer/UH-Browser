@@ -66,20 +66,26 @@ internal object UhStreamDownloadEngine {
             initialState.fileName.orEmpty().endsWith(".opus", ignoreCase = true)
         val isAudioOnly = initialState.contentType.equals("audio/x-uh-extract-m4a", ignoreCase = true) ||
             isOpusAudio ||
-            meta?.kind == "audio_extract"
+            meta?.kind == "audio_extract" ||
+            meta?.kind == "audio"
+        val hasAssSubs = !isAudioOnly && meta?.subtitleTracks.orEmpty().any {
+            it.ext.equals("ass", true) || it.ext.equals("ssa", true)
+        }
         val isMultiAudioMkv = !isAudioOnly && (
             initialState.contentType.equals("video/x-matroska", ignoreCase = true) ||
                 initialState.fileName.orEmpty().endsWith(".mkv", ignoreCase = true) ||
                 (meta?.allAudioUrls?.size ?: 0) > 1 ||
-                (meta?.allAudioDashRepIds?.size ?: 0) > 1
+                (meta?.allAudioDashRepIds?.size ?: 0) > 1 ||
+                (meta?.selectedAudioTracks?.size ?: 0) > 1 ||
+                hasAssSubs
             )
-        val outMime = when {
+        var outMime = when {
             isOpusAudio -> "audio/ogg"
             isAudioOnly -> "audio/mp4"
             isMultiAudioMkv -> "video/x-matroska"
             else -> "video/mp4"
         }
-        val outExt = when {
+        var outExt = when {
             isOpusAudio -> "opus"
             isAudioOnly -> "m4a"
             isMultiAudioMkv -> "mkv"
@@ -129,14 +135,26 @@ internal object UhStreamDownloadEngine {
         }
         val titleMeta = if (embedMeta) meta?.title.orEmpty() else ""
         val artistMeta = if (embedMeta) meta?.uploader.orEmpty() else ""
+        val chaptersMeta = meta?.chapters.orEmpty()
+        val embedChaptersMeta = meta?.embedChapters ?: true
+        val clipStartSec = meta?.clipStartSec
+        val clipEndSec = meta?.clipEndSec
 
-        val outputFile = File(workDir, "final_output.$outExt")
-        if (!(remuxDoneMarker.isFile && outputFile.isFile && outputFile.length() > 0L)) {
+        val plannedOutFile = File(workDir, "final_output.$outExt")
+        val cachedMarkerPath = if (remuxDoneMarker.isFile) runCatching { remuxDoneMarker.readText().trim() }.getOrDefault("") else ""
+        val cachedOutFile = cachedMarkerPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+
+        val resolvedOutFile: File
+        if (cachedOutFile != null) {
+            resolvedOutFile = cachedOutFile
+            outExt = cachedOutFile.extension.lowercase(Locale.ROOT).ifBlank { outExt }
+            outMime = UhMediaSelectionHelpers.mimeForExt(outExt)
+        } else {
             remuxDoneMarker.delete()
             val isHls = UhMediaStreamDownloader.isHlsStream(initialState.url, initialState.contentType) || meta?.kind == "hls"
             val isDash = UhMediaStreamDownloader.isDashStream(initialState.url, initialState.contentType) || meta?.kind == "dash"
 
-            when {
+            val muxRes: MuxResult = when {
                 isHls -> {
                     executeHlsLocalPipeline(
                         url = initialState.url,
@@ -144,7 +162,7 @@ internal object UhStreamDownloadEngine {
                         allAudioUrls = meta?.allAudioUrls.orEmpty(),
                         isAudioOnly = isAudioOnly,
                         workDir = workDir,
-                        outputFile = outputFile,
+                        outputFile = plannedOutFile,
                         outExt = outExt,
                         referer = referer,
                         userAgent = userAgent,
@@ -154,6 +172,10 @@ internal object UhStreamDownloadEngine {
                         coverFile = coverFile,
                         titleMeta = titleMeta,
                         artistMeta = artistMeta,
+                        chapters = chaptersMeta,
+                        embedChapters = embedChaptersMeta,
+                        clipStartSec = clipStartSec,
+                        clipEndSec = clipEndSec,
                         isCancelledOrPaused = isCancelledOrPaused,
                         onProgress = progressUpdate,
                     )
@@ -166,7 +188,7 @@ internal object UhStreamDownloadEngine {
                         allAudioDashRepIds = meta?.allAudioDashRepIds.orEmpty(),
                         isAudioOnly = isAudioOnly,
                         workDir = workDir,
-                        outputFile = outputFile,
+                        outputFile = plannedOutFile,
                         outExt = outExt,
                         referer = referer,
                         userAgent = userAgent,
@@ -176,6 +198,10 @@ internal object UhStreamDownloadEngine {
                         coverFile = coverFile,
                         titleMeta = titleMeta,
                         artistMeta = artistMeta,
+                        chapters = chaptersMeta,
+                        embedChapters = embedChaptersMeta,
+                        clipStartSec = clipStartSec,
+                        clipEndSec = clipEndSec,
                         isCancelledOrPaused = isCancelledOrPaused,
                         onProgress = progressUpdate,
                     )
@@ -186,7 +212,7 @@ internal object UhStreamDownloadEngine {
                         isPrivate = initialState.private,
                         url = initialState.url,
                         workDir = workDir,
-                        outputFile = outputFile,
+                        outputFile = plannedOutFile,
                         outExt = outExt,
                         referer = referer,
                         userAgent = userAgent,
@@ -194,23 +220,56 @@ internal object UhStreamDownloadEngine {
                         coverFile = coverFile,
                         titleMeta = titleMeta,
                         artistMeta = artistMeta,
+                        clipStartSec = clipStartSec,
+                        clipEndSec = clipEndSec,
+                        isCancelledOrPaused = isCancelledOrPaused,
+                        onProgress = progressUpdate,
+                    )
+                    MuxResult(plannedOutFile, outExt, outMime)
+                }
+                else -> {
+                    executeDirectVideoPipeline(
+                        context = context,
+                        isPrivate = initialState.private,
+                        url = initialState.url,
+                        pairedAudioUrl = meta?.pairedAudioUrl.orEmpty(),
+                        selectedAudioTracks = meta?.selectedAudioTracks.orEmpty(),
+                        isVideoOnly = meta?.isVideoOnly == true,
+                        workDir = workDir,
+                        outputFile = plannedOutFile,
+                        outExt = outExt,
+                        referer = referer,
+                        userAgent = userAgent,
+                        headers = capturedHdrs,
+                        subtitleFiles = subtitleFiles,
+                        coverFile = coverFile,
+                        titleMeta = titleMeta,
+                        artistMeta = artistMeta,
+                        chapters = chaptersMeta,
+                        embedChapters = embedChaptersMeta,
+                        clipStartSec = clipStartSec,
+                        clipEndSec = clipEndSec,
                         isCancelledOrPaused = isCancelledOrPaused,
                         onProgress = progressUpdate,
                     )
                 }
-                else -> throw IOException("Unsupported stream download source")
             }
 
             if (isCancelledOrPaused()) throw CancellationException("User paused/cancelled stream download")
-            if (!outputFile.exists() || outputFile.length() <= 0L) {
+            resolvedOutFile = muxRes.outputFile
+            outExt = muxRes.actualExt
+            outMime = muxRes.actualMime
+            if (!resolvedOutFile.exists() || resolvedOutFile.length() <= 0L) {
                 throw IOException("Output media file was empty after local remux")
             }
-            remuxDoneMarker.writeText("ok")
+            remuxDoneMarker.writeText(resolvedOutFile.absolutePath)
         }
 
         if (isCancelledOrPaused()) throw CancellationException("User paused/cancelled stream download")
-        val finalSize = outputFile.length()
+        val finalSize = resolvedOutFile.length()
+        val updatedFileName = replaceExtension(initialState.fileName, outExt)
         val finalState = latestState.copy(
+            fileName = updatedFileName,
             currentBytesCopied = finalSize,
             contentLength = finalSize,
             contentType = outMime,
@@ -224,11 +283,18 @@ internal object UhStreamDownloadEngine {
                 onStateUpdate(updated)
             },
         ) { outStream: OutputStream ->
-            outputFile.inputStream().use { input -> input.copyTo(outStream, bufferSize = 64 * 1024) }
+            resolvedOutFile.inputStream().use { input -> input.copyTo(outStream, bufferSize = 64 * 1024) }
             outStream.flush()
         }
         onCompleted(finalState, finalSize)
         UhMediaProbeCacheAndCheckpoints.clearCheckpoint(context, initialState.id)
+    }
+
+    private fun replaceExtension(rawName: String?, targetExt: String): String {
+        val base = rawName?.trim().orEmpty().ifBlank { "media_download" }
+        val cleanExt = targetExt.trim().lowercase(Locale.ROOT).trimStart('.').ifBlank { "mp4" }
+        val dotIdx = base.lastIndexOf('.')
+        return if (dotIdx > 0) "${base.substring(0, dotIdx)}.$cleanExt" else "$base.$cleanExt"
     }
 
     // --- Section: HlsLocalDownloadAndDecryptPipeline ---
@@ -268,9 +334,13 @@ internal object UhStreamDownloadEngine {
         coverFile: File?,
         titleMeta: String,
         artistMeta: String,
+        chapters: List<UhChapterItem>,
+        embedChapters: Boolean,
+        clipStartSec: Long?,
+        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
-    ) {
+    ): MuxResult {
         val (resolvedPrimaryUrl, resolvedPrimaryBody, discoveredPairedAudio) = resolveHlsMediaPlaylist(
             url = url,
             referer = referer,
@@ -311,8 +381,10 @@ internal object UhStreamDownloadEngine {
                 artist = artistMeta,
                 outputFile = outputFile,
                 targetExt = outExt,
+                clipStartSec = clipStartSec,
+                clipEndSec = clipEndSec,
             )
-            return
+            return MuxResult(outputFile, outExt, UhMediaSelectionHelpers.mimeForExt(outExt))
         }
 
         val localVideo = downloadHlsPlaylistToSingleLocalFile(
@@ -358,7 +430,7 @@ internal object UhStreamDownloadEngine {
             if (artifact != null) audioArtifacts.add(artifact.file to tag)
         }
 
-        UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
+        return UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
             videoFile = localVideo.file,
             audioFiles = audioArtifacts,
             subtitleFiles = subtitleFiles,
@@ -368,6 +440,10 @@ internal object UhStreamDownloadEngine {
             outputFile = outputFile,
             outputExt = outExt,
             primaryIsTs = localVideo.isMpegTs,
+            chapters = chapters,
+            embedChapters = embedChapters,
+            clipStartSec = clipStartSec,
+            clipEndSec = clipEndSec,
         )
     }
 
@@ -591,9 +667,13 @@ internal object UhStreamDownloadEngine {
         coverFile: File?,
         titleMeta: String,
         artistMeta: String,
+        chapters: List<UhChapterItem>,
+        embedChapters: Boolean,
+        clipStartSec: Long?,
+        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
-    ) {
+    ): MuxResult {
         val (finalMpdUrl, mpdXml) = fetchTextResilient(manifestUrl, referer, userAgent, headers)
             ?: throw IOException("Could not load DASH manifest")
         if (isDrmMpd(mpdXml)) {
@@ -628,8 +708,10 @@ internal object UhStreamDownloadEngine {
                 artist = artistMeta,
                 outputFile = outputFile,
                 targetExt = outExt,
+                clipStartSec = clipStartSec,
+                clipEndSec = clipEndSec,
             )
-            return
+            return MuxResult(outputFile, outExt, UhMediaSelectionHelpers.mimeForExt(outExt))
         }
 
         val chosenVideo = videoTracks.firstOrNull { videoRepId.isNotBlank() && it.id == videoRepId }
@@ -674,7 +756,7 @@ internal object UhStreamDownloadEngine {
             if (af != null) audioArtifacts.add(af to tag)
         }
 
-        UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
+        return UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
             videoFile = localVideo,
             audioFiles = audioArtifacts,
             subtitleFiles = subtitleFiles,
@@ -684,6 +766,10 @@ internal object UhStreamDownloadEngine {
             outputFile = outputFile,
             outputExt = outExt,
             primaryIsTs = false,
+            chapters = chapters,
+            embedChapters = embedChapters,
+            clipStartSec = clipStartSec,
+            clipEndSec = clipEndSec,
         )
     }
 
@@ -962,6 +1048,8 @@ internal object UhStreamDownloadEngine {
         coverFile: File?,
         titleMeta: String,
         artistMeta: String,
+        clipStartSec: Long?,
+        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ) {
@@ -1021,6 +1109,109 @@ internal object UhStreamDownloadEngine {
             artist = artistMeta,
             outputFile = outputFile,
             targetExt = outExt,
+            clipStartSec = clipStartSec,
+            clipEndSec = clipEndSec,
+        )
+    }
+
+    private suspend fun executeDirectVideoPipeline(
+        context: Context,
+        isPrivate: Boolean,
+        url: String,
+        pairedAudioUrl: String,
+        selectedAudioTracks: List<UhExtractedAudioTrack>,
+        isVideoOnly: Boolean,
+        workDir: File,
+        outputFile: File,
+        outExt: String,
+        referer: String?,
+        userAgent: String?,
+        headers: Map<String, String>,
+        subtitleFiles: List<LocalSubtitleArtifact>,
+        coverFile: File?,
+        titleMeta: String,
+        artistMeta: String,
+        chapters: List<UhChapterItem>,
+        embedChapters: Boolean,
+        clipStartSec: Long?,
+        clipEndSec: Long?,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: (Long, Long, Int) -> Unit,
+    ): MuxResult {
+        val localVideo = File(workDir, "direct_video_source.bin")
+        downloadDirectToFile(
+            url = url,
+            outFile = localVideo,
+            referer = referer,
+            userAgent = userAgent,
+            headers = headers,
+            isCancelledOrPaused = isCancelledOrPaused,
+            onProgress = onProgress,
+        )
+
+        val audioArtifacts = ArrayList<Pair<File, String>>()
+        val targets = if (selectedAudioTracks.isNotEmpty()) {
+            selectedAudioTracks.mapIndexedNotNull { idx, tr ->
+                val aUrl = tr.directUrl.takeIf { it.startsWith("http", true) } ?: return@mapIndexedNotNull null
+                val cleanLabel = tr.label.substringBefore(" (").substringBefore(" •").trim()
+                val tag = if (tr.langCode.isNotBlank()) "${tr.langCode}|$cleanLabel" else cleanLabel
+                Triple(aUrl, tr.httpHeaders.ifEmpty { headers }, "direct_audio_$idx.bin" to tag)
+            }
+        } else if (isVideoOnly && pairedAudioUrl.startsWith("http", true)) {
+            listOf(Triple(pairedAudioUrl, headers, "direct_audio_0.bin" to "Original Audio"))
+        } else {
+            emptyList()
+        }
+
+        targets.forEach { (aUrl, aHdrs, nameAndTag) ->
+            val outAudio = File(workDir, nameAndTag.first)
+            val ok = runCatching {
+                downloadDirectToFile(
+                    url = aUrl,
+                    outFile = outAudio,
+                    referer = referer,
+                    userAgent = userAgent,
+                    headers = aHdrs,
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    onProgress = { _, _, _ -> },
+                )
+            }.onFailure { if (it is CancellationException) throw it }.isSuccess
+            if (ok && outAudio.isFile && outAudio.length() > 0L) {
+                audioArtifacts.add(outAudio to nameAndTag.second)
+            }
+        }
+
+        val needsMux = audioArtifacts.isNotEmpty() ||
+            subtitleFiles.isNotEmpty() ||
+            coverFile != null ||
+            titleMeta.isNotBlank() ||
+            artistMeta.isNotBlank() ||
+            (embedChapters && chapters.isNotEmpty()) ||
+            clipStartSec != null ||
+            clipEndSec != null
+
+        if (!needsMux) {
+            if (outputFile.exists()) outputFile.delete()
+            if (!localVideo.renameTo(outputFile)) {
+                localVideo.copyTo(outputFile, overwrite = true)
+            }
+            return MuxResult(outputFile, outExt, UhMediaSelectionHelpers.mimeForExt(outExt))
+        }
+
+        return UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
+            videoFile = localVideo,
+            audioFiles = audioArtifacts,
+            subtitleFiles = subtitleFiles,
+            coverFile = coverFile,
+            title = titleMeta,
+            artist = artistMeta,
+            outputFile = outputFile,
+            outputExt = outExt,
+            primaryIsTs = false,
+            chapters = chapters,
+            embedChapters = embedChapters,
+            clipStartSec = clipStartSec,
+            clipEndSec = clipEndSec,
         )
     }
 

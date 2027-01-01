@@ -1,5 +1,6 @@
 package app.harvester.companion.media
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,14 +32,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -121,7 +127,11 @@ internal fun NativePlayerScreen(
     holdBoostSpeed: Float,
     hardwareVolumePercent: Int,
     hardwareVolumeTick: Long,
+    isOrientationLocked: Boolean,
+    hasVideoTrack: Boolean,
     onBack: () -> Unit,
+    onRetryPlayback: () -> Unit,
+    onReturnToVideo: () -> Unit,
     onTogglePlay: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekRelative: (Long) -> Unit,
@@ -161,6 +171,14 @@ internal fun NativePlayerScreen(
     var screenLocked by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(PlayerSheetMode.NONE) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = showCustomizeDialog || activeSheet != PlayerSheetMode.NONE) {
+        if (showCustomizeDialog) {
+            showCustomizeDialog = false
+        } else {
+            activeSheet = PlayerSheetMode.NONE
+        }
+    }
     var livePosMs by remember { mutableLongStateOf(positionMs) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosMs by remember { mutableLongStateOf(0L) }
@@ -425,6 +443,26 @@ internal fun NativePlayerScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
+                    if (hasVideoTrack) {
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Button(
+                            onClick = onReturnToVideo,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(
+                                painter = uhIconPainter(UhIconId.UH_IC_VIDEO_24),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Return to Video", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
 
@@ -443,8 +481,11 @@ internal fun NativePlayerScreen(
             }
         }
 
+        val hudFg = playerHudContentColor()
+        val hudBg = playerHudSurfaceColor(alpha = 0.84f)
+
         if (isBuffering && errorMessage == null) {
-            CircularProgressIndicator(color = Color.White, strokeWidth = 2.6.dp, modifier = Modifier.size(40.dp))
+            CircularProgressIndicator(color = hudFg, strokeWidth = 2.6.dp, modifier = Modifier.size(40.dp))
         }
 
         if (!inPip) {
@@ -453,11 +494,11 @@ internal fun NativePlayerScreen(
                     Box(modifier = Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.CenterStart) {
                         Surface(
                             shape = CircleShape,
-                            color = Color(0xCC000000),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                            color = hudBg,
+                            border = BorderStroke(1.dp, hudFg.copy(alpha = 0.28f)),
                         ) {
                             IconButton(onClick = { screenLocked = false }, modifier = Modifier.size(48.dp)) {
-                                Icon(uhIconPainter(UhIconId.UH_IC_LOCK), contentDescription = "Unlock", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Icon(uhIconPainter(UhIconId.UH_IC_LOCK), contentDescription = "Unlock", tint = hudFg, modifier = Modifier.size(22.dp))
                             }
                         }
                     }
@@ -537,6 +578,8 @@ internal fun NativePlayerScreen(
                 audioBoostEnabled = audioBoostEnabled,
                 hudVisible = hudVisible && !screenLocked,
                 hudBadge = hudBadge,
+                onBack = onBack,
+                onRetryPlayback = onRetryPlayback,
             )
 
             PlayerModalHost(
@@ -561,7 +604,10 @@ internal fun NativePlayerScreen(
                 eqPreset = eqPreset,
                 eqBands = eqBands,
                 sleepTimer = sleepTimer,
+                sleepRemainingSec = sleepRemainingSec,
                 abLoop = abLoop,
+                isOrientationLocked = isOrientationLocked,
+                isLandscape = containerSize.width >= containerSize.height,
                 onDismiss = { activeSheet = PlayerSheetMode.NONE },
                 onNavigateSheet = { activeSheet = it },
                 onSelectQuality = onSelectQuality,
@@ -578,6 +624,7 @@ internal fun NativePlayerScreen(
                 onSetEqBandLevel = onSetEqBandLevel,
                 onSetSpeed = onSetSpeed,
                 onToggleRepeatOne = onToggleRepeatOne,
+                onToggleRotate = onToggleRotate,
                 onPlayAsAudio = { activeSheet = PlayerSheetMode.NONE; onPlayAsAudio() },
                 onJumpToTime = { targetMs ->
                     livePosMs = targetMs
@@ -654,22 +701,29 @@ private fun PlayerHudControls(
     onToggleMute: () -> Unit,
     onLockScreen: () -> Unit,
 ) {
+    val hudFg = playerHudContentColor()
+    val hudSurface = playerHudSurfaceColor(alpha = 0.70f)
+    val hudScrimTop = playerHudSurfaceColor(alpha = 0.84f)
+    val hudScrimBottom = playerHudSurfaceColor(alpha = 0.88f)
+    val hudActiveBg = playerHudActiveSurfaceColor()
+    val hudActiveFg = playerHudActiveContentColor()
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // Top translucent black scrim + clean monochrome header (single 3-dot More menu)
+        // Top translucent header aligned with monochrome player tokens and 48dp touch targets
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
+                .background(Brush.verticalGradient(listOf(hudScrimTop, Color.Transparent)))
                 .statusBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(46.dp)) {
-                Icon(uhIconPainter(UhIconId.UH_IC_BACK_24), contentDescription = "Close", tint = Color.White)
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(uhIconPainter(UhIconId.UH_IC_BACK_24), contentDescription = "Close", tint = hudFg)
             }
             Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, color = hudFg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val metaParts = buildList {
                     if (videoWidth > 0 && videoHeight > 0) add("${videoHeight}p")
                     if (abs(playbackSpeed - 1f) > 0.02f) add(UhPlayerMathHelper.formatSpeed(playbackSpeed))
@@ -686,7 +740,7 @@ private fun PlayerHudControls(
                 if (metaParts.isNotEmpty()) {
                     Text(
                         text = metaParts.joinToString(" • "),
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = hudFg.copy(alpha = 0.72f),
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -694,17 +748,17 @@ private fun PlayerHudControls(
                 }
             }
             if (customConfig.isVisible(PlayerBtnId.ROTATE)) {
-                IconButton(onClick = onToggleRotate, modifier = Modifier.size(44.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_ROTATE_24), contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onToggleRotate, modifier = Modifier.size(48.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_ROTATE_24), contentDescription = "Rotate", tint = hudFg, modifier = Modifier.size(20.dp))
                 }
             }
             if (customConfig.isVisible(PlayerBtnId.PIP)) {
-                IconButton(onClick = onEnterPip, modifier = Modifier.size(44.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onEnterPip, modifier = Modifier.size(48.dp)) {
+                    Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_PIP_24), contentDescription = "PiP", tint = hudFg, modifier = Modifier.size(20.dp))
                 }
             }
-            IconButton(onClick = { onOpenSheet(PlayerSheetMode.TOOLS_GRID) }, modifier = Modifier.size(44.dp)) {
-                Icon(uhIconPainter(UhIconId.UH_IC_MORE_24), contentDescription = "More Tools", tint = Color.White, modifier = Modifier.size(22.dp))
+            IconButton(onClick = { onOpenSheet(PlayerSheetMode.TOOLS_GRID) }, modifier = Modifier.size(48.dp)) {
+                Icon(uhIconPainter(UhIconId.UH_IC_MORE_24), contentDescription = "More Tools", tint = hudFg, modifier = Modifier.size(22.dp))
             }
         }
 
@@ -714,24 +768,24 @@ private fun PlayerHudControls(
             horizontalArrangement = Arrangement.spacedBy(28.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(shape = CircleShape, color = Color(0x99000000), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))) {
+            Surface(shape = CircleShape, color = hudSurface, border = BorderStroke(1.dp, hudFg.copy(alpha = 0.24f))) {
                 IconButton(onClick = { onSkipRelative(-seekStepSec) }, modifier = Modifier.size(50.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-${seekStepSec}s", tint = Color.White, modifier = Modifier.size(25.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_REPLAY10_24), contentDescription = "-${seekStepSec}s", tint = hudFg, modifier = Modifier.size(25.dp))
                 }
             }
-            Surface(shape = CircleShape, color = Color.White, border = BorderStroke(1.dp, Color.White)) {
+            Surface(shape = CircleShape, color = hudActiveBg, border = BorderStroke(1.dp, hudActiveBg)) {
                 IconButton(onClick = onTogglePlay, modifier = Modifier.size(64.dp)) {
                     Icon(
                         uhIconPainter(if (isPlaying) UhIconId.UH_IC_MEDIA_PAUSE_24 else UhIconId.UH_IC_MEDIA_PLAY_24),
                         contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = Color.Black,
+                        tint = hudActiveFg,
                         modifier = Modifier.size(32.dp),
                     )
                 }
             }
-            Surface(shape = CircleShape, color = Color(0x99000000), border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))) {
+            Surface(shape = CircleShape, color = hudSurface, border = BorderStroke(1.dp, hudFg.copy(alpha = 0.24f))) {
                 IconButton(onClick = { onSkipRelative(seekStepSec) }, modifier = Modifier.size(50.dp)) {
-                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+${seekStepSec}s", tint = Color.White, modifier = Modifier.size(25.dp))
+                    Icon(uhIconPainter(UhIconId.UH_IC_MEDIA_FORWARD10_24), contentDescription = "+${seekStepSec}s", tint = hudFg, modifier = Modifier.size(25.dp))
                 }
             }
         }
@@ -741,34 +795,39 @@ private fun PlayerHudControls(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xDC000000))))
+                .background(Brush.verticalGradient(listOf(Color.Transparent, hudScrimBottom)))
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             val dur = durationMs.coerceAtLeast(1L)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = formatPlayerTime(shownPosMs),
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onOpenSheet(PlayerSheetMode.JUMP_TIME) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = formatPlayerTime(shownPosMs),
+                        color = hudFg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 Slider(
                     value = (shownPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
                     onValueChange = onScrubChange,
                     onValueChangeFinished = onScrubFinish,
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.26f),
+                        thumbColor = hudFg,
+                        activeTrackColor = hudFg,
+                        inactiveTrackColor = hudFg.copy(alpha = 0.26f),
                     ),
                 )
-                Text(formatPlayerTime(durationMs), color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp)
+                Text(formatPlayerTime(durationMs), color = hudFg.copy(alpha = 0.78f), fontSize = 11.sp)
             }
 
             Row(
@@ -877,12 +936,12 @@ private fun PlayerHudControls(
                 }
                 if (customConfig.isVisible(PlayerBtnId.MUTE)) {
                     Spacer(Modifier.width(4.dp))
-                    IconButton(onClick = onToggleMute, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onToggleMute, modifier = Modifier.size(48.dp)) {
                         Icon(
                             uhIconPainter(if (isMuted) UhIconId.UH_IC_VOLUME_OFF_24 else UhIconId.UH_IC_VOLUME_ON_24),
                             contentDescription = "Mute",
-                            tint = Color.White,
-                            modifier = Modifier.size(19.dp),
+                            tint = hudFg,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -893,17 +952,25 @@ private fun PlayerHudControls(
 
 @Composable
 private fun HudIconPill(iconId: Int, contentDescription: String, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = Color(0x99000000),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+    val pillBg = playerHudSurfaceColor(alpha = 0.72f)
+    val pillFg = playerHudContentColor()
+    Box(
         modifier = Modifier
-            .size(36.dp)
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(2.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(uhIconPainter(iconId), contentDescription = contentDescription, tint = Color.White, modifier = Modifier.size(18.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = pillBg,
+            border = BorderStroke(1.dp, pillFg.copy(alpha = 0.22f)),
+            modifier = Modifier.size(36.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(uhIconPainter(iconId), contentDescription = contentDescription, tint = pillFg, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -924,28 +991,74 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
     audioBoostEnabled: Boolean,
     hudVisible: Boolean,
     hudBadge: String?,
+    onBack: () -> Unit,
+    onRetryPlayback: () -> Unit,
 ) {
+    val hudBg = playerHudSurfaceColor(alpha = 0.90f)
+    val hudFg = playerHudContentColor()
+
     if (errorMessage != null) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xE6000000),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.align(Alignment.Center).padding(24.dp),
         ) {
-            Column(modifier = Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Playback Error", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "Playback Error",
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
                 Spacer(Modifier.height(6.dp))
-                Text(errorMessage, color = Color.White.copy(alpha = 0.80f), fontSize = 12.sp, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(10.dp))
-                Text(streamUrl.take(80), color = Color.White.copy(alpha = 0.50f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    errorMessage,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    streamUrl.take(80),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onBack,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Text("Back", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Button(
+                        onClick = onRetryPlayback,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    ) {
+                        Text("Retry", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }
     if (isHoldBoosting) {
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = Color(0xE0000000),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.40f)),
+            color = hudBg,
+            border = BorderStroke(1.dp, hudFg.copy(alpha = 0.40f)),
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp),
         ) {
             Row(
@@ -953,23 +1066,23 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Text("${holdBoostSpeed}x Speed", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Icon(uhIconPainter(UhIconId.UH_IC_VIDEO_SPEED_24), contentDescription = null, tint = hudFg, modifier = Modifier.size(16.dp))
+                Text("${holdBoostSpeed}x Speed", color = hudFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
     if (isHorizontalSeeking) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color(0xE0000000),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+            color = hudBg,
+            border = BorderStroke(1.dp, hudFg.copy(alpha = 0.24f)),
             modifier = Modifier.align(Alignment.Center),
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(formatPlayerTime(horizSeekTargetMs), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(formatPlayerTime(horizSeekTargetMs), color = hudFg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Text(
                     UhPlayerMathHelper.formatSeekDelta(horizSeekTargetMs - horizSeekBaseMs),
-                    color = Color.White.copy(alpha = 0.78f),
+                    color = hudFg.copy(alpha = 0.78f),
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
                 )
@@ -991,8 +1104,8 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
     if (hudBadge != null && !isHorizontalSeeking && gaugeMode == GaugeMode.NONE) {
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = Color(0xE0000000),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+            color = hudBg,
+            border = BorderStroke(1.dp, hudFg.copy(alpha = 0.24f)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -1000,7 +1113,7 @@ private fun androidx.compose.foundation.layout.BoxScope.PlayerStatusBadges(
         ) {
             Text(
                 text = hudBadge,
-                color = Color.White,
+                color = hudFg,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

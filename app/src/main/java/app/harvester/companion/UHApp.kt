@@ -135,7 +135,13 @@ class UHApp : Application(), coil.ImageLoaderFactory, Configuration.Provider {
                 runCatching { VpnNetworkMonitor.init(this@UHApp) }
                 runCatching { components.initPlacesOnIo() }
                 runCatching { MlKitLazyInit.ensureInitialized(this@UHApp) }
-                delay(5_000L)
+                delay(2_500L)
+                runCatching {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                    app.harvester.companion.core.downloads.UhMediaExtractorEngine.prewarmAsync(this@UHApp)
+                    app.harvester.companion.core.downloads.UhAndroidJsRuntimeBridge.prewarmAsync(this@UHApp)
+                }
+                delay(2_500L)
                 runCatching { UserscriptUpdater.autoUpdateIfDue(this@UHApp) }
             }
         } catch (t: Throwable) {

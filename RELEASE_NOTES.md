@@ -1,11 +1,11 @@
-## v3.1.19 (Build 290)
+## v3.1.20 (Build 291)
 
-### Search & Browsing Reliability
-- **Inline Error Pages Instead of Bouncing Back**: When a website cannot be reached, UH now shows a clean, theme-matching error page directly on that address with one-tap **Try Again**, **Switch to OS DNS**, **Continue to HTTP**, and **Go Back** buttons—never jumping back to search results or the previous page.
-- **Smarter Encrypted DNS & Automatic Network Fallback**: Encrypted DNS now tests direct server IP addresses in parallel and falls back cleanly to your device's regular network DNS if encrypted resolvers are blocked.
-- **No More Black Screens on Load or Tab Switch**: UH smoothly holds your Home screen or previous tab preview until the destination webpage draws its very first real frame, removing sudden black flashes on slow connections.
-- **Smarter Address Bar & Instant Suggestions**: Typing in the address bar responds smoothly, distinguishes real web addresses (including ports, local hosts, and numeric internet addresses) from dotted terms like `v1.2`, `3.14`, `e.g.`, or `notes.txt`, clearly labels **Visit address** vs **Search**, and shows matching Bookmarks alongside History and live search suggestions.
-- **Consistent Browser Identity & Uninterrupted Browsing**: Kept browser identity uniform across every webpage layer and exempted login, redirect, and verification clearance steps from short-hop cleanup so human checks stop re-appearing mid-session.
+### UH Downloader
+- **Faster Results & Reliable High-Resolution Links**: UH Downloader now warms up its engines silently in the background, races both main extraction engines automatically for near-instant video links, and retries signed-in pages cleanly without getting stuck at 360p or login errors.
+- **Real Audio Tracks, Accurate Sizes & Subtitles That Embed**: Audio options now show every real audio track and codec without placeholder entries, file sizes clearly mark estimates with a small **est.** badge when a server doesn't send the exact size, and downloads with subtitles automatically switch to MKV when needed so multiple languages and styles embed right inside the saved video.
+- **Lossless Audio, Chapters, Clip Trimming & Playlists**: Save audio in its original quality (M4A or Opus) without quality loss, embed video chapters, trim a custom start-to-end clip before downloading, and pick multiple videos from a playlist or channel in one queue.
+- **Faster Multi-Connection Downloads**: Large direct file downloads split across multiple connections automatically and pick up from saved progress if your connection drops.
+- **Unified Popups & Cleaner Controls**: Both the video toolbar popup (compact by default with a **More options** toggle) and the main UH Downloader screen now share the exact same options, along with a subtle **Test Engine** switcher when you want to test **Auto**, **Alpha**, **Beta**, or **Stream** individually.
 
-### System Updates
-- **Reliable Update Sheet on App Launch**: Fixed the update bottom sheet missing launches when a check resolves right after startup, added backup download mirrors plus an encrypted browser-network fallback when your device network blocks update checks, and ensured the auto-check on launch setting is strictly respected.
+### UH Native Player
+- **Fixed Player Tools Grid & Matching Controls**: Fixed bottom labels clipping under tiles like **Repeat** in the Tools menu with clean 3-column badges, aligned **UH Native Player** panels and controls to match your Light, Dark, or AMOLED theme cleanly, added a **Return to Video** button in audio-only view, added **Retry** and **Back** buttons on playback errors, made Track tabs scroll smoothly, and made all player buttons easier to tap.

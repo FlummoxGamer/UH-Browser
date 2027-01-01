@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,9 +21,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +33,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,7 +87,10 @@ internal fun PlayerModalHost(
     eqPreset: EqPreset,
     eqBands: List<EqBandUi>,
     sleepTimer: SleepTimerOption,
+    sleepRemainingSec: Long,
     abLoop: AbLoopState,
+    isOrientationLocked: Boolean,
+    isLandscape: Boolean,
     onDismiss: () -> Unit,
     onNavigateSheet: (PlayerSheetMode) -> Unit,
     onSelectQuality: (NativeQualityChoice?) -> Unit,
@@ -99,6 +107,7 @@ internal fun PlayerModalHost(
     onSetEqBandLevel: (Int, Int) -> Unit,
     onSetSpeed: (Float) -> Unit,
     onToggleRepeatOne: () -> Unit,
+    onToggleRotate: () -> Unit,
     onPlayAsAudio: () -> Unit,
     onJumpToTime: (Long) -> Unit,
     onSetAbPointA: (Long) -> Unit,
@@ -118,11 +127,16 @@ internal fun PlayerModalHost(
                     audioBoostPercent = audioBoostPercent,
                     audioDelayMs = audioDelayMs,
                     sleepTimer = sleepTimer,
+                    sleepRemainingSec = sleepRemainingSec,
                     abLoop = abLoop,
                     repeatOne = repeatOne,
+                    aspectMode = aspectMode,
                     zoomScale = zoomScale,
+                    isOrientationLocked = isOrientationLocked,
+                    isLandscape = isLandscape,
                     onNavigate = onNavigateSheet,
                     onToggleRepeatOne = onToggleRepeatOne,
+                    onToggleRotate = onToggleRotate,
                     onPlayAsAudio = onPlayAsAudio,
                     onOpenCustomize = onOpenCustomize,
                 )
@@ -186,6 +200,7 @@ internal fun PlayerModalHost(
 
         PlayerSheetMode.SLEEP_TIMER -> SleepTimerSheet(
             sleepTimer = sleepTimer,
+            sleepRemainingSec = sleepRemainingSec,
             onSelectSleepTimer = onSelectSleepTimer,
             onDismiss = onDismiss,
         )
@@ -199,6 +214,7 @@ internal fun PlayerModalHost(
 
         PlayerSheetMode.AB_LOOP -> AbLoopSheet(
             currentPosMs = currentPosMs,
+            durationMs = durationMs,
             abLoop = abLoop,
             onSetAbPointA = onSetAbPointA,
             onSetAbPointB = onSetAbPointB,
@@ -240,14 +256,41 @@ private fun PlayerToolsGridContent(
     audioBoostPercent: Int,
     audioDelayMs: Long,
     sleepTimer: SleepTimerOption,
+    sleepRemainingSec: Long,
     abLoop: AbLoopState,
     repeatOne: Boolean,
+    aspectMode: String,
     zoomScale: Float,
+    isOrientationLocked: Boolean,
+    isLandscape: Boolean,
     onNavigate: (PlayerSheetMode) -> Unit,
     onToggleRepeatOne: () -> Unit,
+    onToggleRotate: () -> Unit,
     onPlayAsAudio: () -> Unit,
     onOpenCustomize: () -> Unit,
 ) {
+    val aspectBadge = when (aspectMode) {
+        "fill" -> "Fill"
+        "stretch" -> "Stretch"
+        else -> "Fit"
+    }
+    val zoomOrAspectBadge = if (zoomScale > 1.05f) {
+        "$aspectBadge ${UhPlayerMathHelper.formatZoomScale(zoomScale)}"
+    } else {
+        aspectBadge
+    }
+    val orientationBadge = when {
+        isOrientationLocked && isLandscape -> "Land"
+        isOrientationLocked -> "Port"
+        else -> "Auto"
+    }
+    val sleepBadge = when {
+        sleepTimer == SleepTimerOption.END_OF_VIDEO -> "End"
+        sleepTimer != SleepTimerOption.OFF && sleepRemainingSec > 0L -> "${(sleepRemainingSec + 59) / 60}m"
+        sleepTimer != SleepTimerOption.OFF -> sleepTimer.label
+        else -> ""
+    }
+
     val tiles = listOf(
         ToolTileSpec(
             iconId = UhIconId.UH_IC_VIDEO_SPEED_24,
@@ -278,7 +321,7 @@ private fun PlayerToolsGridContent(
         ToolTileSpec(
             iconId = UhIconId.UH_IC_VIDEO_SLEEP_TIMER_24,
             label = "Sleep Timer",
-            badge = if (sleepTimer != SleepTimerOption.OFF) sleepTimer.label else "",
+            badge = sleepBadge,
             active = sleepTimer != SleepTimerOption.OFF,
             onClick = { onNavigate(PlayerSheetMode.SLEEP_TIMER) },
         ),
@@ -290,8 +333,8 @@ private fun PlayerToolsGridContent(
         ToolTileSpec(
             iconId = UhIconId.UH_IC_VIDEO_AB_LOOP_24,
             label = "A-B Loop",
-            badge = if (abLoop.isActive) "Active" else "",
-            active = abLoop.isActive,
+            badge = if (abLoop.isActive) "Active" else if (abLoop.pointAMs != null) "Point A" else "",
+            active = abLoop.isActive || abLoop.pointAMs != null,
             onClick = { onNavigate(PlayerSheetMode.AB_LOOP) },
         ),
         ToolTileSpec(
@@ -309,9 +352,16 @@ private fun PlayerToolsGridContent(
         ToolTileSpec(
             iconId = UhIconId.UH_IC_VIDEO_ASPECT_24,
             label = "Zoom & Fit",
-            badge = if (zoomScale > 1.05f) UhPlayerMathHelper.formatZoomScale(zoomScale) else "",
-            active = zoomScale > 1.05f,
+            badge = zoomOrAspectBadge,
+            active = zoomScale > 1.05f || aspectMode != "fit",
             onClick = { onNavigate(PlayerSheetMode.ZOOM_ASPECT) },
+        ),
+        ToolTileSpec(
+            iconId = UhIconId.UH_IC_VIDEO_ROTATE_24,
+            label = "Orientation",
+            badge = orientationBadge,
+            active = isOrientationLocked,
+            onClick = onToggleRotate,
         ),
         ToolTileSpec(
             iconId = UhIconId.UH_IC_VIDEO_CUSTOMIZE_24,
@@ -332,11 +382,14 @@ private fun PlayerToolsGridContent(
     ) {
         tiles.chunked(3).forEach { rowTiles ->
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowTiles.forEach { tile ->
                     val fg = if (tile.active) tileFgActive else tileFgInactive
+                    val badgeBg = if (tile.active) fg.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = if (tile.active) tileBgActive else tileBgInactive,
@@ -346,7 +399,8 @@ private fun PlayerToolsGridContent(
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(86.dp)
+                            .fillMaxHeight()
+                            .heightIn(min = 90.dp)
                             .testTag("player_tool_tile_${tile.label.lowercase().replace(' ', '_')}")
                             .clip(RoundedCornerShape(14.dp))
                             .clickable(onClick = tile.onClick),
@@ -354,7 +408,7 @@ private fun PlayerToolsGridContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -368,32 +422,44 @@ private fun PlayerToolsGridContent(
                             Text(
                                 text = tile.label,
                                 color = fg,
-                                fontSize = 11.sp,
-                                fontWeight = if (tile.active) FontWeight.SemiBold else FontWeight.Medium,
+                                style = TextStyle(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (tile.active) FontWeight.SemiBold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier.height(14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (tile.badge.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            if (tile.badge.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(badgeBg)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Text(
                                         text = tile.badge,
-                                        color = fg.copy(alpha = 0.72f),
-                                        fontSize = 10.sp,
+                                        color = fg.copy(alpha = 0.88f),
+                                        style = TextStyle(
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                        ),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            } else {
+                                Spacer(Modifier.height(16.dp))
                             }
                         }
                     }
                 }
                 repeat(3 - rowTiles.size) {
-                    Spacer(Modifier.weight(1f).height(86.dp))
+                    Spacer(Modifier.weight(1f).fillMaxHeight())
                 }
             }
         }
@@ -451,6 +517,35 @@ fun SubtitleOverlayText(
     }
 }
 
+@Composable
+internal fun playerHudSurfaceColor(alpha: Float = 0.86f): Color {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    return if (isDark) scheme.surfaceContainerHigh.copy(alpha = alpha)
+    else scheme.inverseSurface.copy(alpha = alpha)
+}
+
+@Composable
+internal fun playerHudContentColor(): Color {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    return if (isDark) scheme.onSurface else scheme.inverseOnSurface
+}
+
+@Composable
+internal fun playerHudActiveSurfaceColor(): Color {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    return if (isDark) scheme.primary else scheme.inversePrimary
+}
+
+@Composable
+internal fun playerHudActiveContentColor(): Color {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    return if (isDark) scheme.onPrimary else scheme.inverseSurface
+}
+
 /**
  * Slim floating monochrome pill bar with icon, smooth horizontal progress track, and live percentage.
  * Supports 0..100% for brightness and seamless 0..200% for volume + speaker-safe boost.
@@ -471,11 +566,13 @@ internal fun SlimGesturePillGauge(
         else -> UhIconId.UH_IC_VOLUME_ON_24
     }
     val fillFraction = (clamped.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
+    val pillBg = playerHudSurfaceColor(alpha = 0.90f)
+    val pillFg = playerHudContentColor()
 
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = Color(0xDC000000),
-        border = BorderStroke(1.dp, if (isBoosted) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.24f)),
+        color = pillBg,
+        border = BorderStroke(1.dp, if (isBoosted) pillFg.copy(alpha = 0.65f) else pillFg.copy(alpha = 0.24f)),
         modifier = modifier,
     ) {
         Row(
@@ -486,7 +583,7 @@ internal fun SlimGesturePillGauge(
             Icon(
                 painter = uhIconPainter(iconId),
                 contentDescription = null,
-                tint = Color.White,
+                tint = pillFg,
                 modifier = Modifier.size(17.dp),
             )
             Box(
@@ -494,22 +591,22 @@ internal fun SlimGesturePillGauge(
                     .width(126.dp)
                     .height(5.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.22f)),
+                    .background(pillFg.copy(alpha = 0.22f)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(fillFraction)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color.White),
+                        .background(pillFg),
                 )
             }
             Text(
-                text = if (isBoosted) "$clamped%" else "$clamped%",
-                color = Color.White,
+                text = "$clamped%",
+                color = pillFg,
                 fontSize = 12.sp,
                 fontWeight = if (isBoosted) FontWeight.Bold else FontWeight.SemiBold,
-                modifier = Modifier.width(38.dp),
+                modifier = Modifier.width(42.dp),
                 textAlign = TextAlign.End,
             )
         }
@@ -532,6 +629,7 @@ internal fun MonochromeActionChip(
             if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
         ),
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
@@ -558,11 +656,16 @@ internal fun MonochromeTaggedChip(
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val bg = if (active) playerHudActiveSurfaceColor() else playerHudSurfaceColor(alpha = 0.72f)
+    val fg = if (active) playerHudActiveContentColor() else playerHudContentColor()
+    val border = if (active) bg else fg.copy(alpha = 0.24f)
+
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (active) Color.White else Color(0x99000000),
-        border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.22f)),
+        color = bg,
+        border = BorderStroke(1.dp, border),
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
@@ -576,13 +679,13 @@ internal fun MonochromeTaggedChip(
                 Icon(
                     painter = uhIconPainter(iconId),
                     contentDescription = null,
-                    tint = if (active) Color.Black else Color.White,
+                    tint = fg,
                     modifier = Modifier.size(14.dp),
                 )
             }
             Text(
                 text = label,
-                color = if (active) Color.Black else Color.White,
+                color = fg,
                 fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
@@ -591,12 +694,12 @@ internal fun MonochromeTaggedChip(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(5.dp))
-                        .background(if (active) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.16f))
+                        .background(fg.copy(alpha = 0.16f))
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 ) {
                     Text(
                         text = tag,
-                        color = if (active) Color.Black else Color.White.copy(alpha = 0.90f),
+                        color = fg.copy(alpha = 0.92f),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -612,7 +715,7 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.56f))
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.56f))
             .clickable(onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
@@ -622,23 +725,38 @@ internal fun PlayerPickerModal(title: String, onDismiss: () -> Unit, content: @C
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .heightIn(max = 540.dp)
+                .fillMaxWidth(0.90f)
+                .heightIn(max = 560.dp)
                 .clickable(enabled = false) {}
                 .padding(4.dp),
         ) {
             Column(
                 modifier = Modifier
-                    .padding(18.dp)
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text = title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
-                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            painter = uhIconPainter(UhIconId.UH_IC_CLOSE_24),
+                            contentDescription = "Close $title",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 content()
             }
         }
@@ -655,11 +773,11 @@ internal fun PickerChoiceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -682,7 +800,7 @@ internal fun PickerChoiceRow(
         if (selected) {
             Icon(
                 uhIconPainter(UhIconId.UH_IC_CHECK_24),
-                contentDescription = null,
+                contentDescription = "Selected",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(18.dp),
             )

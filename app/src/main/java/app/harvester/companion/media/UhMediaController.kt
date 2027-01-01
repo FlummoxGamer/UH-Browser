@@ -10,6 +10,7 @@ import app.harvester.companion.GeckoWebExtensionBridge
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHApp
 import app.harvester.companion.UHLog
+import app.harvester.companion.core.downloads.UhMediaDownloaderSessionStore
 import app.harvester.companion.core.downloads.UhMediaStreamDownloader
 import app.harvester.companion.safeStartForegroundService
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import mozilla.components.browser.state.selector.selectedTab
 import mozilla.components.browser.state.state.TabSessionState
+import mozilla.components.browser.state.state.content.DownloadState
 import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.concept.engine.mediasession.MediaSession
 import org.json.JSONObject
@@ -203,6 +205,22 @@ object UhMediaController {
 
         mainScope.launch {
             store.stateFlow.collect { browserState ->
+                val activeSelTab = browserState.selectedTab
+                val ctxRef = appContext
+                if (ctxRef != null && activeSelTab != null) {
+                    val hasActiveDl = browserState.downloads.values.any {
+                        it.status == DownloadState.Status.DOWNLOADING || it.status == DownloadState.Status.INITIATED
+                    }
+                    UhMediaDownloaderSessionStore.scheduleBackgroundPrescanIfEligible(
+                        context = ctxRef,
+                        pageUrl = activeSelTab.content.url,
+                        pageTitle = activeSelTab.content.title,
+                        isPrivate = activeSelTab.content.private,
+                        hasVideoHint = false,
+                        hasActiveDownloads = hasActiveDl,
+                    )
+                }
+
                 if (nativeBridge != null) return@collect
                 val tabs = browserState.tabs
                 val playingTab = tabs.firstOrNull {
@@ -517,6 +535,21 @@ object UhMediaController {
         if (tab != null) {
             activeTabId = tab.id
             maybeApplySavedWebVideoPrefs(tab, pageUrl.ifBlank { tab.content.url })
+            if (webCache.hasVideo) {
+                appContext?.let { ctx ->
+                    val hasActiveDl = storeRef?.state?.downloads?.values?.any {
+                        it.status == DownloadState.Status.DOWNLOADING || it.status == DownloadState.Status.INITIATED
+                    } == true
+                    UhMediaDownloaderSessionStore.scheduleBackgroundPrescanIfEligible(
+                        context = ctx,
+                        pageUrl = pageUrl.ifBlank { tab.content.url },
+                        pageTitle = webCache.title.ifBlank { tab.content.title },
+                        isPrivate = tab.content.private,
+                        hasVideoHint = true,
+                        hasActiveDownloads = hasActiveDl,
+                    )
+                }
+            }
             if (tab.mediaSessionState != null) {
                 reconcileFromTab(tab)
             } else {

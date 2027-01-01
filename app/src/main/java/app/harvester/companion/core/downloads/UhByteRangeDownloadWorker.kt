@@ -15,11 +15,14 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import mozilla.components.browser.state.action.DownloadAction
 import mozilla.components.browser.state.state.content.DownloadState
 import mozilla.components.browser.state.store.BrowserStore
 import okhttp3.Call
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -48,6 +51,7 @@ internal class UhByteRangeDownloadWorker(
     )
 
     private val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val heavyTaskSemaphore = Semaphore(2)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
     private val validators = ConcurrentHashMap<String, HttpValidator>()
@@ -136,10 +140,17 @@ internal class UhByteRangeDownloadWorker(
                     maxOf(checkpointBytes, initial.currentBytesCopied)
                 }
                 else -> {
-                    uhWriter.inspectExistingPartialBytes(
-                        download = initial,
-                        shouldUseScopedStorage = shouldScoped,
-                        adoptExternalPartials = false,
+                    maxOf(
+                        uhWriter.inspectExistingPartialBytes(
+                            download = initial,
+                            shouldUseScopedStorage = shouldScoped,
+                            adoptExternalPartials = false,
+                        ),
+                        UhMediaProbeCacheAndCheckpoints.inspectCheckpointBytes(
+                            context = context,
+                            downloadId = downloadId,
+                            isPrivate = initial.private,
+                        ),
                     )
                 }
             }
@@ -154,7 +165,8 @@ internal class UhByteRangeDownloadWorker(
 
             if (isExtractor) {
                 try {
-                    UhMediaExtractorEngine.executeDownload(
+                    heavyTaskSemaphore.withPermit {
+                        UhMediaExtractorEngine.executeDownload(
                         context = context,
                         initialState = latestState,
                         shouldUseScopedStorage = shouldScoped,
@@ -171,7 +183,8 @@ internal class UhByteRangeDownloadWorker(
                         onCompleted = { finalState, finalBytes ->
                             completeDownload(downloadId, finalState, finalBytes, finalBytes, shouldScoped)
                         },
-                    )
+                        )
+                    }
                 } catch (ce: CancellationException) {
                     val latest = store.state.downloads[downloadId] ?: latestState
                     if (latest.status == DownloadState.Status.DOWNLOADING) {
@@ -207,24 +220,26 @@ internal class UhByteRangeDownloadWorker(
 
             if (isRemuxStream) {
                 try {
-                    UhMediaStreamDownloader.executeStreamDownload(
-                        context = context,
-                        initialState = latestState,
-                        shouldUseScopedStorage = shouldScoped,
-                        uhWriter = uhWriter,
-                        isCancelledOrPaused = {
-                            val st = store.state.downloads[downloadId]?.status
-                            !isActive || downloadId in userStoppedIds || st == DownloadState.Status.PAUSED || st == DownloadState.Status.CANCELLED
-                        },
-                        onStateUpdate = { updated ->
-                            latestState = updated
-                            store.dispatch(DownloadAction.UpdateDownloadAction(updated))
-                        },
-                        onPostNotification = onPostNotification,
-                        onCompleted = { finalState, finalBytes ->
-                            completeDownload(downloadId, finalState, finalBytes, finalBytes, shouldScoped)
-                        },
-                    )
+                    heavyTaskSemaphore.withPermit {
+                        UhMediaStreamDownloader.executeStreamDownload(
+                            context = context,
+                            initialState = latestState,
+                            shouldUseScopedStorage = shouldScoped,
+                            uhWriter = uhWriter,
+                            isCancelledOrPaused = {
+                                val st = store.state.downloads[downloadId]?.status
+                                !isActive || downloadId in userStoppedIds || st == DownloadState.Status.PAUSED || st == DownloadState.Status.CANCELLED
+                            },
+                            onStateUpdate = { updated ->
+                                latestState = updated
+                                store.dispatch(DownloadAction.UpdateDownloadAction(updated))
+                            },
+                            onPostNotification = onPostNotification,
+                            onCompleted = { finalState, finalBytes ->
+                                completeDownload(downloadId, finalState, finalBytes, finalBytes, shouldScoped)
+                            },
+                        )
+                    }
                 } catch (ce: CancellationException) {
                     val latest = store.state.downloads[downloadId] ?: latestState
                     if (latest.status == DownloadState.Status.DOWNLOADING) {
@@ -284,24 +299,24 @@ internal class UhByteRangeDownloadWorker(
                     val resolvedUa = capturedHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
                         ?: initial.userAgent?.takeIf { it.isNotBlank() }
                         ?: UhHttpClient.DEFAULT_USER_AGENT
-                    val requestBuilder = Request.Builder()
-                        .url(initial.url)
-                        .get()
-                        .header("User-Agent", resolvedUa)
-
                     val resolvedRef = capturedHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
                         ?: initial.referrerUrl?.takeIf { it.isNotBlank() }
-                    if (!resolvedRef.isNullOrBlank()) {
-                        requestBuilder.header("Referer", resolvedRef)
-                    }
-                    if (!minimalHeadersOnly) {
-                        capturedHeaders.forEach { (k, v) ->
-                            if (k.equals("User-Agent", true) || k.equals("Referer", true) || v.isBlank()) return@forEach
-                            if (stripOrigin && k.equals("Origin", true)) return@forEach
-                            requestBuilder.header(k, v)
+                    val headerMap = buildMap<String, String> {
+                        put("User-Agent", resolvedUa)
+                        if (!resolvedRef.isNullOrBlank()) put("Referer", resolvedRef)
+                        if (!minimalHeadersOnly) {
+                            capturedHeaders.forEach { (k, v) ->
+                                if (k.equals("User-Agent", true) || k.equals("Referer", true) || v.isBlank()) return@forEach
+                                if (stripOrigin && k.equals("Origin", true)) return@forEach
+                                put(k, v)
+                            }
                         }
                     }
 
+                    val requestBuilder = Request.Builder()
+                        .url(initial.url)
+                        .get()
+                    headerMap.forEach { (k, v) -> requestBuilder.header(k, v) }
                     if (currentOffset > 0L) {
                         requestBuilder.header("Range", "bytes=$currentOffset-")
                         val savedValidator = validators[downloadId]
@@ -312,10 +327,55 @@ internal class UhByteRangeDownloadWorker(
                         }
                     }
 
-                    val call = downloadClient.newCall(requestBuilder.build())
-                    activeCalls[downloadId] = call
+                    val connThreads = UhDownloaderPrefs.load(context).concurrentFragments.coerceIn(1, 4)
+                    val hasChunkPlan = UhSegmentedHttpTransfer.hasSavedPlan(context, downloadId, initial.private)
+                    val expectedLen = latestState.contentLength
+                    val canUseSegmented = attempt == 1 && (
+                        hasChunkPlan ||
+                            (currentOffset == 0L && connThreads >= 2 && (expectedLen == null || expectedLen >= 4L * 1024L * 1024L))
+                        )
 
-                    call.execute().use { response ->
+                    val directResponse: Response = if (canUseSegmented) {
+                        when (
+                            val outcome = UhSegmentedHttpTransfer.trySegmentedOrOpenProbe(
+                                context = context,
+                                client = downloadClient,
+                                download = latestState,
+                                threads = connThreads,
+                                headers = headerMap,
+                                shouldScoped = shouldScoped,
+                                uhWriter = uhWriter,
+                                uhEstimator = uhEstimator,
+                                isCancelledOrPaused = {
+                                    val st = store.state.downloads[downloadId]?.status
+                                    !isActive || downloadId in userStoppedIds || st == DownloadState.Status.PAUSED || st == DownloadState.Status.CANCELLED
+                                },
+                                isNetworkAvailable = { networkCoordinator.isNetworkAvailable() },
+                                onProgress = { updated, _, _ ->
+                                    latestState = updated
+                                    store.dispatch(DownloadAction.UpdateDownloadAction(updated))
+                                    onPostNotification(updated, false)
+                                },
+                            )
+                        ) {
+                            is UhSegmentedHttpTransfer.StartOutcome.SegmentedCompleted -> {
+                                completeDownload(downloadId, latestState, outcome.copiedBytes, outcome.totalBytes, shouldScoped)
+                                return@launch
+                            }
+                            is UhSegmentedHttpTransfer.StartOutcome.InlineResponse -> outcome.response
+                            UhSegmentedHttpTransfer.StartOutcome.FallbackSingleStream -> {
+                                val call = downloadClient.newCall(requestBuilder.build())
+                                activeCalls[downloadId] = call
+                                call.execute()
+                            }
+                        }
+                    } else {
+                        val call = downloadClient.newCall(requestBuilder.build())
+                        activeCalls[downloadId] = call
+                        call.execute()
+                    }
+
+                    directResponse.use { response ->
                         val code = response.code
 
                         if ((code in 500..599 || code == 400 || code == 401 || code == 403) && attempt < backoffDelaysMs.size) {
@@ -453,6 +513,11 @@ internal class UhByteRangeDownloadWorker(
                     }
                     activeJobs.remove(downloadId)
                     throw ce
+                } catch (drop: SegmentedNetworkDropException) {
+                    activeCalls.remove(downloadId)
+                    currentOffset = drop.copiedBytes
+                    enterWaitingForNetwork(downloadId, latestState, currentOffset)
+                    return@launch
                 } catch (e: Exception) {
                     activeCalls.remove(downloadId)
                     val st = store.state.downloads[downloadId]?.status

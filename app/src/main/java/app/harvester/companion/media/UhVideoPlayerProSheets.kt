@@ -1,6 +1,10 @@
 package app.harvester.companion.media
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -8,11 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -23,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -117,6 +126,7 @@ internal fun EqualizerAndBoostSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AudioBoostAndEnhancementSection(
     audioBoostEnabled: Boolean,
@@ -127,40 +137,80 @@ private fun AudioBoostAndEnhancementSection(
     onToggleMonoDownmix: (Boolean) -> Unit,
     onToggleDialogueBoost: (Boolean) -> Unit,
 ) {
-    if (audioBoostEnabled) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("SPEAKER-SAFE VOLUME BOOST", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Text("$audioBoostPercent%", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        }
-        Slider(
-            value = audioBoostPercent.toFloat(),
-            onValueChange = { onSetAudioBoostPercent(it.roundToInt().coerceIn(100, 200)) },
-            valueRange = 100f..200f,
-            colors = monochromeSliderColors(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(100, 125, 150, 175, 200).forEach { pct ->
-                MonochromeActionChip(label = "$pct%", active = audioBoostPercent == pct) {
-                    onSetAudioBoostPercent(pct)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (audioBoostEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "VOLUME BOOST",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (audioBoostPercent > 100) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            ) {
+                                Text(
+                                    text = "Limiter On",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "$audioBoostPercent%",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Slider(
+                    value = audioBoostPercent.toFloat(),
+                    onValueChange = { onSetAudioBoostPercent(it.roundToInt().coerceIn(100, 200)) },
+                    valueRange = 100f..200f,
+                    colors = monochromeSliderColors(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(100, 125, 150, 175, 200).forEach { pct ->
+                        MonochromeActionChip(label = "$pct%", active = audioBoostPercent == pct) {
+                            onSetAudioBoostPercent(pct)
+                        }
+                    }
                 }
             }
-        }
-        Spacer(Modifier.height(12.dp))
-    }
 
-    MonochromeToggleRow(
-        title = "Dialogue Clarity",
-        subtitle = "Emphasizes voices and trims low rumble",
-        checked = dialogueBoost,
-        onCheckedChange = onToggleDialogueBoost,
-    )
-    Spacer(Modifier.height(8.dp))
-    MonochromeToggleRow(
-        title = "Mono Downmix",
-        subtitle = "Combines left and right channels evenly",
-        checked = monoDownmix,
-        onCheckedChange = onToggleMonoDownmix,
-    )
+            MonochromeToggleRow(
+                title = "Dialogue Clarity",
+                subtitle = "Emphasizes voices and trims low rumble",
+                checked = dialogueBoost,
+                onCheckedChange = onToggleDialogueBoost,
+            )
+            MonochromeToggleRow(
+                title = "Mono Downmix",
+                subtitle = "Combines left and right channels evenly",
+                checked = monoDownmix,
+                onCheckedChange = onToggleMonoDownmix,
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -173,44 +223,65 @@ private fun EqualizerControlsSection(
     onSelectEqPreset: (EqPreset) -> Unit,
     onSetEqBandLevel: (Int, Int) -> Unit,
 ) {
-    Row(
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text("5-BAND EQUALIZER", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        Switch(
-            checked = eqEnabled,
-            onCheckedChange = onToggleEqEnabled,
-            colors = monochromeSwitchColors(),
-        )
-    }
-    Spacer(Modifier.height(8.dp))
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
-            MonochromeActionChip(
-                label = preset.label,
-                active = eqEnabled && eqPreset == preset,
-                onClick = { onSelectEqPreset(preset) },
-            )
-        }
-    }
-    Spacer(Modifier.height(12.dp))
-    eqBands.forEach { band ->
-        val dbText = String.format(java.util.Locale.US, "%+.0f dB", band.levelMb / 100f)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(band.label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.width(48.dp))
-            Slider(
-                value = band.levelMb.toFloat(),
-                onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
-                valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
-                modifier = Modifier.weight(1f),
-                colors = monochromeSliderColors(),
-            )
-            Text(dbText, color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(44.dp))
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onToggleEqEnabled(!eqEnabled) },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("5-BAND EQUALIZER", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (eqEnabled) eqPreset.label else "Bypassed",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Switch(
+                    checked = eqEnabled,
+                    onCheckedChange = onToggleEqEnabled,
+                    colors = monochromeSwitchColors(),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
+                    MonochromeActionChip(
+                        label = preset.label,
+                        active = eqEnabled && eqPreset == preset,
+                        onClick = { onSelectEqPreset(preset) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            eqBands.forEach { band ->
+                val dbText = String.format(java.util.Locale.US, "%+.0f dB", band.levelMb / 100f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(band.label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, modifier = Modifier.width(48.dp))
+                    Slider(
+                        value = band.levelMb.toFloat(),
+                        onValueChange = { onSetEqBandLevel(band.index, it.roundToInt()) },
+                        valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
+                        modifier = Modifier.weight(1f),
+                        colors = monochromeSliderColors(),
+                    )
+                    Text(dbText, color = MaterialTheme.colorScheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.width(44.dp))
+                }
+            }
         }
     }
 }
@@ -223,7 +294,12 @@ private fun MonochromeToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -328,7 +404,9 @@ internal fun TracksAndSubtitlesSheet(
 
     PlayerPickerModal(title = "Tracks", onDismiss = onDismiss) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             tabs.forEachIndexed { idx, label ->
@@ -563,9 +641,11 @@ private fun TimeStepperColumn(label: String, value: Int, onDec: () -> Unit, onIn
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AbLoopSheet(
     currentPosMs: Long,
+    durationMs: Long,
     abLoop: AbLoopState,
     onSetAbPointA: (Long) -> Unit,
     onSetAbPointB: (Long) -> Unit,
@@ -573,13 +653,47 @@ internal fun AbLoopSheet(
     onDismiss: () -> Unit,
 ) {
     PlayerPickerModal(title = "A-B Repeat Loop", onDismiss = onDismiss) {
-        Text(
-            text = "Loop any section repeatedly between Point A and Point B.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.sp,
-        )
+        val statusText = when {
+            abLoop.isActive -> {
+                val span = ((abLoop.pointBMs ?: 0L) - (abLoop.pointAMs ?: 0L)).coerceAtLeast(0L)
+                "Looping ${formatPlayerTime(abLoop.pointAMs ?: 0L)} -> ${formatPlayerTime(abLoop.pointBMs ?: 0L)} (${formatPlayerTime(span)})"
+            }
+            abLoop.pointAMs != null -> "Point A set at ${formatPlayerTime(abLoop.pointAMs)} — tap Set Point B ahead to start"
+            else -> "Loop any section repeatedly between Point A and Point B."
+        }
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (abLoop.isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(
+                1.dp,
+                if (abLoop.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (abLoop.isActive) "ACTIVE LOOP" else "LOOP RANGE",
+                    color = if (abLoop.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = statusText,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (durationMs > 0L) {
+                    Text(
+                        text = "Current: ${formatPlayerTime(currentPosMs)} / ${formatPlayerTime(durationMs)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             MonochromeActionChip(
                 label = abLoop.pointAMs?.let { "A: ${formatPlayerTime(it)}" } ?: "Set Point A",
                 active = abLoop.pointAMs != null,
@@ -635,12 +749,43 @@ internal fun ZoomAndAspectSheet(
 @Composable
 internal fun SleepTimerSheet(
     sleepTimer: SleepTimerOption,
+    sleepRemainingSec: Long,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
     PlayerPickerModal(title = "Sleep Timer", onDismiss = onDismiss) {
+        if (sleepTimer != SleepTimerOption.OFF) {
+            val statusLabel = when {
+                sleepTimer == SleepTimerOption.END_OF_VIDEO -> "Playback will pause when this video finishes."
+                sleepRemainingSec > 0L -> "Pausing playback in ${formatPlayerTime(sleepRemainingSec * 1000L)}"
+                else -> "Active: ${sleepTimer.label}"
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = statusLabel,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         SleepTimerOption.entries.forEach { opt ->
-            PickerChoiceRow(label = opt.label, selected = sleepTimer == opt, onClick = { onSelectSleepTimer(opt); onDismiss() })
+            val subtitle = if (sleepTimer == opt && opt.minutes > 0 && sleepRemainingSec > 0L) {
+                "${formatPlayerTime(sleepRemainingSec * 1000L)} remaining"
+            } else ""
+            PickerChoiceRow(
+                label = opt.label,
+                subtitle = subtitle,
+                selected = sleepTimer == opt,
+                onClick = { onSelectSleepTimer(opt); onDismiss() },
+            )
         }
     }
 }

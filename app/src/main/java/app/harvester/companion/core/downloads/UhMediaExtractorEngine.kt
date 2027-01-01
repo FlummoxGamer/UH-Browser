@@ -15,7 +15,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mozilla.components.browser.state.state.content.DownloadState
@@ -38,6 +43,8 @@ internal object UhMediaExtractorEngine {
     private val engineInitLock = Any()
     private val pythonEngineReady = AtomicBoolean(false)
     private val newPipeReady = AtomicBoolean(false)
+    private val prewarmStarted = AtomicBoolean(false)
+    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val taskMetaCache = ConcurrentHashMap<String, UhExtractorTaskMeta>()
 
     internal val downloadClient by lazy {
@@ -125,6 +132,23 @@ internal object UhMediaExtractorEngine {
         }
     }
 
+    fun prewarmAsync(context: Context) {
+        if (!prewarmStarted.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        prewarmScope.launch {
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                UhMediaExtractorParsers.ensureBetaInitialized(downloadClient, newPipeReady)
+                if (ensurePythonEngineInitialized(appCtx)) {
+                    val py = UhMediaExtractorParsers.preparePythonGlobals(appCtx)
+                    py.callAttr.invoke(py.builtins, "exec", arrayOf<Any?>("import json, yt_dlp\n_uh_register_webview_jcp()", py.pyGlobals))
+                }
+            }.onFailure { t ->
+                UHLog.w("media_dl", "Prewarm skipped cleanly: ${t.message}")
+            }
+        }
+    }
+
     suspend fun extractMediaInfo(
         context: Context,
         pageUrl: String,
@@ -137,6 +161,7 @@ internal object UhMediaExtractorEngine {
         preferBetaFallback: Boolean = false,
         timeoutMs: Long = PROBE_TIMEOUT_MS,
         engineMode: UhExtractorEngineMode = UhExtractorEngineMode.AUTO,
+        onPartialResult: ((UhExtractedMedia) -> Unit)? = null,
     ): Result<UhExtractedMedia> = withContext(Dispatchers.IO) {
         val cleanUrl = pageUrl.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
@@ -158,29 +183,26 @@ internal object UhMediaExtractorEngine {
         val appCtx = context.applicationContext
         UhExtractorUpdater.scheduleBackgroundUpdateCheck(appCtx)
         val effectiveTimeout = timeoutMs.coerceIn(5_000L, 24_000L)
+        val isYt = isYouTubeUrl(cleanUrl)
+        val isPlaylist = isYt && UhMediaExtractorParsers.isYouTubePlaylistOrChannelUrl(cleanUrl)
 
         val timedResult = withTimeoutOrNull(effectiveTimeout) {
             when (engineMode) {
                 UhExtractorEngineMode.ALPHA -> {
-                    var res = extractWithAlphaEngine(
-                        appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                        isPrivate, headers, allowYtCookies = false,
+                    extractAlphaWithRecovery(
+                        appCtx = appCtx,
+                        pageUrl = cleanUrl,
+                        fallbackTitle = fallbackTitle,
+                        fallbackArtwork = fallbackArtwork,
+                        fallbackDurationSec = fallbackDurationSec,
+                        isPrivate = isPrivate,
+                        headers = headers,
+                        isPlaylistProbe = isPlaylist,
                     )
-                    if (!isPrivate && isYouTubeUrl(cleanUrl) && res.isFailure && isYouTubeSignInGateError(res.exceptionOrNull()?.message)) {
-                        val ytHeaders = resolveNonPrivateYouTubeHeaders(cleanUrl, headers)
-                        val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
-                        if (hasCookies) {
-                            res = extractWithAlphaEngine(
-                                appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                                isPrivate = false, headers = ytHeaders, allowYtCookies = true,
-                            )
-                        }
-                    }
-                    res
                 }
 
                 UhExtractorEngineMode.BETA -> {
-                    if (!isYouTubeUrl(cleanUrl)) {
+                    if (!isYt) {
                         Result.failure(IllegalStateException("Engine Beta supports YouTube links — try Auto, Alpha, or Stream"))
                     } else {
                         UhMediaExtractorParsers.extractWithBetaEngine(
@@ -194,68 +216,86 @@ internal object UhMediaExtractorEngine {
                 }
 
                 UhExtractorEngineMode.AUTO -> {
-                    if (isYouTubeUrl(cleanUrl)) {
+                    if (isYt) {
                         if (preferBetaFallback) {
                             val betaFirst = UhMediaExtractorParsers.extractWithBetaEngine(
                                 downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
                             )
                             if (betaFirst.isSuccess) return@withTimeoutOrNull betaFirst
-                            val condHeaders = if (!isPrivate) resolveNonPrivateYouTubeHeaders(cleanUrl, headers) else emptyMap()
-                            extractWithAlphaEngine(
-                                appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                                isPrivate, condHeaders, allowYtCookies = !isPrivate && condHeaders.isNotEmpty(),
+                            extractAlphaWithRecovery(
+                                appCtx = appCtx,
+                                pageUrl = cleanUrl,
+                                fallbackTitle = fallbackTitle,
+                                fallbackArtwork = fallbackArtwork,
+                                fallbackDurationSec = fallbackDurationSec,
+                                isPrivate = isPrivate,
+                                headers = headers,
+                                isPlaylistProbe = isPlaylist,
                             )
                         } else {
-                            val alphaBudget = (effectiveTimeout * 3L / 5L).coerceIn(5_500L, 10_500L)
-                            var primaryRes = withTimeoutOrNull(alphaBudget) {
-                                extractWithAlphaEngine(
-                                    appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                                    isPrivate, headers, allowYtCookies = false,
-                                )
-                            } ?: Result.failure(IllegalStateException("Primary extractor timed out"))
-
-                            // Conditional non-Private YouTube cookie retry ONLY when unauthenticated Alpha hits a sign-in gate.
-                            if (!isPrivate && primaryRes.isFailure && isYouTubeSignInGateError(primaryRes.exceptionOrNull()?.message)) {
-                                val ytHeaders = resolveNonPrivateYouTubeHeaders(cleanUrl, headers)
-                                val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
-                                if (hasCookies) {
-                                    primaryRes = withTimeoutOrNull(5_500L) {
-                                        extractWithAlphaEngine(
-                                            appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                                            isPrivate = false, headers = ytHeaders, allowYtCookies = true,
-                                        )
-                                    } ?: primaryRes
-                                }
-                            }
-
-                            val primaryMedia = primaryRes.getOrNull()
-                            val maxAlphaHeight = primaryMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
-                            if (primaryMedia != null && maxAlphaHeight >= 720) {
-                                return@withTimeoutOrNull primaryRes
-                            }
-                            // Automatic fast escalation to Beta if Alpha is sign-in gated, fails, or is <= 480p.
-                            val betaRes = UhMediaExtractorParsers.extractWithBetaEngine(
-                                downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
-                            )
-                            val betaMedia = betaRes.getOrNull()
-                            val maxBetaHeight = betaMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
-                            when {
-                                betaMedia != null && (primaryMedia == null || maxBetaHeight > maxAlphaHeight) -> {
-                                    val mergedSubs = if (betaMedia.subtitleTracks.isNotEmpty()) {
-                                        betaMedia.subtitleTracks
-                                    } else {
-                                        primaryMedia?.subtitleTracks.orEmpty()
+                            // Race Alpha and Beta concurrently; emit progressive partial result as soon as the faster engine finishes.
+                            coroutineScope {
+                                val partialEmitted = AtomicBoolean(false)
+                                val betaDeferred = async {
+                                    UhMediaExtractorParsers.extractWithBetaEngine(
+                                        downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
+                                    ).also { res ->
+                                        val media = res.getOrNull()
+                                        if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
+                                            onPartialResult?.invoke(media)
+                                        }
                                     }
-                                    Result.success(betaMedia.copy(subtitleTracks = mergedSubs))
                                 }
-                                primaryMedia != null -> primaryRes
-                                else -> betaRes
+                                val alphaBudget = (effectiveTimeout * 4L / 5L).coerceIn(7_000L, 14_000L)
+                                val alphaDeferred = async {
+                                    (withTimeoutOrNull(alphaBudget) {
+                                        extractAlphaWithRecovery(
+                                            appCtx = appCtx,
+                                            pageUrl = cleanUrl,
+                                            fallbackTitle = fallbackTitle,
+                                            fallbackArtwork = fallbackArtwork,
+                                            fallbackDurationSec = fallbackDurationSec,
+                                            isPrivate = isPrivate,
+                                            headers = headers,
+                                            isPlaylistProbe = isPlaylist,
+                                        )
+                                    } ?: Result.failure(IllegalStateException("Primary extractor timed out"))).also { res ->
+                                        val media = res.getOrNull()
+                                        if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
+                                            onPartialResult?.invoke(media)
+                                        }
+                                    }
+                                }
+
+                                val betaRes = runCatching { betaDeferred.await() }
+                                    .getOrElse { if (it is CancellationException) throw it else Result.failure(it) }
+                                val alphaRes = runCatching { alphaDeferred.await() }
+                                    .getOrElse { if (it is CancellationException) throw it else Result.failure(it) }
+
+                                val alphaMedia = alphaRes.getOrNull()
+                                val betaMedia = betaRes.getOrNull()
+                                when {
+                                    alphaMedia != null && betaMedia != null -> Result.success(mergeDualEngineMedia(alphaMedia, betaMedia))
+                                    alphaMedia != null -> alphaRes
+                                    betaMedia != null -> betaRes
+                                    else -> Result.failure(
+                                        alphaRes.exceptionOrNull()
+                                            ?: betaRes.exceptionOrNull()
+                                            ?: IllegalStateException("No playable formats returned"),
+                                    )
+                                }
                             }
                         }
                     } else {
                         extractWithAlphaEngine(
-                            appCtx, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
-                            isPrivate, headers, allowYtCookies = false,
+                            appCtx = appCtx,
+                            pageUrl = cleanUrl,
+                            fallbackTitle = fallbackTitle,
+                            fallbackArtwork = fallbackArtwork,
+                            fallbackDurationSec = fallbackDurationSec,
+                            isPrivate = isPrivate,
+                            headers = headers,
+                            allowYtCookies = false,
                         )
                     }
                 }
@@ -268,6 +308,144 @@ internal object UhMediaExtractorEngine {
         timedResult
     }
 
+    private fun hasUsableMedia(media: UhExtractedMedia): Boolean =
+        media.videoFormats.isNotEmpty() || media.audioTracks.isNotEmpty() || media.playlistEntries.isNotEmpty()
+
+    private suspend fun extractAlphaWithRecovery(
+        appCtx: Context,
+        pageUrl: String,
+        fallbackTitle: String,
+        fallbackArtwork: String,
+        fallbackDurationSec: Long,
+        isPrivate: Boolean,
+        headers: Map<String, String>,
+        isPlaylistProbe: Boolean,
+    ): Result<UhExtractedMedia> {
+        // 1. Guest-first attempt so stale account cookies never trigger accounts.google.com/v3/signin/rejected.
+        var res = extractWithAlphaEngine(
+            appCtx = appCtx,
+            pageUrl = pageUrl,
+            fallbackTitle = fallbackTitle,
+            fallbackArtwork = fallbackArtwork,
+            fallbackDurationSec = fallbackDurationSec,
+            isPrivate = isPrivate,
+            headers = headers,
+            allowYtCookies = false,
+            isPlaylistProbe = isPlaylistProbe,
+        )
+        if (!isYouTubeUrl(pageUrl)) return res
+
+        val firstMsg = res.exceptionOrNull()?.message
+        val firstMaxHeight = res.getOrNull()?.videoFormats?.maxOfOrNull { it.height } ?: 0
+        if (!isPrivate && ((res.isFailure && isYouTubeSignInGateError(firstMsg)) || (res.isSuccess && firstMaxHeight in 1..480))) {
+            val ytHeaders = resolveNonPrivateYouTubeHeaders(pageUrl, headers)
+            val hasCookies = ytHeaders.entries.any { it.key.equals("Cookie", true) && it.value.isNotBlank() }
+            if (hasCookies) {
+                val cookieRes = extractWithAlphaEngine(
+                    appCtx = appCtx,
+                    pageUrl = pageUrl,
+                    fallbackTitle = fallbackTitle,
+                    fallbackArtwork = fallbackArtwork,
+                    fallbackDurationSec = fallbackDurationSec,
+                    isPrivate = false,
+                    headers = ytHeaders,
+                    allowYtCookies = true,
+                    isPlaylistProbe = isPlaylistProbe,
+                )
+                val cookieHeight = cookieRes.getOrNull()?.videoFormats?.maxOfOrNull { it.height } ?: 0
+                if (cookieRes.isSuccess && (res.isFailure || cookieHeight > firstMaxHeight)) {
+                    return cookieRes
+                }
+                // 3. If cookie session itself failed with signin/rejected, fall back to clean guest API clients only.
+                if (cookieRes.isFailure && isYouTubeSignInGateError(cookieRes.exceptionOrNull()?.message)) {
+                    val guestClientRes = extractWithAlphaEngine(
+                        appCtx = appCtx,
+                        pageUrl = pageUrl,
+                        fallbackTitle = fallbackTitle,
+                        fallbackArtwork = fallbackArtwork,
+                        fallbackDurationSec = fallbackDurationSec,
+                        isPrivate = isPrivate,
+                        headers = emptyMap(),
+                        allowYtCookies = false,
+                        clientOverride = listOf("android_vr", "tv_simply", "ios"),
+                        isPlaylistProbe = isPlaylistProbe,
+                    )
+                    if (guestClientRes.isSuccess) return guestClientRes
+                }
+            }
+        }
+        if (res.isFailure && isYouTubeSignInGateError(firstMsg)) {
+            val guestFallback = extractWithAlphaEngine(
+                appCtx = appCtx,
+                pageUrl = pageUrl,
+                fallbackTitle = fallbackTitle,
+                fallbackArtwork = fallbackArtwork,
+                fallbackDurationSec = fallbackDurationSec,
+                isPrivate = isPrivate,
+                headers = emptyMap(),
+                allowYtCookies = false,
+                clientOverride = listOf("android_vr", "tv_simply", "ios"),
+                isPlaylistProbe = isPlaylistProbe,
+            )
+            if (guestFallback.isSuccess) return guestFallback
+        }
+        return res
+    }
+
+    private fun mergeDualEngineMedia(
+        alpha: UhExtractedMedia,
+        beta: UhExtractedMedia,
+    ): UhExtractedMedia {
+        if (alpha.isPlaylist && alpha.playlistEntries.isNotEmpty()) {
+            val mergedEntries = if (alpha.playlistEntries.size >= beta.playlistEntries.size) alpha.playlistEntries else beta.playlistEntries
+            return alpha.copy(playlistEntries = mergedEntries)
+        }
+        if (beta.isPlaylist && beta.playlistEntries.isNotEmpty() && alpha.videoFormats.isEmpty()) {
+            return beta
+        }
+
+        val combinedVideos = LinkedHashMap<String, UhExtractedFormat>()
+        (alpha.videoFormats + beta.videoFormats).forEach { f ->
+            val key = "${f.height}_${f.fps >= 50}_${f.ext}_${f.isVideoOnly}"
+            val prev = combinedVideos[key]
+            val shouldReplace = when {
+                prev == null -> true
+                !f.isEstimatedSize && f.sizeBytes > 0L && (prev.isEstimatedSize || prev.sizeBytes <= 0L) -> true
+                f.directUrl.isNotBlank() && prev.directUrl.isBlank() -> true
+                f.vcodecBadge == "H.264" && prev.vcodecBadge != "H.264" && f.height == prev.height -> true
+                f.sizeBytes > prev.sizeBytes -> true
+                else -> false
+            }
+            if (shouldReplace) combinedVideos[key] = f
+        }
+        val sortedVideos = combinedVideos.values.sortedWith(
+            compareByDescending<UhExtractedFormat> { it.height }
+                .thenBy { if (it.ext == "mp4") 0 else 1 }
+                .thenByDescending { it.fps }
+                .thenBy { if (it.vcodecBadge == "H.264") 0 else 1 },
+        )
+
+        val mergedAudios = UhMediaExtractorParsers.dedupeAudioTracks(alpha.audioTracks + beta.audioTracks)
+        val mergedSubs = (alpha.subtitleTracks + beta.subtitleTracks)
+            .sortedWith(compareBy<UhExtractedSubtitleTrack> { if (it.isAutoGenerated) 1 else 0 }.thenBy { if (it.ext == "ass" || it.ext == "vtt") 0 else 1 })
+            .distinctBy { "${it.langCode.lowercase(Locale.ROOT)}|${it.isAutoGenerated}" }
+
+        return alpha.copy(
+            title = alpha.title.ifBlank { beta.title },
+            uploader = alpha.uploader.ifBlank { beta.uploader },
+            thumbnailUrl = alpha.thumbnailUrl.ifBlank { beta.thumbnailUrl },
+            durationSec = if (alpha.durationSec > 0L) alpha.durationSec else beta.durationSec,
+            sourceEngine = ENGINE_TIER_ALPHA,
+            videoFormats = sortedVideos,
+            audioTracks = mergedAudios,
+            subtitleTracks = mergedSubs,
+            chapters = if (alpha.chapters.isNotEmpty()) alpha.chapters else beta.chapters,
+            playlistEntries = if (alpha.playlistEntries.isNotEmpty()) alpha.playlistEntries else beta.playlistEntries,
+            playlistTitle = alpha.playlistTitle.ifBlank { beta.playlistTitle },
+            isPlaylist = alpha.isPlaylist || beta.isPlaylist,
+        )
+    }
+
     private fun extractWithAlphaEngine(
         appCtx: Context,
         pageUrl: String,
@@ -277,6 +455,8 @@ internal object UhMediaExtractorEngine {
         isPrivate: Boolean,
         headers: Map<String, String>,
         allowYtCookies: Boolean = false,
+        clientOverride: List<String>? = null,
+        isPlaylistProbe: Boolean = false,
     ): Result<UhExtractedMedia> {
         if (!ensurePythonEngineInitialized(appCtx)) {
             return Result.failure(IllegalStateException("Built-in Media Engine unavailable on this device"))
@@ -285,24 +465,27 @@ internal object UhMediaExtractorEngine {
         var cookieFile: File? = null
         return try {
             val isYt = isYouTubeUrl(pageUrl)
+            val probeUrl = if (isYt) UhMediaExtractorParsers.normalizeYouTubeUrlForAlpha(pageUrl) else pageUrl
             cookieFile = if (!isPrivate && (!isYt || allowYtCookies)) {
-                UhMediaExtractorParsers.writeCookieFile(tempDir, pageUrl, headers)
+                UhMediaExtractorParsers.writeCookieFile(tempDir, probeUrl, headers)
             } else null
             val rawOut = UhMediaExtractorParsers.probeViaPythonBridge(
                 appCtx = appCtx,
-                pageUrl = pageUrl,
+                pageUrl = probeUrl,
                 isPrivate = isPrivate,
                 isYt = isYt,
                 headers = headers,
                 cookiePath = cookieFile?.absolutePath,
+                clientOverride = clientOverride,
+                isPlaylistProbe = isPlaylistProbe,
             ).trim()
             val jsonStart = rawOut.indexOf('{')
             if (jsonStart < 0) return Result.failure(IllegalStateException("No downloadable formats found"))
             val parsed = UhMediaExtractorParsers.parsePythonProbeJson(
                 org.json.JSONObject(rawOut.substring(jsonStart)),
-                pageUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
+                probeUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec,
             )
-            if (parsed.videoFormats.isEmpty() && parsed.audioTracks.isEmpty()) {
+            if (!hasUsableMedia(parsed)) {
                 Result.failure(IllegalStateException("No playable formats returned"))
             } else {
                 Result.success(parsed)
@@ -348,6 +531,91 @@ internal object UhMediaExtractorEngine {
         onStateUpdate(latestState)
         onPostNotification(latestState, true)
 
+        if (meta.videoFormat.id.startsWith("pl_") && meta.videoFormat.directUrl.isBlank()) {
+            val resolvedMedia = extractMediaInfo(
+                context = appCtx,
+                pageUrl = meta.pageUrl,
+                fallbackTitle = meta.title,
+                fallbackArtwork = meta.thumbnailUrl,
+                fallbackDurationSec = 0L,
+                isPrivate = meta.isPrivate,
+                headers = meta.headers,
+                forceRefresh = false,
+                timeoutMs = 18_000L,
+            ).getOrNull()
+            if (resolvedMedia != null) {
+                val wantAudioOnly = meta.videoFormat.isAudioOnly
+                val wantBatchSubs = meta.selectedSubtitleTracks.any { it.id == "__auto_batch__" }
+                val resolvedSubs = if (wantBatchSubs && !wantAudioOnly) {
+                    val devLang = Locale.getDefault().language.ifBlank { "en" }
+                    val prefLang = if (prefs.preferredSubtitleLang == "auto") devLang else prefs.preferredSubtitleLang
+                    UhMediaSelectionHelpers.pickDefaultSubtitleTracks(resolvedMedia.subtitleTracks, prefs, prefLang)
+                } else {
+                    emptyList()
+                }
+                val chosenAudios = if (wantAudioOnly) {
+                    UhMediaSelectionHelpers.pickDefaultAudioTracks(
+                        resolvedMedia.audioTracks,
+                        prefs.copy(defaultAudioFormat = meta.outputExt),
+                    ).ifEmpty { meta.selectedAudioTracks }
+                } else {
+                    UhMediaSelectionHelpers.pickDefaultAudioTracks(resolvedMedia.audioTracks, prefs)
+                }
+                val chosenVideo = if (wantAudioOnly) {
+                    val a = chosenAudios.firstOrNull()
+                    if (a != null) {
+                        meta.videoFormat.copy(
+                            id = a.id,
+                            label = a.label,
+                            formatSelector = a.formatSelector,
+                            directUrl = a.directUrl,
+                            ext = a.ext,
+                            mime = a.mime,
+                            sizeBytes = a.sizeBytes,
+                            isEstimatedSize = a.isEstimatedSize,
+                            sourceEngine = a.sourceEngine,
+                            httpHeaders = a.httpHeaders,
+                        )
+                    } else meta.videoFormat
+                } else {
+                    UhMediaSelectionHelpers.pickDefaultVideoFormat(
+                        resolvedMedia.videoFormats,
+                        prefs.copy(defaultQualityHeight = meta.videoFormat.height),
+                    ) ?: meta.videoFormat
+                }
+                val resolvedExt = UhMediaSelectionHelpers.resolveOutputContainerExt(
+                    chosenFormat = chosenVideo,
+                    selectedAudios = chosenAudios,
+                    selectedSubtitles = resolvedSubs,
+                    prefs = prefs.copy(defaultContainer = if (meta.outputExt == "mkv") "mkv" else prefs.defaultContainer),
+                )
+                meta = meta.copy(
+                    videoFormat = chosenVideo,
+                    selectedAudioTracks = chosenAudios,
+                    selectedSubtitleTracks = resolvedSubs,
+                    outputExt = resolvedExt,
+                    outputMime = UhMediaSelectionHelpers.mimeForExt(resolvedExt),
+                    thumbnailUrl = resolvedMedia.thumbnailUrl.ifBlank { meta.thumbnailUrl },
+                    title = resolvedMedia.title.ifBlank { meta.title },
+                    uploader = resolvedMedia.uploader.ifBlank { meta.uploader },
+                    chapters = if (meta.chapters.isEmpty()) resolvedMedia.chapters else meta.chapters,
+                )
+                taskMetaCache[initialState.url] = meta
+                UhMediaProbeCacheAndCheckpoints.saveTaskMeta(appCtx, initialState.id, initialState.url, meta)
+                val estTotal = chosenVideo.sizeBytes + (if (chosenVideo.isVideoOnly) chosenAudios.sumOf { it.sizeBytes } else 0L)
+                val updatedBase = latestState.fileName.orEmpty().substringBeforeLast('.', latestState.fileName.orEmpty()).ifBlank { "media" }
+                latestState = latestState.copy(
+                    fileName = "$updatedBase.$resolvedExt",
+                    contentType = meta.outputMime,
+                    contentLength = estTotal.takeIf { it > 0L },
+                )
+                onStateUpdate(latestState)
+                onPostNotification(latestState, true)
+            } else if (meta.selectedSubtitleTracks.any { it.url.isBlank() }) {
+                meta = meta.copy(selectedSubtitleTracks = meta.selectedSubtitleTracks.filter { it.url.isNotBlank() })
+            }
+        }
+
         val vFmt = meta.videoFormat
         val primaryFile: File
         val audioFiles = ArrayList<Pair<File, String>>()
@@ -381,7 +649,13 @@ internal object UhMediaExtractorEngine {
                 UhMediaMuxHelper.downloadCoverArtwork(workDir, meta.thumbnailUrl, meta.headers, downloadClient)
             } else null
 
-            primaryFile = if (coverFile != null || !rawAudio.extension.equals(meta.outputExt, true) || meta.embedThumbnailAndMetadata) {
+            val needsAudioPostProcess = coverFile != null ||
+                !rawAudio.extension.equals(meta.outputExt, true) ||
+                meta.embedThumbnailAndMetadata ||
+                meta.clipStartSec != null ||
+                meta.clipEndSec != null
+
+            primaryFile = if (needsAudioPostProcess) {
                 val outAudio = File(workDir, "audio_final.${meta.outputExt}")
                 UhMediaMuxHelper.applyCoverAndMetadataToAudio(
                     inputAudio = rawAudio,
@@ -390,6 +664,8 @@ internal object UhMediaExtractorEngine {
                     artist = if (meta.embedThumbnailAndMetadata) meta.uploader else "",
                     outputFile = outAudio,
                     targetExt = meta.outputExt,
+                    clipStartSec = meta.clipStartSec,
+                    clipEndSec = meta.clipEndSec,
                 )
                 outAudio
             } else {
@@ -425,9 +701,13 @@ internal object UhMediaExtractorEngine {
                 onPostNotification(latestState, false)
             }
 
-            // Guarantee audio pairing whenever video stream is muted (isVideoOnly) OR multi-track/MKV
+            // Pair audio whenever video stream is muted (isVideoOnly), multi-track/MKV, or a non-default dub track is selected
+            val hasCustomNonDefaultAudio = meta.selectedAudioTracks.any {
+                !it.isDefault && it.formatSelector != "auto_bestaudio"
+            }
             val effectiveAudioTracks = when {
-                meta.selectedAudioTracks.isNotEmpty() && (vFmt.isVideoOnly || meta.selectedAudioTracks.size > 1 || meta.outputExt == "mkv") ->
+                meta.selectedAudioTracks.isNotEmpty() &&
+                    (vFmt.isVideoOnly || meta.selectedAudioTracks.size > 1 || meta.outputExt == "mkv" || hasCustomNonDefaultAudio) ->
                     meta.selectedAudioTracks
                 vFmt.isVideoOnly -> listOf(
                     UhExtractedAudioTrack(id = "auto_bestaudio", label = "Original Audio", formatSelector = "bestaudio/best", isDefault = true),
@@ -472,11 +752,15 @@ internal object UhMediaExtractorEngine {
                 subtitleFiles.isNotEmpty() ||
                 coverFile != null ||
                 meta.embedThumbnailAndMetadata ||
+                (meta.embedChapters && meta.chapters.isNotEmpty()) ||
+                meta.clipStartSec != null ||
+                meta.clipEndSec != null ||
                 !primaryFile.extension.equals(meta.outputExt, true)
 
-            val resolvedOutFile = if (needsMux) {
+            val resolvedOutFile: File
+            if (needsMux) {
                 val muxed = File(workDir, "final_muxed.${meta.outputExt}")
-                UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
+                val muxRes = UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
                     videoFile = primaryFile,
                     audioFiles = audioFiles,
                     subtitleFiles = subtitleFiles,
@@ -485,10 +769,22 @@ internal object UhMediaExtractorEngine {
                     artist = if (meta.embedThumbnailAndMetadata) meta.uploader else "",
                     outputFile = muxed,
                     outputExt = meta.outputExt,
+                    chapters = meta.chapters,
+                    embedChapters = meta.embedChapters,
+                    clipStartSec = meta.clipStartSec,
+                    clipEndSec = meta.clipEndSec,
                 )
-                muxed
+                resolvedOutFile = muxRes.outputFile
+                val baseCur = latestState.fileName.orEmpty().substringBeforeLast('.', latestState.fileName.orEmpty()).ifBlank {
+                    sanitizeMediaFileBaseName(meta.title)
+                }
+                latestState = latestState.copy(
+                    fileName = "$baseCur.${muxRes.actualExt}",
+                    contentType = muxRes.actualMime,
+                )
+                onStateUpdate(latestState)
             } else {
-                primaryFile
+                resolvedOutFile = primaryFile
             }
             writeFinalFileAndComplete(resolvedOutFile, latestState, shouldUseScopedStorage, uhWriter, isCancelledOrPaused, onStateUpdate, onCompleted, appCtx, initialState)
             return

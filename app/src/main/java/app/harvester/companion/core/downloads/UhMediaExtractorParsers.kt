@@ -25,8 +25,10 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request as NpRequest
 import org.schabi.newpipe.extractor.downloader.Response as NpResponse
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 // --- Section: PythonAlphaProbeAndDownloadBridge ---
 
@@ -106,7 +108,8 @@ def _uh_register_webview_jcp():
             def _uh_is_avail(self):
                 return True
             def _uh_run_js(self, stdin, /, *args, **kwargs):
-                return _bridge.evalJs(stdin)
+                res = _bridge.evalJs(stdin)
+                return res if res is not None else ""
             QuickJSJCP.is_available = _uh_is_avail
             QuickJSJCP._run_js_runtime = _uh_run_js
             if hasattr(QuickJSJCP, "_get_runtime_info"):
@@ -129,6 +132,55 @@ def _uh_register_webview_jcp():
         return PyBridgeRefs(builtins = builtins, pyGlobals = pyGlobals, callAttr = callAttr)
     }
 
+    internal fun normalizeYouTubeUrlForAlpha(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val host = uri.host.orEmpty().lowercase(Locale.ROOT)
+        if (host != "m.youtube.com" && host != "music.youtube.com" && host != "youtu.be" &&
+            host != "youtube.com" && !host.endsWith(".youtube.com")
+        ) {
+            return trimmed
+        }
+        val path = uri.rawPath.orEmpty()
+        val query = uri.rawQuery.orEmpty()
+        // Keep playlists/channels as www.youtube.com when no explicit single video watch/shorts/live/embed path is active.
+        if (path.startsWith("/playlist") || path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/c/")) {
+            val outHost = if (host == "m.youtube.com") "www.youtube.com" else host
+            return "https://$outHost$path${if (query.isNotBlank()) "?$query" else ""}"
+        }
+        var videoId: String? = null
+        var listId: String? = null
+        if (host == "youtu.be") {
+            videoId = path.trim('/').substringBefore('/').takeIf { it.isNotBlank() }
+        } else {
+            when {
+                path.startsWith("/shorts/") -> videoId = path.removePrefix("/shorts/").substringBefore('/').takeIf { it.isNotBlank() }
+                path.startsWith("/live/") -> videoId = path.removePrefix("/live/").substringBefore('/').takeIf { it.isNotBlank() }
+                path.startsWith("/embed/") -> videoId = path.removePrefix("/embed/").substringBefore('/').takeIf { it.isNotBlank() }
+            }
+        }
+        if (query.isNotBlank()) {
+            for (pair in query.split('&')) {
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val k = pair.substring(0, eq)
+                    val v = pair.substring(eq + 1).trim()
+                    if (k.equals("v", true) && videoId == null && v.isNotBlank()) videoId = v
+                    if (k.equals("list", true) && listId == null && v.isNotBlank()) listId = v
+                }
+            }
+        }
+        if (!videoId.isNullOrBlank()) {
+            return if (!listId.isNullOrBlank()) {
+                "https://www.youtube.com/watch?v=$videoId&list=$listId"
+            } else {
+                "https://www.youtube.com/watch?v=$videoId"
+            }
+        }
+        val safeHost = if (host == "m.youtube.com") "www.youtube.com" else host
+        return "https://$safeHost$path${if (query.isNotBlank()) "?$query" else ""}"
+    }
+
     fun probeViaPythonBridge(
         appCtx: Context,
         pageUrl: String,
@@ -136,6 +188,8 @@ def _uh_register_webview_jcp():
         isYt: Boolean,
         headers: Map<String, String>,
         cookiePath: String?,
+        clientOverride: List<String>? = null,
+        isPlaylistProbe: Boolean = false,
     ): String {
         val py = preparePythonGlobals(appCtx)
         val safeHeaders = JSONObject()
@@ -145,12 +199,17 @@ def _uh_register_webview_jcp():
             }
         }
         val headersJson = if (safeHeaders.length() > 0) safeHeaders.toString() else ""
+        val effectiveClients = (clientOverride ?: listOf("android_vr", "tv_simply", "tv", "ios", "web_safari", "web"))
+            .filter { it.isNotBlank() }
+        val clientsJson = JSONArray(effectiveClients).toString()
 
         py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_url", pageUrl))
         py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_private", isPrivate))
         py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_is_yt", isYt))
         py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_cookie", cookiePath.orEmpty()))
         py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_headers", headersJson))
+        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_yt_clients", clientsJson))
+        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_playlist", isPlaylistProbe))
 
         val script = """
 import json, yt_dlp
@@ -158,13 +217,16 @@ _uh_register_webview_jcp()
 _opts = {
     "quiet": True,
     "no_warnings": True,
-    "noplaylist": True,
+    "noplaylist": (not bool(_uh_playlist)),
     "skip_download": True,
     "socket_timeout": 9,
     "extractor_retries": 1,
     "retries": 2,
     "check_formats": False,
 }
+if _uh_playlist:
+    _opts["extract_flat"] = "in_playlist"
+    _opts["playlistend"] = 100
 if _uh_private:
     _opts["cachedir"] = False
 if _uh_cookie:
@@ -176,7 +238,8 @@ if _uh_qjs_path:
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web_safari", "mweb", "web"]}}
+    _clients = json.loads(_uh_yt_clients) if _uh_yt_clients else ["android_vr", "tv_simply", "tv", "ios", "web_safari", "web"]
+    _opts["extractor_args"] = {"youtube": {"player_client": _clients}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
@@ -184,7 +247,7 @@ except TypeError:
     _opts.pop("js_runtimes", None)
     _opts.pop("check_formats", None)
     if _uh_is_yt:
-        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web", "mweb"]}}
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "web"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
 _uh_json = json.dumps(_info or {}, default=str)
@@ -210,7 +273,8 @@ _uh_json = json.dumps(_info or {}, default=str)
     ): File {
         val py = preparePythonGlobals(appCtx)
         val isYt = UhMediaExtractorEngine.isYouTubeUrl(meta.pageUrl)
-        val cookieFile = if (!meta.isPrivate && (!isYt || allowYtCookies)) writeCookieFile(workDir, meta.pageUrl, meta.headers) else null
+        val safeUrl = if (isYt) normalizeYouTubeUrlForAlpha(meta.pageUrl) else meta.pageUrl
+        val cookieFile = if (!meta.isPrivate && (!isYt || allowYtCookies)) writeCookieFile(workDir, safeUrl, meta.headers) else null
         val cancelFlagFile = File(workDir, ".cancel_$prefix")
 
         val safeHeaders = JSONObject()
@@ -238,7 +302,7 @@ _uh_json = json.dumps(_info or {}, default=str)
         }
 
         try {
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_url", meta.pageUrl))
+            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_url", safeUrl))
             py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_fmt", formatSelector))
             py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_out", outTemplate))
             py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_private", meta.isPrivate))
@@ -277,14 +341,14 @@ if _uh_qjs_path:
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web_safari", "mweb", "web"]}}
+    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "ios", "web_safari", "web"]}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 except TypeError:
     _opts.pop("js_runtimes", None)
     if _uh_is_yt:
-        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "tv", "web", "mweb"]}}
+        _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv_simply", "ios", "web"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 """.trimIndent()
@@ -364,6 +428,12 @@ except TypeError:
                 if (vcodec == "none" && acodec != "none") {
                     val lang = f.optString("language", "").trim().lowercase(Locale.ROOT)
                     val note = f.optString("format_note", "").trim()
+                    val role = when {
+                        note.contains("original", true) -> "Original"
+                        note.contains("dubbed", true) -> "Dubbed"
+                        note.contains("descriptive", true) -> "Descriptive"
+                        else -> ""
+                    }
                     val langName = resolveLanguageDisplay(lang)
                     val computedBitrate = if (sizePair.first > 0L && durationSec > 0L) (sizePair.first * 8L) / durationSec else 0L
                     val audioBps = maxOf(abrBps, tbrBps, computedBitrate)
@@ -394,6 +464,9 @@ except TypeError:
                             isDefault = isDefault,
                             httpHeaders = fmtHeaders,
                             sourceEngine = ENGINE_TIER_ALPHA,
+                            codec = codecTag,
+                            role = role,
+                            sampleRateHz = asrHz,
                         ),
                     )
                 } else if (vcodec != "none") {
@@ -431,9 +504,26 @@ except TypeError:
 
         val subs = ArrayList<UhExtractedSubtitleTrack>()
         collectSubtitlesFromJson(root.optJSONObject("subtitles"), isAuto = false, rootHeaders = rootHeaders, out = subs)
-        if (subs.isEmpty()) {
-            collectSubtitlesFromJson(root.optJSONObject("automatic_captions"), isAuto = true, rootHeaders = rootHeaders, out = subs)
+        collectSubtitlesFromJson(root.optJSONObject("automatic_captions"), isAuto = true, rootHeaders = rootHeaders, out = subs)
+
+        val chaptersArr = root.optJSONArray("chapters")
+        val chapters = if (chaptersArr != null) {
+            buildList {
+                for (i in 0 until chaptersArr.length()) {
+                    val ch = chaptersArr.optJSONObject(i) ?: continue
+                    val chTitle = ch.optString("title", "").trim().ifBlank { "Chapter ${i + 1}" }
+                    val startMs = (ch.optDouble("start_time", 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                    val endMs = (ch.optDouble("end_time", 0.0) * 1000.0).toLong().coerceAtLeast(startMs)
+                    if (endMs > startMs) add(UhChapterItem(title = chTitle, startMs = startMs, endMs = endMs))
+                }
+            }
+        } else {
+            emptyList()
         }
+
+        val entriesArr = root.optJSONArray("entries")
+        val playlistEntries = parsePythonPlaylistEntries(entriesArr, fallbackThumb = thumb)
+        val isPlaylist = playlistEntries.isNotEmpty() && (root.optString("_type", "") == "playlist" || rawVideos.isEmpty())
 
         return UhExtractedMedia(
             pageUrl = pageUrl,
@@ -445,7 +535,46 @@ except TypeError:
             videoFormats = sortVideoFormats(rawVideos.values),
             audioTracks = dedupeAudioTracks(rawAudios),
             subtitleTracks = subs.distinctBy { "${it.langCode.lowercase(Locale.ROOT)}|${it.isAutoGenerated}" },
+            chapters = chapters,
+            playlistEntries = playlistEntries,
+            playlistTitle = if (isPlaylist) title else "",
+            isPlaylist = isPlaylist,
         )
+    }
+
+    private fun parsePythonPlaylistEntries(entries: JSONArray?, fallbackThumb: String): List<UhPlaylistEntry> {
+        if (entries == null || entries.length() == 0) return emptyList()
+        val out = ArrayList<UhPlaylistEntry>(entries.length().coerceAtMost(100))
+        for (i in 0 until entries.length().coerceAtMost(100)) {
+            val e = entries.optJSONObject(i) ?: continue
+            val rawUrl = e.optString("webpage_url", "").ifBlank { e.optString("url", "") }.trim()
+            val id = e.optString("id", "").trim()
+            val resolvedUrl = when {
+                rawUrl.startsWith("http", true) -> rawUrl
+                id.isNotBlank() && e.optString("ie_key", "").contains("Youtube", true) -> "https://www.youtube.com/watch?v=$id"
+                else -> ""
+            }
+            if (resolvedUrl.isBlank()) continue
+            val eTitle = e.optString("title", "").trim().ifBlank { "Video ${i + 1}" }
+            val dur = e.optDouble("duration", 0.0).let { if (it.isFinite() && it > 0.0) it.toLong() else 0L }
+            val eThumb = e.optString("thumbnail", "").ifBlank {
+                e.optJSONArray("thumbnails")?.let { arr ->
+                    if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url", "").orEmpty() else ""
+                }.orEmpty()
+            }.ifBlank { fallbackThumb }
+            out.add(
+                UhPlaylistEntry(
+                    id = id.ifBlank { "pl_$i" },
+                    title = eTitle,
+                    url = resolvedUrl,
+                    durationSec = dur,
+                    uploader = e.optString("uploader", "").ifBlank { e.optString("channel", "") }.trim(),
+                    thumbnailUrl = eThumb,
+                    index = i,
+                ),
+            )
+        }
+        return out
     }
 
     private fun collectSubtitlesFromJson(
@@ -481,14 +610,16 @@ except TypeError:
             )
         }
         val sorted = if (isAuto) {
-            collected.sortedBy {
-                val base = it.langCode.lowercase(Locale.ROOT).substringBefore('-')
-                when (base) {
-                    deviceLang -> 0
-                    "en" -> 1
-                    else -> 2
-                }
-            }.take(8)
+            collected.sortedWith(
+                compareBy<UhExtractedSubtitleTrack> {
+                    val base = it.langCode.lowercase(Locale.ROOT).substringBefore('-')
+                    when (base) {
+                        deviceLang -> 0
+                        "en" -> 1
+                        else -> 2
+                    }
+                }.thenBy { it.label },
+            ).take(12)
         } else {
             collected.sortedBy { it.label }
         }
@@ -496,7 +627,8 @@ except TypeError:
     }
 
     private fun pickBestSubJsonEntry(entries: JSONArray): JSONObject? {
-        val priority = listOf("srt", "vtt", "ass", "ttml", "srv3")
+        // Prefer styled ASS / VTT / SRT first so styling can be preserved in MKV containers.
+        val priority = listOf("ass", "ssa", "vtt", "srt", "ttml", "srv3")
         var fallback: JSONObject? = null
         for (wanted in priority) {
             for (i in 0 until entries.length()) {
@@ -544,6 +676,28 @@ except TypeError:
             .find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
     }
 
+    fun ensureBetaInitialized(
+        downloadClient: OkHttpClient,
+        newPipeReadyFlag: java.util.concurrent.atomic.AtomicBoolean,
+    ) {
+        if (newPipeReadyFlag.get()) return
+        synchronized(newPipeReadyFlag) {
+            if (!newPipeReadyFlag.get()) {
+                NewPipe.init(UhNewPipeOkHttpDownloader(downloadClient), Localization.DEFAULT)
+                newPipeReadyFlag.set(true)
+            }
+        }
+    }
+
+    fun isYouTubePlaylistOrChannelUrl(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val path = uri.rawPath.orEmpty().lowercase(Locale.ROOT)
+        val query = uri.rawQuery.orEmpty().lowercase(Locale.ROOT)
+        if (path.startsWith("/playlist") && query.contains("list=")) return true
+        if ((path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/c/")) && !query.contains("v=")) return true
+        return false
+    }
+
     fun extractWithBetaEngine(
         downloadClient: OkHttpClient,
         newPipeReadyFlag: java.util.concurrent.atomic.AtomicBoolean,
@@ -554,13 +708,9 @@ except TypeError:
         isPrivate: Boolean,
     ): Result<UhExtractedMedia> {
         return try {
-            if (!newPipeReadyFlag.get()) {
-                synchronized(newPipeReadyFlag) {
-                    if (!newPipeReadyFlag.get()) {
-                        NewPipe.init(UhNewPipeOkHttpDownloader(downloadClient), Localization.DEFAULT)
-                        newPipeReadyFlag.set(true)
-                    }
-                }
+            ensureBetaInitialized(downloadClient, newPipeReadyFlag)
+            if (isYouTubePlaylistOrChannelUrl(pageUrl)) {
+                return extractPlaylistWithBetaEngine(downloadClient, newPipeReadyFlag, pageUrl, fallbackTitle, fallbackArtwork, isPrivate)
             }
             val canonicalUrl = normalizeYouTubeUrlForBeta(pageUrl)
             val info = StreamInfo.getInfo(ServiceList.YouTube, canonicalUrl)
@@ -609,6 +759,8 @@ except TypeError:
                         isEstimatedSize = isEst,
                         isDefault = idx == 0 || a.audioTrackType == AudioTrackType.ORIGINAL,
                         sourceEngine = ENGINE_TIER_BETA,
+                        codec = codecTag,
+                        role = roleHint,
                     )
                 },
             )
@@ -667,6 +819,15 @@ except TypeError:
                 )
             }.distinctBy { "${it.langCode}|${it.isAutoGenerated}" }
 
+            val chapters = info.streamSegments.mapIndexedNotNull { idx, seg ->
+                val startMs = seg.startTimeSeconds.toLong().coerceAtLeast(0L) * 1000L
+                val nextStart = info.streamSegments.getOrNull(idx + 1)?.startTimeSeconds?.toLong()?.times(1000L)
+                val endMs = nextStart ?: (durationSec * 1000L)
+                if (endMs > startMs) {
+                    UhChapterItem(title = seg.title.orEmpty().ifBlank { "Chapter ${idx + 1}" }, startMs = startMs, endMs = endMs)
+                } else null
+            }
+
             val videos = sortVideoFormats(bestMap.values)
             if (videos.isEmpty() && audioTracks.isEmpty()) {
                 return Result.failure(IllegalStateException("No playable formats returned"))
@@ -682,12 +843,67 @@ except TypeError:
                     videoFormats = videos,
                     audioTracks = audioTracks,
                     subtitleTracks = subs,
+                    chapters = chapters,
                 ),
             )
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             if (!isPrivate) UHLog.w("media_dl", "Engine Beta extraction failed: ${t.message?.take(120)}")
+            Result.failure(t)
+        }
+    }
+
+    private fun extractPlaylistWithBetaEngine(
+        downloadClient: OkHttpClient,
+        newPipeReadyFlag: java.util.concurrent.atomic.AtomicBoolean,
+        pageUrl: String,
+        fallbackTitle: String,
+        fallbackArtwork: String,
+        isPrivate: Boolean,
+    ): Result<UhExtractedMedia> {
+        return try {
+            ensureBetaInitialized(downloadClient, newPipeReadyFlag)
+            val info = PlaylistInfo.getInfo(ServiceList.YouTube, pageUrl)
+            val title = info.name.orEmpty().trim().ifBlank { fallbackTitle.ifBlank { "Playlist" } }
+            val uploader = info.uploaderName.orEmpty().trim()
+            val thumb = info.thumbnails.maxByOrNull { it.height }?.url.orEmpty().ifBlank { fallbackArtwork }
+            val entries = info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .take(100)
+                .mapIndexedNotNull { idx, item ->
+                    val itemUrl = item.url.orEmpty().trim()
+                    if (!itemUrl.startsWith("http", true)) return@mapIndexedNotNull null
+                    UhPlaylistEntry(
+                        id = "np_pl_$idx",
+                        title = item.name.orEmpty().trim().ifBlank { "Video ${idx + 1}" },
+                        url = itemUrl,
+                        durationSec = item.duration.coerceAtLeast(0L),
+                        uploader = item.uploaderName.orEmpty().trim(),
+                        thumbnailUrl = item.thumbnails.maxByOrNull { it.height }?.url.orEmpty().ifBlank { thumb },
+                        index = idx,
+                    )
+                }
+            if (entries.isEmpty()) return Result.failure(IllegalStateException("Playlist had no playable items"))
+            Result.success(
+                UhExtractedMedia(
+                    pageUrl = pageUrl,
+                    title = title,
+                    uploader = uploader,
+                    thumbnailUrl = thumb,
+                    durationSec = 0L,
+                    sourceEngine = ENGINE_TIER_BETA,
+                    videoFormats = emptyList(),
+                    audioTracks = emptyList(),
+                    playlistEntries = entries,
+                    playlistTitle = title,
+                    isPlaylist = true,
+                ),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (!isPrivate) UHLog.w("media_dl", "Engine Beta playlist failed: ${t.message?.take(120)}")
             Result.failure(t)
         }
     }
@@ -739,16 +955,21 @@ except TypeError:
         return out
     }
 
-    private fun dedupeAudioTracks(list: List<UhExtractedAudioTrack>): List<UhExtractedAudioTrack> {
-        val byLangAndCodec = LinkedHashMap<String, UhExtractedAudioTrack>()
+    internal fun dedupeAudioTracks(list: List<UhExtractedAudioTrack>): List<UhExtractedAudioTrack> {
+        val byKey = LinkedHashMap<String, UhExtractedAudioTrack>()
         list.sortedWith(compareByDescending<UhExtractedAudioTrack> { it.isDefault }.thenByDescending { it.bitrateBps })
             .forEach { t ->
-                val baseLang = t.langCode.ifBlank { t.label.substringBefore(" •").substringBefore(" (").lowercase(Locale.ROOT) }
-                val key = if (t.langCode.isNotBlank()) "$baseLang|${t.ext}" else "$baseLang|${t.ext}|${t.bitrateBps}"
-                val prev = byLangAndCodec[key]
-                if (prev == null || t.bitrateBps > prev.bitrateBps) byLangAndCodec[key] = t
+                val baseLang = t.langCode.lowercase(Locale.ROOT).ifBlank {
+                    t.label.substringBefore(" •").substringBefore(" (").lowercase(Locale.ROOT)
+                }
+                val roleKey = t.role.lowercase(Locale.ROOT)
+                val codecKey = t.codec.ifBlank { t.ext }.lowercase(Locale.ROOT)
+                val bitrateTier = (t.bitrateBps / 16_000L).coerceAtLeast(0L)
+                val key = "$baseLang|$roleKey|$codecKey|$bitrateTier"
+                val prev = byKey[key]
+                if (prev == null || t.bitrateBps > prev.bitrateBps) byKey[key] = t
             }
-        return byLangAndCodec.values.toList()
+        return byKey.values.toList()
     }
 
     private fun sortVideoFormats(values: Collection<UhExtractedFormat>): List<UhExtractedFormat> =
@@ -780,17 +1001,24 @@ except TypeError:
             rawHost.startsWith("www.") -> rawHost.removePrefix("www")
             else -> ".$rawHost"
         }
+        val futureExpiry = (System.currentTimeMillis() / 1000L) + 86400L * 30L
         tempDir.mkdirs()
         val cookieFile = File(tempDir, "c_${System.nanoTime()}.txt")
         val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        var count = 0
         cookieHeader.split(';').forEach { pair ->
             val idx = pair.indexOf('=')
             if (idx > 0) {
                 val n = pair.substring(0, idx).trim()
                 val v = pair.substring(idx + 1).trim()
-                if (n.isNotEmpty()) sb.append(netscapeDomain).append("\tTRUE\t/\tTRUE\t0\t").append(n).append('\t').append(v).append('\n')
+                if (n.isNotEmpty() && v.isNotEmpty() && !n.contains('\t') && !v.contains('\n')) {
+                    sb.append(netscapeDomain).append("\tTRUE\t/\tTRUE\t").append(futureExpiry).append('\t')
+                        .append(n).append('\t').append(v).append('\n')
+                    count++
+                }
             }
         }
+        if (count == 0) return null
         cookieFile.writeText(sb.toString())
         return cookieFile
     }

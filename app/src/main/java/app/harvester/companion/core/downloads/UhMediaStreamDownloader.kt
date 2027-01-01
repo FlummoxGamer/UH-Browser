@@ -43,6 +43,9 @@ data class UhStreamQualityVariant(
     val allAudioUrls: List<Pair<String, String>> = emptyList(),
     val allAudioDashRepIds: List<Pair<String, String>> = emptyList(),
     val subtitleTracks: List<UhExtractedSubtitleTrack> = emptyList(),
+    val isVideoOnly: Boolean = false,
+    val codec: String = "",
+    val role: String = "",
 ) {
     val isAudioTrack: Boolean get() = kind == "audio" || kind == "audio_extract"
 }
@@ -57,10 +60,16 @@ internal data class UhStreamTaskMeta(
     val allAudioUrls: List<Pair<String, String>> = emptyList(),
     val allAudioDashRepIds: List<Pair<String, String>> = emptyList(),
     val subtitleTracks: List<UhExtractedSubtitleTrack> = emptyList(),
+    val selectedAudioTracks: List<UhExtractedAudioTrack> = emptyList(),
     val thumbnailUrl: String = "",
     val title: String = "",
     val uploader: String = "",
     val embedThumbnailAndMetadata: Boolean = true,
+    val isVideoOnly: Boolean = false,
+    val chapters: List<UhChapterItem> = emptyList(),
+    val embedChapters: Boolean = true,
+    val clipStartSec: Long? = null,
+    val clipEndSec: Long? = null,
 )
 
 // --- Section: ProactiveStreamSnifferCacheAndProber ---
@@ -169,6 +178,11 @@ object UhMediaStreamDownloader {
         title: String,
         uploader: String,
         embedThumbnailAndMetadata: Boolean,
+        selectedAudioTracks: List<UhExtractedAudioTrack> = emptyList(),
+        chapters: List<UhChapterItem> = emptyList(),
+        embedChapters: Boolean = true,
+        clipStartSec: Long? = null,
+        clipEndSec: Long? = null,
     ) {
         if (variant.headers.isNotEmpty()) {
             recordCapturedHeaders(variant.url, variant.headers)
@@ -186,10 +200,16 @@ object UhMediaStreamDownloader {
             allAudioUrls = variant.allAudioUrls,
             allAudioDashRepIds = variant.allAudioDashRepIds,
             subtitleTracks = selectedSubtitleTracks,
+            selectedAudioTracks = selectedAudioTracks,
             thumbnailUrl = thumbnailUrl,
             title = title,
             uploader = uploader,
             embedThumbnailAndMetadata = embedThumbnailAndMetadata,
+            isVideoOnly = variant.isVideoOnly,
+            chapters = chapters,
+            embedChapters = embedChapters,
+            clipStartSec = clipStartSec,
+            clipEndSec = clipEndSec,
         )
     }
 
@@ -210,8 +230,23 @@ object UhMediaStreamDownloader {
     fun requiresRemuxDownload(url: String, contentType: String? = null): Boolean {
         val mime = contentType.orEmpty().lowercase(Locale.ROOT)
         if (mime == "audio/x-uh-extract-m4a" || mime == "audio/x-uh-extract-opus") return true
-        val metaKind = selectedTaskMetaCache[url]?.kind
-        if (metaKind == "hls" || metaKind == "dash" || metaKind == "audio_extract") return true
+        val meta = selectedTaskMetaCache[url]
+        if (meta != null && (
+                meta.kind == "hls" ||
+                    meta.kind == "dash" ||
+                    meta.kind == "audio_extract" ||
+                    meta.subtitleTracks.isNotEmpty() ||
+                    meta.selectedAudioTracks.isNotEmpty() ||
+                    meta.pairedAudioUrl.isNotBlank() ||
+                    meta.isVideoOnly ||
+                    meta.clipStartSec != null ||
+                    meta.clipEndSec != null ||
+                    (meta.chapters.isNotEmpty() && meta.embedChapters) ||
+                    (meta.embedThumbnailAndMetadata && meta.thumbnailUrl.isNotBlank())
+                )
+        ) {
+            return true
+        }
         return isHlsStream(url, contentType) || isDashStream(url, contentType)
     }
 
@@ -387,6 +422,13 @@ object UhMediaStreamDownloader {
         val allVariants = (immediate + expanded)
             .distinctBy { "${it.kind}|${it.url}|${it.height}|${it.dashVideoRepId}|${it.dashAudioRepId}|${it.label}" }
 
+        val rawAudioVariants = allVariants.filter { it.isAudioTrack }.toMutableList()
+        val bestDirectAudioUrl = rawAudioVariants
+            .filter { it.kind == "audio" && it.url.startsWith("http", true) }
+            .maxByOrNull { it.contentLength.takeIf { c -> c > 0L } ?: it.bandwidthBps }
+            ?.url
+            .orEmpty()
+
         val videoFormats = allVariants
             .filter { !it.isAudioTrack }
             .sortedWith(
@@ -394,7 +436,12 @@ object UhMediaStreamDownloader {
                     .thenByDescending { it.bandwidthBps }
                     .thenByDescending { it.contentLength },
             )
-            .map { v ->
+            .map { rawV ->
+                val v = if (rawV.isVideoOnly && rawV.pairedAudioUrl.isBlank() && bestDirectAudioUrl.isNotBlank()) {
+                    rawV.copy(pairedAudioUrl = bestDirectAudioUrl)
+                } else {
+                    rawV
+                }
                 val ext = if (v.mime.equals("video/x-matroska", true) || v.formatBadge.equals("MKV", true)) {
                     "mkv"
                 } else if (v.url.contains(".webm", true) || v.mime.contains("webm", true)) {
@@ -402,10 +449,10 @@ object UhMediaStreamDownloader {
                 } else {
                     "mp4"
                 }
-                val isBestEstimated = v.isEstimatedSize || v.kind == "hls" || v.kind == "dash"
+                val isEst = v.isEstimatedSize && v.contentLength > 0L
                 UhExtractedFormat(
                     id = "nat_v_${v.id}",
-                    label = v.label,
+                    label = v.label.removeSuffix(" (Muted)").trim(),
                     directUrl = v.url,
                     ext = ext,
                     mime = if (v.allAudioUrls.size > 1 || v.allAudioDashRepIds.size > 1) "video/x-matroska" else if (ext == "webm") "video/webm" else "video/mp4",
@@ -413,33 +460,43 @@ object UhMediaStreamDownloader {
                     vcodecBadge = v.formatBadge,
                     bitrateBps = v.bandwidthBps,
                     sizeBytes = v.contentLength,
-                    isEstimatedSize = isBestEstimated && v.contentLength > 0L,
+                    isEstimatedSize = isEst,
                     isAudioOnly = false,
-                    isVideoOnly = false,
-                    sourceEngine = "native",
+                    isVideoOnly = v.isVideoOnly,
+                    sourceEngine = ENGINE_TIER_STREAM,
                     httpHeaders = v.headers,
                     nativeVariant = v,
                 )
             }
 
-        val rawAudioVariants = allVariants.filter { it.isAudioTrack }.toMutableList()
         val primarySource = allVariants.firstOrNull { !it.isAudioTrack } ?: allVariants.firstOrNull()
         val audioTracks = ArrayList<UhExtractedAudioTrack>()
         rawAudioVariants.forEachIndexed { idx, a ->
             val bps = a.bandwidthBps.takeIf { it > 0L } ?: 0L
-            val estBytes = a.contentLength.takeIf { it > 0L } ?: estimateBytes(bps, durationSec)
-            val isOpus = a.formatBadge.equals("OPUS", true) || a.formatBadge.equals("WEBM", true) || a.mime.contains("opus", true)
-            val targetExt = if (isOpus) "opus" else "m4a"
+            val exactBytes = a.contentLength.takeIf { it > 0L && !a.isEstimatedSize } ?: 0L
+            val finalSize = exactBytes.takeIf { it > 0L }
+                ?: a.contentLength.takeIf { it > 0L }
+                ?: estimateBytes(bps, durationSec)
+            val isEst = exactBytes <= 0L && finalSize > 0L
+            val isOpus = a.codec.equals("Opus", true) || a.formatBadge.equals("OPUS", true) || a.formatBadge.equals("WEBM", true) || a.mime.contains("opus", true)
+            val isMp3 = a.codec.equals("MP3", true) || a.formatBadge.equals("MP3", true) || a.mime.contains("mpeg", true)
+            val targetExt = when {
+                isOpus -> "opus"
+                isMp3 -> "mp3"
+                else -> "m4a"
+            }
+            val codecTag = a.codec.ifBlank { targetExt.uppercase(Locale.ROOT) }
             val extractVariant = a.copy(
-                kind = "audio_extract",
+                kind = if (a.kind == "audio" && a.url.startsWith("http", true)) "audio_extract" else a.kind,
                 mime = if (targetExt == "opus") "audio/x-uh-extract-opus" else "audio/x-uh-extract-m4a",
-                formatBadge = targetExt.uppercase(Locale.ROOT),
+                formatBadge = codecTag,
             )
+            val kbps = (bps / 1000L).toInt()
             val realLabel = when {
-                a.label.isNotBlank() && bps > 0L && !a.label.contains("kbps", true) -> "${a.label} (${bps / 1000L} kbps)"
+                a.label.isNotBlank() && kbps > 0 && !a.label.contains("kbps", true) -> "${a.label} ($kbps kbps)"
                 a.label.isNotBlank() -> a.label
-                bps > 0L -> "Original Audio • ${targetExt.uppercase(Locale.ROOT)} (${bps / 1000L} kbps)"
-                else -> "Original Audio • ${targetExt.uppercase(Locale.ROOT)}"
+                kbps > 0 -> "Original Audio • $codecTag ($kbps kbps)"
+                else -> "Original Audio • $codecTag"
             }
             audioTracks.add(
                 UhExtractedAudioTrack(
@@ -450,19 +507,46 @@ object UhMediaStreamDownloader {
                     ext = targetExt,
                     mime = extractVariant.mime,
                     bitrateBps = bps,
-                    sizeBytes = estBytes,
-                    isEstimatedSize = estBytes > 0L,
+                    sizeBytes = finalSize,
+                    isEstimatedSize = isEst,
                     isDefault = idx == 0,
                     httpHeaders = a.headers,
-                    sourceEngine = "native",
+                    sourceEngine = ENGINE_TIER_STREAM,
+                    codec = codecTag,
+                    role = a.role,
                     nativeVariant = extractVariant,
                 ),
             )
         }
 
-        val collectedSubs = allVariants
-            .flatMap { it.subtitleTracks }
-            .distinctBy { "${it.langCode}|${it.url}" }
+        val pageDetectedSubs = media.detectedSubtitles.mapIndexedNotNull { idx, subUrl ->
+            if (!subUrl.startsWith("http", true)) return@mapIndexedNotNull null
+            val low = subUrl.lowercase(Locale.ROOT)
+            val subExt = when {
+                low.contains(".ass") -> "ass"
+                low.contains(".ssa") -> "ssa"
+                low.contains(".srt") -> "srt"
+                low.contains("ttml") -> "ttml"
+                else -> "vtt"
+            }
+            val langCode = Regex("""[?&](?:lang|tlang)=([a-zA-Z-]{2,10})""", RegexOption.IGNORE_CASE)
+                .find(subUrl)?.groupValues?.getOrNull(1).orEmpty().lowercase(Locale.ROOT)
+            val langDisplay = if (langCode.isNotBlank()) {
+                Locale.forLanguageTag(langCode).getDisplayLanguage(Locale.ENGLISH).ifBlank { langCode.uppercase(Locale.ROOT) }
+            } else "Subtitles ${idx + 1}"
+            UhExtractedSubtitleTrack(
+                id = "nat_sub_$idx",
+                langCode = langCode,
+                label = langDisplay,
+                url = subUrl,
+                ext = subExt,
+                isAutoGenerated = subUrl.contains("kind=asr", true),
+                httpHeaders = primarySource?.headers.orEmpty(),
+            )
+        }
+
+        val collectedSubs = (allVariants.flatMap { it.subtitleTracks } + pageDetectedSubs)
+            .distinctBy { "${it.langCode.lowercase(Locale.ROOT)}|${it.url}" }
 
         if (videoFormats.isEmpty() && audioTracks.isEmpty()) return@withContext null
         val baseMedia = UhExtractedMedia(
@@ -471,9 +555,9 @@ object UhMediaStreamDownloader {
             uploader = "",
             thumbnailUrl = media.artworkUrl,
             durationSec = durationSec,
-            sourceEngine = "native",
+            sourceEngine = ENGINE_TIER_STREAM,
             videoFormats = videoFormats,
-            audioTracks = audioTracks,
+            audioTracks = UhMediaExtractorParsers.dedupeAudioTracks(audioTracks),
             subtitleTracks = collectedSubs,
         )
         val hdrs = primarySource?.headers.orEmpty()
@@ -554,30 +638,52 @@ object UhMediaStreamDownloader {
         val isAudio: Boolean,
         val mime: String,
         val badge: String,
+        val isMutedVideoOnly: Boolean = false,
+        val bitrateHintBps: Long = 0L,
+        val codec: String = "",
     )
 
     private fun parseItagSpec(itag: String): ItagSpec? = when (itag.trim()) {
-        "18" -> ItagSpec(360, "360p Video", false, "video/mp4", "MP4")
-        "22" -> ItagSpec(720, "720p HD Video", false, "video/mp4", "MP4")
-        "37" -> ItagSpec(1080, "1080p HD Video", false, "video/mp4", "MP4")
-        "134" -> ItagSpec(360, "360p Video (Muted)", false, "video/mp4", "MP4")
-        "135" -> ItagSpec(480, "480p Video (Muted)", false, "video/mp4", "MP4")
-        "136" -> ItagSpec(720, "720p Video (Muted)", false, "video/mp4", "MP4")
-        "137" -> ItagSpec(1080, "1080p Video (Muted)", false, "video/mp4", "MP4")
-        "298" -> ItagSpec(720, "720p60 Video (Muted)", false, "video/mp4", "MP4")
-        "299" -> ItagSpec(1080, "1080p60 Video (Muted)", false, "video/mp4", "MP4")
-        "243" -> ItagSpec(360, "360p Video (Muted)", false, "video/webm", "WEBM")
-        "244" -> ItagSpec(480, "480p Video (Muted)", false, "video/webm", "WEBM")
-        "247" -> ItagSpec(720, "720p Video (Muted)", false, "video/webm", "WEBM")
-        "248" -> ItagSpec(1080, "1080p Video (Muted)", false, "video/webm", "WEBM")
-        "271" -> ItagSpec(1440, "1440p Video (Muted)", false, "video/webm", "WEBM")
-        "313" -> ItagSpec(2160, "2160p 4K (Muted)", false, "video/webm", "WEBM")
-        "139" -> ItagSpec(0, "Audio Low (M4A)", true, "audio/mp4", "M4A")
-        "140" -> ItagSpec(0, "Audio High (M4A)", true, "audio/mp4", "M4A")
-        "141" -> ItagSpec(0, "Audio HD (M4A)", true, "audio/mp4", "M4A")
-        "249" -> ItagSpec(0, "Audio Low (Opus)", true, "audio/webm", "WEBM")
-        "250" -> ItagSpec(0, "Audio Med (Opus)", true, "audio/webm", "WEBM")
-        "251" -> ItagSpec(0, "Audio High (Opus)", true, "audio/webm", "WEBM")
+        "18" -> ItagSpec(360, "360p", false, "video/mp4", "H.264", isMutedVideoOnly = false)
+        "22" -> ItagSpec(720, "720p", false, "video/mp4", "H.264", isMutedVideoOnly = false)
+        "37" -> ItagSpec(1080, "1080p", false, "video/mp4", "H.264", isMutedVideoOnly = false)
+        "160" -> ItagSpec(144, "144p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "133" -> ItagSpec(240, "240p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "134" -> ItagSpec(360, "360p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "135" -> ItagSpec(480, "480p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "136" -> ItagSpec(720, "720p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "137" -> ItagSpec(1080, "1080p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "298" -> ItagSpec(720, "720p60", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "299" -> ItagSpec(1080, "1080p60", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "264" -> ItagSpec(1440, "1440p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "266" -> ItagSpec(2160, "2160p", false, "video/mp4", "H.264", isMutedVideoOnly = true)
+        "278" -> ItagSpec(144, "144p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "242" -> ItagSpec(240, "240p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "243" -> ItagSpec(360, "360p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "244" -> ItagSpec(480, "480p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "247" -> ItagSpec(720, "720p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "248" -> ItagSpec(1080, "1080p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "302" -> ItagSpec(720, "720p60", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "303" -> ItagSpec(1080, "1080p60", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "271" -> ItagSpec(1440, "1440p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "308" -> ItagSpec(1440, "1440p60", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "313" -> ItagSpec(2160, "2160p", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "315" -> ItagSpec(2160, "2160p60", false, "video/webm", "VP9", isMutedVideoOnly = true)
+        "394" -> ItagSpec(144, "144p", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "395" -> ItagSpec(240, "240p", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "396" -> ItagSpec(360, "360p", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "397" -> ItagSpec(480, "480p", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "398" -> ItagSpec(720, "720p60", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "399" -> ItagSpec(1080, "1080p60", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "400" -> ItagSpec(1440, "1440p60", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "401" -> ItagSpec(2160, "2160p60", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "571" -> ItagSpec(4320, "4320p", false, "video/mp4", "AV1", isMutedVideoOnly = true)
+        "139" -> ItagSpec(0, "Original Audio • M4A", true, "audio/mp4", "M4A", bitrateHintBps = 48_000L, codec = "M4A")
+        "140" -> ItagSpec(0, "Original Audio • M4A", true, "audio/mp4", "M4A", bitrateHintBps = 128_000L, codec = "M4A")
+        "141" -> ItagSpec(0, "Original Audio • M4A", true, "audio/mp4", "M4A", bitrateHintBps = 256_000L, codec = "M4A")
+        "249" -> ItagSpec(0, "Original Audio • Opus", true, "audio/webm", "Opus", bitrateHintBps = 50_000L, codec = "Opus")
+        "250" -> ItagSpec(0, "Original Audio • Opus", true, "audio/webm", "Opus", bitrateHintBps = 70_000L, codec = "Opus")
+        "251" -> ItagSpec(0, "Original Audio • Opus", true, "audio/webm", "Opus", bitrateHintBps = 160_000L, codec = "Opus")
         else -> null
     }
 
@@ -634,11 +740,11 @@ object UhMediaStreamDownloader {
                 kind == "hls" -> "Adaptive Video Stream"
                 kind == "dash" -> "Adaptive Video Stream"
                 kind == "audio" -> "Original Audio"
-                url.contains("2160", true) -> "2160p Video"
-                url.contains("1080", true) -> "1080p Video"
-                url.contains("720", true) -> "720p Video"
-                url.contains("480", true) -> "480p Video"
-                else -> if (media.videoHeight > 0) "${media.videoHeight}p Video" else "Original Video"
+                url.contains("2160", true) -> "2160p"
+                url.contains("1080", true) -> "1080p"
+                url.contains("720", true) -> "720p"
+                url.contains("480", true) -> "480p"
+                else -> if (media.videoHeight > 0) "${media.videoHeight}p" else "Original Video"
             }
             val resolvedHeight = when {
                 itagSpec != null -> itagSpec.height
@@ -651,17 +757,21 @@ object UhMediaStreamDownloader {
                     label = label,
                     url = url,
                     height = resolvedHeight,
+                    bandwidthBps = itagSpec?.bitrateHintBps ?: 0L,
                     kind = kind,
                     mime = when (kind) {
                         "hls" -> "application/vnd.apple.mpegurl"
                         "dash" -> "application/dash+xml"
                         "audio" -> resolvedMime.ifBlank { "audio/mp4" }
-                        else -> resolvedMime.ifBlank { if (badge == "WEBM") "video/webm" else "video/mp4" }
+                        else -> resolvedMime.ifBlank { if (badge == "VP9" || url.contains(".webm", true)) "video/webm" else "video/mp4" }
                     },
                     referer = referer.ifBlank { pageUrl },
                     headers = headers,
                     contentLength = resolvedLength,
+                    isEstimatedSize = false,
                     formatBadge = badge,
+                    isVideoOnly = itagSpec?.isMutedVideoOnly == true,
+                    codec = itagSpec?.codec.orEmpty(),
                 ),
             )
         }
@@ -974,6 +1084,7 @@ object UhMediaStreamDownloader {
                     formatBadge = if (isMultiAudio && allRepPairs.size > 1) "MKV" else "DASH",
                     allAudioDashRepIds = allRepPairs,
                     subtitleTracks = subsList,
+                    isVideoOnly = true,
                 )
             } else {
                 v.copy(subtitleTracks = subsList)

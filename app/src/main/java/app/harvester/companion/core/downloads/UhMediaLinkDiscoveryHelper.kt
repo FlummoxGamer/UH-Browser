@@ -146,23 +146,23 @@ internal object UhMediaLinkDiscoveryHelper {
     suspend fun probeMissingExtractedFormatSizes(
         media: UhExtractedMedia,
         headers: Map<String, String>,
-    ): UhExtractedMedia = withTimeoutOrNull(3_200L) {
+    ): UhExtractedMedia = withTimeoutOrNull(4_200L) {
         coroutineScope {
             val videoJobs = media.videoFormats.mapIndexed { idx, fmt ->
-                if (idx < 6 && fmt.sizeBytes <= 0L && fmt.directUrl.startsWith("http", true)) {
+                if (idx < 10 && fmt.sizeBytes <= 0L && fmt.directUrl.startsWith("http", true)) {
                     async(Dispatchers.IO) {
                         val len = probeRemoteContentLength(fmt.directUrl, media.pageUrl, fmt.httpHeaders.ifEmpty { headers })
-                        if (len > 0L) fmt.copy(sizeBytes = len, isEstimatedSize = false) else fmt
+                        if (len > 4_096L) fmt.copy(sizeBytes = len, isEstimatedSize = false) else fmt
                     }
                 } else {
                     async { fmt }
                 }
             }
             val audioJobs = media.audioTracks.mapIndexed { idx, track ->
-                if (idx < 4 && track.sizeBytes <= 0L && track.directUrl.startsWith("http", true)) {
+                if (idx < 10 && track.sizeBytes <= 0L && track.directUrl.startsWith("http", true)) {
                     async(Dispatchers.IO) {
                         val len = probeRemoteContentLength(track.directUrl, media.pageUrl, track.httpHeaders.ifEmpty { headers })
-                        if (len > 0L) track.copy(sizeBytes = len, isEstimatedSize = false) else track
+                        if (len > 4_096L) track.copy(sizeBytes = len, isEstimatedSize = false) else track
                     }
                 } else {
                     async { track }
@@ -185,7 +185,18 @@ internal object UhMediaLinkDiscoveryHelper {
             val req = Request.Builder().url(url).apply {
                 val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: UhHttpClient.DEFAULT_USER_AGENT
                 header("User-Agent", ua)
-                if (referer.isNotBlank()) header("Referer", referer)
+                val ref = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.takeIf { it.isNotBlank() } ?: referer
+                if (ref.isNotBlank()) header("Referer", ref)
+                headers.forEach { (k, v) ->
+                    if (v.isNotBlank() &&
+                        !k.equals("User-Agent", true) &&
+                        !k.equals("Referer", true) &&
+                        !k.equals("Range", true) &&
+                        !k.equals("If-Range", true)
+                    ) {
+                        header(k, v)
+                    }
+                }
                 if (range) {
                     header("Range", "bytes=0-0")
                     get()
@@ -194,6 +205,8 @@ internal object UhMediaLinkDiscoveryHelper {
                 }
             }.build()
             probeClient.newCall(req).execute().use { res ->
+                val ct = res.header("Content-Type").orEmpty().substringBefore(';').trim()
+                if (isHtmlMime(ct)) return@use 0L
                 val crTotal = res.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: 0L
                 val cl = res.header("Content-Length")?.trim()?.toLongOrNull() ?: 0L
                 if (crTotal > 0L) crTotal else if (!range && res.isSuccessful && cl > 0L) cl else 0L

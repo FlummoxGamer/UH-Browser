@@ -92,7 +92,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     private var monitorJob: Job? = null
     private var titleJob: Job? = null
-    private var manualOrientationLocked = false
+    private val manualOrientationLockedState = mutableStateOf(false)
     private var pipReceiverRegistered = false
     private var wasInPipMode = false
     private var lastVideoSourceRect: Rect? = null
@@ -115,6 +115,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     private val isMutedState = mutableStateOf(false)
     private val repeatOneState = mutableStateOf(false)
     private val playAsAudioState = mutableStateOf(false)
+    private val hasVideoTrackState = mutableStateOf(true)
     private val aspectModeState = mutableStateOf("fit")
     private val zoomScaleState = mutableFloatStateOf(1f)
     private val qualitiesState = mutableStateOf<List<NativeQualityChoice>>(emptyList())
@@ -261,7 +262,16 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     holdBoostSpeed = holdBoostSpeed,
                     hardwareVolumePercent = hardwareVolumePercentState.intValue,
                     hardwareVolumeTick = hardwareVolumeTickState.longValue,
+                    isOrientationLocked = manualOrientationLockedState.value,
+                    hasVideoTrack = hasVideoTrackState.value,
                     onBack = { finishAndRemoveTask() },
+                    onRetryPlayback = {
+                        currentSource?.let { loadVideoSource(it) }
+                    },
+                    onReturnToVideo = {
+                        playAsAudioState.value = false
+                        playerState.value?.let { pushNotificationSnapshot(it) }
+                    },
                     onTogglePlay = { if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play() },
                     onSeekTo = { seekAbsoluteMs(it) },
                     onSeekRelative = { seekRelativeMs(it) },
@@ -393,6 +403,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         durationMsState.longValue = 0L
         positionMsState.longValue = 0L
         playAsAudioState.value = source.isAudioOnly
+        hasVideoTrackState.value = !source.isAudioOnly
         zoomScaleState.floatValue = 1f
         // Preserve all remembered player preferences (speed, mute, repeat, boost, delay, EQ, subtitle offset, aspect)
         pcmGainLimiter.setBoostPercent(audioBoostPercentState.intValue)
@@ -406,7 +417,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
         localSubCuesState.value = emptyList()
         activeSubtitleTextState.value = ""
         abLoopState.value = AbLoopState()
-        manualOrientationLocked = false
+        manualOrientationLockedState.value = false
         lastPipSignature = ""
 
         val initialPosMs = when {
@@ -579,7 +590,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
                     if (!inPipModeState.value && !transitioningToPipState.value) {
                         updatePipParamsIfSupported()
                     }
-                    if (!manualOrientationLocked && !inPipModeState.value &&
+                    if (!manualOrientationLockedState.value && !inPipModeState.value &&
                         SettingsPrefs.getBool(this@UhVideoPlayerActivity, SettingsPrefs.K_VIDEO_AUTO_ROTATE, true)
                     ) {
                         requestedOrientation = if (videoSize.width > videoSize.height) {
@@ -935,7 +946,7 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
     }
 
     private fun toggleOrientation() {
-        manualOrientationLocked = true
+        manualOrientationLockedState.value = true
         val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         requestedOrientation = if (isLand) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -1095,9 +1106,6 @@ class UhVideoPlayerActivity : AppCompatActivity(), UhNativePlayerBridge {
 
     override fun onResume() {
         super.onResume()
-        if (currentSource?.isAudioOnly != true) {
-            playAsAudioState.value = false
-        }
         customConfigState.value = UhPlayerCustomStore.load(this)
         if (!inPipModeState.value) applyImmersiveFullscreen()
     }

@@ -273,4 +273,77 @@ class UhDownloaderSelectionTest {
         assertEquals("~12.0 MB", UhMediaSelectionHelpers.formatRealSizeLabel(12L * 1024L * 1024L, isEstimated = true))
         assertEquals(listOf("auto", "alpha", "beta", "stream"), UhExtractorEngineMode.entries.map { it.id })
     }
+
+    @Test
+    fun clipTimeParsingAndValidation_parsesFormatsAndRejectsInvalidRanges() {
+        assertEquals(90L, UhMediaClipHelpers.parseClipTimeSeconds("90"))
+        assertEquals(90L, UhMediaClipHelpers.parseClipTimeSeconds("1:30"))
+        assertEquals(3723L, UhMediaClipHelpers.parseClipTimeSeconds("1:02:03"))
+        assertNull(UhMediaClipHelpers.parseClipTimeSeconds("-5"))
+        assertNull(UhMediaClipHelpers.parseClipTimeSeconds("abc"))
+
+        val blankRes = UhMediaClipHelpers.validateClipRange("", "", 300L)
+        assertTrue(blankRes.isValid)
+        assertNull(blankRes.startSec)
+        assertNull(blankRes.endSec)
+
+        val reversed = UhMediaClipHelpers.validateClipRange("2:00", "1:30", 300L)
+        assertEquals(false, reversed.isValid)
+
+        val overDuration = UhMediaClipHelpers.validateClipRange("6:00", "", 300L)
+        assertEquals(false, overDuration.isValid)
+
+        val clamped = UhMediaClipHelpers.validateClipRange("1:00", "8:00", 300L)
+        assertTrue(clamped.isValid)
+        assertEquals(60L, clamped.startSec)
+        assertEquals(300L, clamped.endSec)
+    }
+
+    @Test
+    fun dedupeAudioTracks_keepsDistinctCodecsBitratesAndRoles() {
+        val raw = listOf(
+            UhExtractedAudioTrack("a1", "English • AAC 128k", langCode = "en", ext = "m4a", mime = "audio/mp4", codec = "AAC", bitrateBps = 128_000L, isDefault = true),
+            UhExtractedAudioTrack("a2", "English • AAC 130k", langCode = "en", ext = "m4a", mime = "audio/mp4", codec = "AAC", bitrateBps = 130_000L, isDefault = true),
+            UhExtractedAudioTrack("a3", "English • Opus 160k", langCode = "en", ext = "opus", mime = "audio/webm", codec = "Opus", bitrateBps = 160_000L, isDefault = false),
+            UhExtractedAudioTrack("a4", "Spanish (Dubbed) • AAC 128k", langCode = "es", role = "dub", ext = "m4a", mime = "audio/mp4", codec = "AAC", bitrateBps = 128_000L, isDefault = false),
+        )
+        val deduped = UhMediaExtractorParsers.dedupeAudioTracks(raw)
+        assertEquals(3, deduped.size)
+        assertTrue(deduped.any { it.codec == "Opus" && it.bitrateBps == 160_000L })
+        assertTrue(deduped.any { it.langCode == "es" && it.role == "dub" })
+        assertEquals(130_000L, deduped.first { it.codec == "AAC" && it.langCode == "en" }.bitrateBps)
+    }
+
+    @Test
+    fun resolveOutputContainerExt_preservesLosslessAudioWithoutReencoding() {
+        val opusAudio = UhExtractedAudioTrack(
+            id = "opus_best",
+            label = "Original • Opus 160k",
+            ext = "opus",
+            mime = "audio/webm",
+            codec = "Opus",
+            bitrateBps = 160_000L,
+        )
+        val audioFmt = UhExtractedFormat(id = "opus_best", label = "Opus", ext = "opus", mime = "audio/webm", isAudioOnly = true)
+
+        assertEquals(
+            "opus",
+            UhMediaSelectionHelpers.resolveOutputContainerExt(
+                chosenFormat = audioFmt,
+                selectedAudios = listOf(opusAudio),
+                selectedSubtitles = emptyList(),
+                prefs = UhDownloaderSettingsSnapshot(defaultAudioFormat = "auto"),
+            ),
+        )
+        assertEquals(
+            "mp3",
+            UhMediaSelectionHelpers.resolveOutputContainerExt(
+                chosenFormat = audioFmt,
+                selectedAudios = listOf(opusAudio),
+                selectedSubtitles = emptyList(),
+                prefs = UhDownloaderSettingsSnapshot(defaultAudioFormat = "mp3"),
+            ),
+        )
+    }
 }
+

@@ -24,6 +24,22 @@ internal const val SUB_MODE_ALL = "all"
 internal const val SUB_MODE_PREFERRED = "preferred"
 internal const val SUB_MODE_OFF = "off"
 
+data class UhChapterItem(
+    val title: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+data class UhPlaylistEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationSec: Long = 0L,
+    val uploader: String = "",
+    val thumbnailUrl: String = "",
+    val index: Int = 0,
+)
+
 data class UhExtractedSubtitleTrack(
     val id: String,
     val langCode: String,
@@ -49,6 +65,9 @@ internal data class UhExtractedAudioTrack(
     val httpHeaders: Map<String, String> = emptyMap(),
     val sourceEngine: String = ENGINE_TIER_ALPHA,
     val nativeVariant: UhStreamQualityVariant? = null,
+    val codec: String = "",
+    val role: String = "",
+    val sampleRateHz: Int = 0,
 )
 
 internal data class UhExtractedFormat(
@@ -81,6 +100,10 @@ internal data class UhExtractedMedia(
     val videoFormats: List<UhExtractedFormat>,
     val audioTracks: List<UhExtractedAudioTrack>,
     val subtitleTracks: List<UhExtractedSubtitleTrack> = emptyList(),
+    val chapters: List<UhChapterItem> = emptyList(),
+    val playlistEntries: List<UhPlaylistEntry> = emptyList(),
+    val playlistTitle: String = "",
+    val isPlaylist: Boolean = false,
 )
 
 internal data class UhExtractorTaskMeta(
@@ -97,6 +120,10 @@ internal data class UhExtractorTaskMeta(
     val title: String = "",
     val uploader: String = "",
     val concurrentFragments: Int = 4,
+    val chapters: List<UhChapterItem> = emptyList(),
+    val embedChapters: Boolean = true,
+    val clipStartSec: Long? = null,
+    val clipEndSec: Long? = null,
 )
 
 // --- Section: PureMediaSelectionAndFormattingHelpers ---

@@ -373,7 +373,25 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 .put("embedThumbMeta", meta.embedThumbnailAndMetadata).put("thumbnailUrl", meta.thumbnailUrl)
                 .put("title", meta.title).put("uploader", meta.uploader)
                 .put("concurrentFragments", meta.concurrentFragments)
+                .put("embedChapters", meta.embedChapters)
                 .apply {
+                    if (meta.clipStartSec != null) put("clipStartSec", meta.clipStartSec)
+                    if (meta.clipEndSec != null) put("clipEndSec", meta.clipEndSec)
+                    if (meta.chapters.isNotEmpty()) {
+                        put(
+                            "chapters",
+                            JSONArray().apply {
+                                meta.chapters.forEach { ch ->
+                                    put(
+                                        JSONObject()
+                                            .put("title", ch.title)
+                                            .put("startMs", ch.startMs)
+                                            .put("endMs", ch.endMs),
+                                    )
+                                }
+                            },
+                        )
+                    }
                     if (!meta.isPrivate && meta.headers.isNotEmpty()) {
                         put("headers", encodeHeaders(meta.headers, includeCookie = false))
                     }
@@ -418,6 +436,18 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 val obj = subsArr.optJSONObject(i) ?: continue
                 subs.add(decodeSubtitle(obj))
             }
+            val chaptersArr = root.optJSONArray("chapters") ?: JSONArray()
+            val chapters = ArrayList<UhChapterItem>(chaptersArr.length())
+            for (i in 0 until chaptersArr.length()) {
+                val cObj = chaptersArr.optJSONObject(i) ?: continue
+                chapters.add(
+                    UhChapterItem(
+                        title = cObj.optString("title", "Chapter ${i + 1}"),
+                        startMs = cObj.optLong("startMs", 0L).coerceAtLeast(0L),
+                        endMs = cObj.optLong("endMs", 0L).coerceAtLeast(0L),
+                    ),
+                )
+            }
             UhExtractorTaskMeta(
                 pageUrl = pageUrl,
                 videoFormat = decodeFormat(videoObj),
@@ -432,6 +462,10 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 title = root.optString("title", ""),
                 uploader = root.optString("uploader", ""),
                 concurrentFragments = root.optInt("concurrentFragments", 4).coerceIn(1, 8),
+                chapters = chapters,
+                embedChapters = root.optBoolean("embedChapters", true),
+                clipStartSec = if (root.has("clipStartSec")) root.optLong("clipStartSec", 0L).coerceAtLeast(0L) else null,
+                clipEndSec = if (root.has("clipEndSec")) root.optLong("clipEndSec", 0L).coerceAtLeast(0L) else null,
             )
         }.getOrNull()
     }
@@ -521,6 +555,7 @@ internal object UhMediaProbeCacheAndCheckpoints {
         .put("ext", a.ext).put("mime", a.mime).put("bitrateBps", a.bitrateBps)
         .put("sizeBytes", a.sizeBytes).put("isEstimatedSize", a.isEstimatedSize)
         .put("isDefault", a.isDefault).put("sourceEngine", a.sourceEngine)
+        .put("codec", a.codec).put("role", a.role).put("sampleRateHz", a.sampleRateHz)
         .put("httpHeaders", encodeHeaders(a.httpHeaders, includeCookie = false))
 
     private fun decodeAudio(obj: JSONObject): UhExtractedAudioTrack = UhExtractedAudioTrack(
@@ -530,6 +565,9 @@ internal object UhMediaProbeCacheAndCheckpoints {
         bitrateBps = obj.optLong("bitrateBps", 0L), sizeBytes = obj.optLong("sizeBytes", 0L),
         isEstimatedSize = obj.optBoolean("isEstimatedSize", false), isDefault = obj.optBoolean("isDefault", false),
         sourceEngine = obj.optString("sourceEngine", "alpha"),
+        codec = obj.optString("codec", ""),
+        role = obj.optString("role", ""),
+        sampleRateHz = obj.optInt("sampleRateHz", 0),
         httpHeaders = decodeHeaders(obj.optJSONObject("httpHeaders")),
     )
 

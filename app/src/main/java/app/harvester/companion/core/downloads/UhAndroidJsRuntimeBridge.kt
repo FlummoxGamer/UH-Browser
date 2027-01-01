@@ -11,6 +11,7 @@ import app.harvester.companion.UHLog
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -37,6 +38,7 @@ internal object UhAndroidJsRuntimeBridge {
     @Volatile
     private var pageReady = false
 
+    private val prewarmStarted = AtomicBoolean(false)
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val evalLock = Any()
 
@@ -44,6 +46,14 @@ internal object UhAndroidJsRuntimeBridge {
         if (appContext == null) {
             appContext = context.applicationContext
         }
+    }
+
+    fun prewarmAsync(context: Context) {
+        init(context)
+        if (!prewarmStarted.compareAndSet(false, true)) return
+        val ctx = appContext ?: return
+        if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(ctx).isNotBlank()) return
+        ensureWebViewReady(ctx)
     }
 
     fun testQuickJsBinary(path: String): Boolean {
