@@ -7,15 +7,15 @@ description: Enforces clean, token-efficient modular Kotlin/Compose architecture
 
 This repository stays well under workspace file limits while remaining modular, readable, and token-efficient. Every new feature or refactor must follow these rules strictly.
 
-## 1. The 1–3 Files Per Feature Rule
-- Target **200–500 lines per Kotlin file** (hard split threshold: **> 550 lines**).
-- **Never spam tiny single-class files** (e.g., separate 20-line files for `Action`, `State`, `Models`, `Dialog`, `Helper`, `Mapper`).
+## 1. Cohesion-First 1–3 Files Per Feature Rule
+- Prioritize **repo file-count longevity** (stay comfortably below the 1,000-file AI workspace limit) over arbitrary small-line caps.
+- **Never spam tiny single-class files** (e.g., separate 20–150 line files for `Action`, `State`, `Models`, `Dialog`, `Helper`, `Mapper`).
 - Organize each feature into **1 to 3 cohesive same-package files**:
   1. `FeatureModelsAndStore.kt` — data models, sealed actions, state, reducer/prefs/Room DAO.
   2. `FeatureController.kt` — business logic, engine/bridge/network coordination, background IO.
-  3. `FeatureUi.kt` — Compose screen, rows, and dialogs (split `FeatureDialogs.kt` only if UI exceeds ~500 lines).
-- **Anti-fragmentation gate**: Before creating any new `.kt` file under ~120 lines, check if a closely related sibling in the **same package** is under ~420 lines and add a new clearly delimited section there instead.
-- **Anti-god-file gate**: Never dump unrelated responsibilities into one file or let a file exceed ~550 lines.
+  3. `FeatureUi.kt` — Compose screen, rows, and dialogs (split `FeatureDialogs.kt` only if UI exceeds ~1,200–1,400 lines or mixes separate screens).
+- **Anti-fragmentation gate**: Before creating any new `.kt` file, check if a closely related sibling in the **same package** can hold a new clearly delimited `// --- Section: ... ---` block instead. A well-structured **600–1,200+ line** cohesive file is preferred over creating extra files.
+- **Clean boundaries**: Split a file only when it begins mixing genuinely unrelated domains or grows unwieldy (~1,400–1,500+ lines).
 
 ## 2. Token-Efficient Section Headers
 Whenever a file holds more than one top-level component, separate sections with standardized single-line markers:

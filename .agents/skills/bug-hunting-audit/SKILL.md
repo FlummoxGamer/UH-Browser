@@ -5,10 +5,11 @@ description: Proactive multi-pass static bug-hunting and regression audit across
 
 # Proactive Bug-Hunting & Static Regression Audit
 
-Use this 5-pass audit automatically on every code batch, after major refactors/merges, and before releases to catch silent bugs, compile breaks, leaks, and runtime crashes alongside out-of-tree `/tmp/uh-*` Kotlin compile verification.
+Use this 5-pass audit automatically on every code batch, after major refactors/merges, and before releases to catch silent bugs, compile breaks, leaks, and runtime crashes alongside `compile_applet` verification.
 
 ## Pass 1 — Kotlin Compile & Type-Safety Traps
 - **Expression-form LUB trap**: Grep for `return try` / `return if` / `return when` containing `while`/`for` loops (loops evaluate to `Unit`, causing `LUB(Unit, T) = Any`).
+- **Triple-quoted raw string `$` trap**: `\` does not escape `$` inside `"""..."""`. Grep for `"""[^"]*\\\$[A-Za-z_]` (replace with `\${'$'}Identifier` or a normal escaped string).
 - **Import & symbol integrity**: Check for unresolved imports, duplicate imports, import simple-name collisions, unused `import app.harvester.companion.R`, or missing `UhIconId` / `uhIconPainter` imports.
 - **Resource & Manifest sync**: Verify every remaining `R.drawable.*`, `@drawable/*`, `@style/*`, and every `android:name` class in `AndroidManifest.xml` exists (keep XML files strictly limited to Android OS requirements).
 - **Exhaustive `when` & nullability**: Audit modified sealed classes/enums and nullable chains (`!!` usage on runtime/tab/context state).

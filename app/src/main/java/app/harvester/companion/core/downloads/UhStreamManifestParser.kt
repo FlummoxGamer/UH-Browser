@@ -514,11 +514,11 @@ internal object UhStreamManifestParser {
 
     private fun substituteDashVars(tpl: String, repId: String, bandwidth: Long, number: Long, time: Long): String {
         var out = tpl.replace("\$RepresentationID\$", repId).replace("\$Bandwidth\$", bandwidth.toString())
-        out = Regex("""\$Number(%0(\d+)d)?\$""").replace(out) { m ->
+        out = Regex("""\${'$'}Number(%0(\d+)d)?\${'$'}""").replace(out) { m ->
             val w = m.groupValues.getOrNull(2)?.toIntOrNull()
             if (w != null && w > 0) String.format(Locale.US, "%0${w}d", number) else number.toString()
         }
-        out = Regex("""\$Time(%0(\d+)d)?\$""").replace(out) { m ->
+        out = Regex("""\${'$'}Time(%0(\d+)d)?\${'$'}""").replace(out) { m ->
             val w = m.groupValues.getOrNull(2)?.toIntOrNull()
             if (w != null && w > 0) String.format(Locale.US, "%0${w}d", time) else time.toString()
         }

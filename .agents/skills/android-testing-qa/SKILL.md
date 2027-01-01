@@ -5,7 +5,7 @@ description: Structured Android, Kotlin, Jetpack Compose, and offline/edge-case 
 
 # Android Testing & QA Playbook
 
-Apply rigorous, evidence-based testing and QA automatically to EVERY feature and fix batch without waiting to be asked. Pair pure testable code design with comprehensive static QA checks, out-of-tree `/tmp/uh-*` Kotlin compile verification (never local `:app:assemble*` APK packaging), and clear on-device smoke-test flows.
+Apply rigorous, evidence-based testing and QA automatically to EVERY feature and fix batch without waiting to be asked. Pair pure testable code design with comprehensive static QA checks, `compile_applet` compile verification (never local `:app:assemble*` APK packaging), and clear on-device smoke-test flows.
 
 ## 1. Testable Architecture Rules (TDD-Friendly)
 - **Keep logic pure and decoupled from Android Views/Context**: Extract URL parsing, rule matching, reducers, formatters, and state transitions into pure Kotlin functions/classes so they are trivial to unit-test with JVM JUnit + `kotlinx.coroutines.test.runTest`.
@@ -25,6 +25,6 @@ Before calling any feature complete, trace code paths against all 8 real-world c
 
 ## 3. Sandbox Verification Protocol (Automatic on Every Batch)
 1. Trace every caller and state branch from UI tap → ViewModel/Store → IO/Engine → UI update.
-2. Run fast CI-parity static checks on every modified Kotlin, XML, and JS (`node --check`) file, plus `CancellationException`, `!isPrivate`, `proguard-rules.pro`, and `<= 550L` file-cap audits (see `docs/WORKING_NOTES.md`).
-3. Do NOT run `./gradlew` inside the AI Studio sandbox (15m `RPC::DEADLINE_EXCEEDED` timeout + `isAiStudioAndroid` flavor omission); leave full Kotlin/APK compilation to GitHub Actions CI. Only run out-of-tree `/tmp/uh-*` `:app:compileDevDebugKotlin` on full local workstations/CI runners.
+2. Run fast static checks on every modified Kotlin, XML, and JS (`node --check`) file, plus `"""...\$Identifier"""` raw-string, `CancellationException`, `!isPrivate`, and `proguard-rules.pro` audits (see `docs/WORKING_NOTES.md`).
+3. Run **`compile_applet`** to verify compilation succeeds cleanly (do NOT run manual `./gradlew` via `run_command` or `:app:assemble*`; leave Release APK/AAB packaging to GitHub Actions CI).
 4. Fix every confirmed issue before finishing and report fresh post-fix verification results concisely.

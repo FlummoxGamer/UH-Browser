@@ -39,25 +39,23 @@ android {
     // 3. Build Environment Guardrail (DO NOT VIOLATE):
     //    - NEVER run APK packaging (:app:assemble* / :app:bundle*) locally inside the editor sandbox;
     //      leave APK packaging exclusively to GitHub Actions (.github/workflows/build.yml).
-    //    - Out-of-tree Kotlin compile checks (:app:compileDevDebugKotlin) may run ONLY when caches
-    //      and build outputs are redirected strictly to /tmp/uh-* with zero files written to the repo.
-    //    - NEVER create or leave behind local build artifacts (debug.keystore, debug.keystore.base64,
-    //      .gradle/, .kotlin/, build/, .env, package.json, or local keystore fallbacks in Gradle scripts).
+    //    - ALWAYS verify Kotlin compilation using `compile_applet` (never manual `./gradlew` via
+    //      run_command in the AI Studio sandbox, which ignores flavors and hits RPC timeouts).
+    //    - NEVER create or leave behind local build artifacts or local keystore fallbacks in Gradle scripts.
     // 4. Compact Modular Architecture & File-Budget Guardrail (MANDATORY — see SKILLS.md):
-    //    - NEVER create god files (> 550 lines) AND NEVER spam tiny single-class files per feature.
-    //    - Default budget per new feature: 1–3 cohesive Kotlin files (Screen, State/Controller,
-    //      optional Components), targeting 200–500 lines each with `// --- Section: ... ---` headers
-    //      for token-efficient navigation.
+    //    - Protect the 1,000-file workspace cap: keep 1–3 cohesive files per feature rather than
+    //      splitting prematurely at an arbitrary 550-line ceiling (600–1,200+ line cohesive files with
+    //      `// --- Section: ... ---` headers are preferred over micro-file fragmentation).
+    //    - Split a file only when it mixes unrelated domains or grows unwieldy (~1,400–1,500+ lines).
     //    - Add ALL new UI, notification, and PiP icons to theme/UhIcons.kt (`UhIconId` +
     //      `uhIconPainter(...)` / `UhSystemIconHelper`) instead of XML drawables; keep XML files
     //      strictly limited to Android OS requirements (Manifest, Launcher, Splash, FileProvider, Themes).
     // 5. Mandatory Automatic Skills & Pre-Finish QA Gate (DO NOT SKIP — see SKILLS.md):
-    //    - ALWAYS read /SKILLS.md first and open the matching domain SKILL.md files before editing.
+    //    - ALWAYS read /SKILLS.md and docs/WORKING_NOTES.md first and open domain SKILL.md files before editing.
     //    - ALWAYS reserve a final "Run QA, review, and release skill gate" step so compaction never skips it.
     //    - AUTOMATICALLY run bug-hunting-audit, android-testing-qa, kotlin-control-flow,
     //      android-review-checklist, release-regression-guard, and verification-before-completion
-    //      plus fresh JS/XML + out-of-tree /tmp/uh-* Kotlin compile verification on EVERY batch
-    //      without waiting for the user to ask.
+    //      plus fresh JS/XML checks and `compile_applet` on EVERY batch without waiting to be asked.
     versionCode = 292
     versionName = "3.1.21"
 
