@@ -124,6 +124,24 @@ object UhMediaStreamDownloader {
         return entry.finalUrl to entry.body
     }
 
+    fun parseHlsMasterPlaylistText(
+        masterUrl: String,
+        playlistText: String,
+        referer: String = "",
+        headers: Map<String, String> = emptyMap(),
+        durationSec: Long = 0L,
+    ): List<UhStreamQualityVariant> =
+        UhStreamManifestParser.parseHlsMasterPlaylistText(masterUrl, playlistText, referer, headers, durationSec)
+
+    fun parseDashManifestText(
+        manifestUrl: String,
+        mpdXml: String,
+        referer: String = "",
+        headers: Map<String, String> = emptyMap(),
+        durationSec: Long = 0L,
+    ): List<UhStreamQualityVariant> =
+        UhStreamManifestParser.parseDashManifestText(manifestUrl, mpdXml, referer, headers, durationSec)
+
     fun recordCapturedHeaders(url: String, headers: Map<String, String>) {
         if (url.isBlank() || headers.isEmpty()) return
         if (capturedHeadersCache.size >= MAX_CACHE_ENTRIES * 2) capturedHeadersCache.clear()
@@ -389,6 +407,7 @@ object UhMediaStreamDownloader {
                     sourceEngine = ENGINE_TIER_STREAM,
                     httpHeaders = v.headers,
                     nativeVariant = v,
+                    isSegmentedStream = v.kind == "hls" || v.kind == "dash",
                 )
             }
 

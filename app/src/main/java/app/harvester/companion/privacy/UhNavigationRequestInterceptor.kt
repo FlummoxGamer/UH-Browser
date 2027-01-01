@@ -138,6 +138,7 @@ internal class UhNavigationRequestInterceptor(
         val codeTag: String,
         val title: String,
         val body: String,
+        val recommendation: String,
         val showOsDnsButton: Boolean,
         val showHttpButton: Boolean,
     )
@@ -149,7 +150,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_UNKNOWN_HOST -> ErrorPresentation(
                 codeTag = "DNS_PROBE_FINISHED_NXDOMAIN",
                 title = "We couldn't find $host",
-                body = "The domain name could not be resolved right now. The site may be down, mistyped, or unreachable on the active DNS resolver.",
+                body = "The domain name could not be resolved. The site may be down, mistyped, or unreachable on the current DNS resolver.",
+                recommendation = "Check the spelling of the web address or switch to system OS DNS if your encrypted resolver cannot find this host.",
                 showOsDnsButton = dohActive,
                 showHttpButton = false,
             )
@@ -158,7 +160,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_OFFLINE -> ErrorPresentation(
                 codeTag = "ERR_INTERNET_DISCONNECTED",
                 title = "No internet connection",
-                body = "Check your Wi-Fi or mobile data connection, then reload this page.",
+                body = "Your device is not connected to the internet right now.",
+                recommendation = "Check your Wi-Fi or mobile data settings and ensure airplane mode is turned off, then reload.",
                 showOsDnsButton = false,
                 showHttpButton = false,
             )
@@ -166,7 +169,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_NET_TIMEOUT -> ErrorPresentation(
                 codeTag = "ERR_CONNECTION_TIMED_OUT",
                 title = "$host took too long to respond",
-                body = "The server didn't reply in time. It may be overloaded, temporarily offline, or blocked on this network.",
+                body = "The server didn't reply in time. It may be experiencing high traffic, undergoing maintenance, or blocked on this network.",
+                recommendation = "Wait a moment and try again, or continue over standard HTTP if available.",
                 showOsDnsButton = dohActive,
                 showHttpButton = isHttps,
             )
@@ -178,7 +182,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_LOCAL_NETWORK_ACCESS_DENIED -> ErrorPresentation(
                 codeTag = "ERR_CONNECTION_FAILED",
                 title = "Unable to connect to $host",
-                body = "The remote server closed or refused the connection unexpectedly.",
+                body = "The remote server actively refused or abruptly closed the connection.",
+                recommendation = "Check your network firewall or proxy settings, or reload the page.",
                 showOsDnsButton = dohActive,
                 showHttpButton = isHttps,
             )
@@ -186,7 +191,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_HTTPS_ONLY -> ErrorPresentation(
                 codeTag = "ERR_HTTPS_ONLY_REQUIRED",
                 title = "Secure HTTPS connection unavailable",
-                body = "$host did not respond over an encrypted HTTPS connection. You can retry or continue with standard HTTP for this site.",
+                body = "$host does not support an encrypted HTTPS connection.",
+                recommendation = "You can retry over encrypted HTTPS or proceed with standard HTTP for this site.",
                 showOsDnsButton = false,
                 showHttpButton = isHttps,
             )
@@ -196,7 +202,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_BAD_HSTS_CERT -> ErrorPresentation(
                 codeTag = "ERR_CERT_AUTHORITY_INVALID",
                 title = "Your connection to $host is not private",
-                body = "The site's security certificate could not be verified. Attackers or network proxies may be intercepting this request.",
+                body = "The site's security certificate could not be verified. A network intermediary or misconfigured server may be intercepting data.",
+                recommendation = "Do not enter sensitive information or passwords on this site until its certificate is validated.",
                 showOsDnsButton = false,
                 showHttpButton = false,
             )
@@ -204,7 +211,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_REDIRECT_LOOP -> ErrorPresentation(
                 codeTag = "ERR_TOO_MANY_REDIRECTS",
                 title = "$host redirected you too many times",
-                body = "This page is stuck in a redirect loop. Clearing site data or retrying may resolve it.",
+                body = "This page is trapped in a redirect loop and could not complete loading.",
+                recommendation = "Clearing site cookies or cache for this domain often resolves redirect loops.",
                 showOsDnsButton = false,
                 showHttpButton = false,
             )
@@ -215,7 +223,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_SAFEBROWSING_HARMFUL_URI -> ErrorPresentation(
                 codeTag = "ERR_SAFE_BROWSING_BLOCKED",
                 title = "Blocked dangerous site",
-                body = "$host has been flagged for phishing, malware, or deceptive software. Navigation was stopped to protect your device.",
+                body = "$host is identified as harmful, deceptive, or infected with malware.",
+                recommendation = "Navigation was stopped to protect your personal data and device security.",
                 showOsDnsButton = false,
                 showHttpButton = false,
             )
@@ -224,7 +233,8 @@ internal class UhNavigationRequestInterceptor(
             ErrorType.ERROR_PROXY_CONNECTION_REFUSED -> ErrorPresentation(
                 codeTag = "ERR_PROXY_CONNECTION_FAILED",
                 title = "Proxy connection failed",
-                body = "Unable to reach the configured proxy or encrypted resolver while loading $host.",
+                body = "Unable to establish contact with the configured proxy server or encrypted DNS resolver.",
+                recommendation = "Verify your proxy or resolver settings, or switch to your default system DNS.",
                 showOsDnsButton = dohActive,
                 showHttpButton = false,
             )
@@ -232,7 +242,8 @@ internal class UhNavigationRequestInterceptor(
             else -> ErrorPresentation(
                 codeTag = errorType.name,
                 title = "This site can't be reached",
-                body = "An unexpected network error prevented $host from loading.",
+                body = "An unexpected network error occurred while loading $host.",
+                recommendation = "Try reloading the page, or check your internet connection.",
                 showOsDnsButton = dohActive,
                 showHttpButton = isHttps,
             )
@@ -247,38 +258,52 @@ internal class UhNavigationRequestInterceptor(
         isAmoled: Boolean,
     ): String {
         val info = describeError(errorType, host, targetUrl)
+        val dohConfig = UhDohConfig.resolve(appCtx)
+        val dohActive = dohConfig.provider != DohProvider.OFF
+        val isHttps = targetUrl.startsWith("https://", ignoreCase = true)
+
         val bg = when {
             isAmoled -> "#000000"
-            isDark -> "#121316"
-            else -> "#F7F8FA"
+            isDark -> "#111215"
+            else -> "#F8F9FA"
         }
         val card = when {
-            isAmoled -> "#0C0D10"
-            isDark -> "#1C1E24"
+            isAmoled -> "#0B0C0E"
+            isDark -> "#1A1D24"
             else -> "#FFFFFF"
         }
         val border = when {
-            isAmoled -> "#24262E"
-            isDark -> "#2B2F3A"
-            else -> "#E2E5EC"
+            isAmoled -> "#22252E"
+            isDark -> "#2A2E3B"
+            else -> "#E2E8F0"
         }
-        val fg = if (isDark || isAmoled) "#F2F4F8" else "#16181D"
-        val muted = if (isDark || isAmoled) "#9AA1B2" else "#5B6270"
-        val primaryBg = if (isDark || isAmoled) "#F2F4F8" else "#16181D"
-        val primaryFg = if (isDark || isAmoled) "#111215" else "#FFFFFF"
-        val secBg = if (isDark || isAmoled) "#252933" else "#ECEEF3"
+        val fg = if (isDark || isAmoled) "#F8FAFC" else "#0F172A"
+        val muted = if (isDark || isAmoled) "#94A3B8" else "#64748B"
+        val primaryBg = if (isDark || isAmoled) "#3B82F6" else "#2563EB"
+        val primaryFg = "#FFFFFF"
+        val secBg = if (isDark || isAmoled) "#242834" else "#EDF2F7"
+        val secFg = if (isDark || isAmoled) "#E2E8F0" else "#1E293B"
+        val warningAccent = if (isDark || isAmoled) "#F59E0B" else "#D97706"
+        val boxBg = if (isDark || isAmoled) "#14171E" else "#F1F5F9"
 
         val safeTitle = TextUtils.htmlEncode(info.title)
         val safeBody = TextUtils.htmlEncode(info.body)
+        val safeRec = TextUtils.htmlEncode(info.recommendation)
         val safeTag = TextUtils.htmlEncode(info.codeTag)
+        val safeErrorType = TextUtils.htmlEncode(errorType.name)
+        val safeHost = TextUtils.htmlEncode(host)
         val displayUrl = if (targetUrl.length > MAX_DISPLAY_URL_CHARS) {
             targetUrl.take(MAX_DISPLAY_URL_CHARS) + "..."
         } else {
             targetUrl
         }
         val safeUrlText = TextUtils.htmlEncode(displayUrl)
-        val encTarget = Uri.encode(targetUrl)
+        val safeProtocol = if (isHttps) "HTTPS (Encrypted)" else "HTTP (Cleartext)"
+        val safeDnsMode = if (dohActive) "Encrypted DNS (${dohConfig.provider.name})" else "System OS DNS"
+        val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val safeTimestamp = TextUtils.htmlEncode(nowIso)
 
+        val encTarget = Uri.encode(targetUrl)
         val retryHref = "$ACTION_SCHEME://$ACTION_HOST?op=retry&url=$encTarget"
         val osDnsHref = "$ACTION_SCHEME://$ACTION_HOST?op=osdns&url=$encTarget"
         val httpHref = "$ACTION_SCHEME://$ACTION_HOST?op=http&url=$encTarget"
@@ -303,14 +328,14 @@ internal class UhNavigationRequestInterceptor(
               <title>$safeTitle</title>
               <style>
                 :root { color-scheme: ${if (isDark || isAmoled) "dark" else "light"}; }
-                * { box-sizing: border-box; }
+                * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
                 html, body {
                   margin: 0;
                   padding: 0;
                   min-height: 100%;
                   background: $bg;
                   color: $fg;
-                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
                   -webkit-font-smoothing: antialiased;
                 }
                 .wrap {
@@ -318,98 +343,213 @@ internal class UhNavigationRequestInterceptor(
                   display: flex;
                   align-items: center;
                   justify-content: center;
-                  padding: 24px 18px;
+                  padding: 24px 16px;
                 }
                 .card {
                   width: 100%;
-                  max-width: 440px;
+                  max-width: 480px;
                   background: $card;
                   border: 1px solid $border;
-                  border-radius: 20px;
-                  padding: 26px 22px;
+                  border-radius: 24px;
+                  padding: 28px 24px;
+                  box-shadow: ${if (isDark || isAmoled) "none" else "0 10px 25px -5px rgba(0,0,0,0.06), 0 8px 10px -6px rgba(0,0,0,0.04)"};
+                }
+                .header-row {
+                  display: flex;
+                  align-items: center;
+                  gap: 12px;
+                  margin-bottom: 18px;
+                }
+                .icon-badge {
+                  width: 40px;
+                  height: 40px;
+                  border-radius: 12px;
+                  background: $secBg;
+                  display: flex;
+                  align-items: center;
+                  justify-content: center;
+                  flex-shrink: 0;
+                  color: $warningAccent;
+                }
+                .icon-badge svg {
+                  width: 22px;
+                  height: 22px;
+                  fill: currentColor;
                 }
                 .badge {
                   display: inline-flex;
                   align-items: center;
-                  gap: 8px;
                   font-size: 11px;
                   font-weight: 700;
-                  letter-spacing: 0.04em;
+                  letter-spacing: 0.05em;
                   color: $muted;
                   background: $secBg;
                   border-radius: 999px;
-                  padding: 6px 11px;
-                  margin-bottom: 16px;
-                  word-break: break-word;
+                  padding: 5px 12px;
+                  word-break: break-all;
                 }
                 h1 {
                   margin: 0 0 10px 0;
-                  font-size: 21px;
-                  line-height: 1.28;
+                  font-size: 22px;
+                  line-height: 1.3;
                   font-weight: 700;
                   word-break: break-word;
                 }
-                p {
-                  margin: 0 0 14px 0;
+                p.body-text {
+                  margin: 0 0 12px 0;
                   font-size: 14px;
                   line-height: 1.55;
                   color: $muted;
                 }
+                .rec-box {
+                  background: $boxBg;
+                  border-left: 3px solid $warningAccent;
+                  border-radius: 0 8px 8px 0;
+                  padding: 10px 14px;
+                  font-size: 13px;
+                  line-height: 1.45;
+                  color: $fg;
+                  margin-bottom: 16px;
+                }
                 .url-box {
                   background: $secBg;
                   border-radius: 10px;
-                  padding: 9px 12px;
+                  padding: 8px 12px;
                   font-size: 12px;
+                  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
                   line-height: 1.4;
                   color: $muted;
                   word-break: break-all;
-                  margin-bottom: 20px;
+                  margin-bottom: 22px;
                 }
                 .actions {
                   display: flex;
                   flex-wrap: wrap;
                   gap: 10px;
+                  margin-bottom: 20px;
                 }
                 .btn {
                   display: inline-flex;
                   align-items: center;
                   justify-content: center;
-                  min-height: 44px;
+                  min-height: 48px;
                   padding: 0 18px;
-                  border-radius: 12px;
+                  border-radius: 14px;
                   font-size: 14px;
                   font-weight: 600;
                   text-decoration: none;
-                  -webkit-tap-highlight-color: transparent;
+                  cursor: pointer;
+                  transition: opacity 0.15s ease;
+                }
+                .btn:active {
+                  opacity: 0.85;
                 }
                 .btn-primary {
                   background: $primaryBg;
                   color: $primaryFg;
-                  flex: 1 1 140px;
+                  flex: 1 1 130px;
                 }
                 .btn-sec {
                   background: $secBg;
-                  color: $fg;
-                  flex: 1 1 140px;
+                  color: $secFg;
+                  flex: 1 1 130px;
                 }
                 .btn-ghost {
                   background: transparent;
                   border: 1px solid $border;
                   color: $muted;
+                  flex: 0 0 auto;
+                }
+                .diag-details {
+                  border-top: 1px solid $border;
+                  padding-top: 14px;
+                  margin-top: 10px;
+                }
+                .diag-summary {
+                  font-size: 13px;
+                  font-weight: 600;
+                  color: $muted;
+                  cursor: pointer;
+                  display: flex;
+                  align-items: center;
+                  justify-content: space-between;
+                  user-select: none;
+                  outline: none;
+                  list-style: none;
+                }
+                .diag-summary::-webkit-details-marker {
+                  display: none;
+                }
+                .diag-chevron {
+                  font-size: 10px;
+                  transition: transform 0.2s ease;
+                }
+                .diag-details[open] .diag-chevron {
+                  transform: rotate(180deg);
+                }
+                .diag-content {
+                  margin-top: 12px;
+                  background: $boxBg;
+                  border-radius: 12px;
+                  padding: 10px 14px;
+                  font-size: 12px;
+                  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+                }
+                .diag-row {
+                  display: flex;
+                  flex-direction: column;
+                  padding: 6px 0;
+                  border-bottom: 1px dashed $border;
+                }
+                .diag-row:last-child {
+                  border-bottom: none;
+                }
+                .diag-label {
+                  font-size: 11px;
+                  font-weight: 600;
+                  color: $muted;
+                  text-transform: uppercase;
+                  letter-spacing: 0.04em;
+                  margin-bottom: 2px;
+                }
+                .diag-val {
+                  color: $fg;
+                  word-break: break-all;
                 }
               </style>
             </head>
             <body>
               <main class="wrap">
                 <section class="card" role="alert">
-                  <div class="badge">$safeTag</div>
+                  <div class="header-row">
+                    <div class="icon-badge">
+                      <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
+                    </div>
+                    <div class="badge">$safeTag</div>
+                  </div>
                   <h1>$safeTitle</h1>
-                  <p>$safeBody</p>
+                  <p class="body-text">$safeBody</p>
+                  <div class="rec-box">$safeRec</div>
                   <div class="url-box">$safeUrlText</div>
                   <div class="actions">
                     <a class="btn btn-primary" href="$retryHref">Try Again</a>
                     $extraButtons
                   </div>
+                  <details class="diag-details">
+                    <summary class="diag-summary">
+                      <span>Technical Details</span>
+                      <span class="diag-chevron">▼</span>
+                    </summary>
+                    <div class="diag-content">
+                      <div class="diag-row"><span class="diag-label">Error Code</span><span class="diag-val">$safeTag</span></div>
+                      <div class="diag-row"><span class="diag-label">Error Type</span><span class="diag-val">$safeErrorType</span></div>
+                      <div class="diag-row"><span class="diag-label">Target Host</span><span class="diag-val">$safeHost</span></div>
+                      <div class="diag-row"><span class="diag-label">Full Target URL</span><span class="diag-val">$safeUrlText</span></div>
+                      <div class="diag-row"><span class="diag-label">Protocol Security</span><span class="diag-val">$safeProtocol</span></div>
+                      <div class="diag-row"><span class="diag-label">DNS Mode</span><span class="diag-val">$safeDnsMode</span></div>
+                      <div class="diag-row"><span class="diag-label">Incident Timestamp</span><span class="diag-val">$safeTimestamp</span></div>
+                    </div>
+                  </details>
                 </section>
               </main>
             </body>

@@ -64,12 +64,30 @@
         return String(raw || "").trim().toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
     }
 
+    let hasSentActiveMediaState = false;
+
     function findChildIframeBySource(win) {
         if (!win) return null;
         try {
-            const frames = document.querySelectorAll("iframe");
-            for (let i = 0; i < frames.length; i++) {
-                if (frames[i] && frames[i].contentWindow === win) return frames[i];
+            const stack = [document];
+            const seen = new Set();
+            let depth = 0;
+            while (stack.length > 0 && depth < 120) {
+                depth++;
+                const root = stack.pop();
+                if (!root || !root.querySelectorAll) continue;
+                const frames = root.querySelectorAll("iframe");
+                for (let i = 0; i < frames.length; i++) {
+                    if (frames[i] && frames[i].contentWindow === win) return frames[i];
+                }
+                const all = root.querySelectorAll("*");
+                for (let i = 0; i < all.length && stack.length < 48; i++) {
+                    const sr = all[i] && all[i].shadowRoot;
+                    if (sr && !seen.has(sr)) {
+                        seen.add(sr);
+                        stack.push(sr);
+                    }
+                }
             }
         } catch (_e) {}
         return null;
@@ -127,7 +145,8 @@
             }
             // Cross-origin ancestor fallback via cached top-normalized iframe bounds
             const now = Date.now();
-            if (!cachedTopFrameBox || (now - lastAskedTopBoxAt) > 1500) {
+            const askCooldownMs = cachedTopFrameBox ? 1500 : 350;
+            if (!cachedTopFrameBox || (now - lastAskedTopBoxAt) > askCooldownMs) {
                 lastAskedTopBoxAt = now;
                 try { window.parent.postMessage({ __uhAskTopBox: true }, "*"); } catch (_e) {}
             }
@@ -1125,6 +1144,7 @@
         const now = Date.now();
         if ((now - lastSentInactiveAt) < 120) return;
         lastSentInactiveAt = now;
+        hasSentActiveMediaState = false;
         audioOnlyMode = false;
         clearAudioOnlyDomMarkers();
         stopMediaAliveTimer();
@@ -1153,8 +1173,13 @@
     window.addEventListener("popstate", onPassiveNav, { passive: true });
     window.addEventListener("hashchange", onPassiveNav, { passive: true });
     window.addEventListener("pagehide", () => {
+        const shouldNotify = Boolean(activeMediaEl || hasSentActiveMediaState);
         activeMediaEl = null;
-        emitInactiveMediaState();
+        if (shouldNotify) {
+            emitInactiveMediaState();
+        } else {
+            stopMediaAliveTimer();
+        }
     }, { passive: true });
 
     function reportMediaStateNow() {
@@ -1187,12 +1212,19 @@
         const rate = isFinite(el.playbackRate) && el.playbackRate > 0 ? el.playbackRate : 1;
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
         const vRect = isVideo ? readNormalizedVideoRect(el) : null;
+        let hasVisibleVideoBox = false;
+        if (isVideo) {
+            try {
+                const vr = el.getBoundingClientRect();
+                hasVisibleVideoBox = Boolean(vr && vr.width >= 80 && vr.height >= 48);
+            } catch (_e) {}
+        }
         const videoReady = Boolean(
             isVideo &&
             el.isConnected &&
             !el.error &&
             ((el.videoWidth || 0) > 0 || el.readyState >= 1 || !el.paused) &&
-            (vRect !== null || isFs || pipActive)
+            (vRect !== null || isFs || pipActive || (window !== window.top && hasVisibleVideoBox))
         );
         const isPlaying = !el.paused && !el.ended;
         const isBuffering = Boolean(!el.ended && !el.paused && el.readyState < 3 && !el.error);
@@ -1201,6 +1233,7 @@
             startedMediaSet.add(el);
         }
         const hasStarted = startedMediaSet.has(el) || isPlaying;
+        hasSentActiveMediaState = true;
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             active: true,

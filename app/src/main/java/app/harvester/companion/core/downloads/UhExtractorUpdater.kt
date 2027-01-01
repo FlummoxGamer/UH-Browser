@@ -71,12 +71,15 @@ internal object UhExtractorUpdater {
             .build()
     }
 
-    private fun solverStatusLabel(appCtx: Context): String =
-        if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank()) {
-            "Native QuickJS ready"
-        } else {
-            "WebView JS solver"
+    private fun solverStatusLabel(appCtx: Context): String {
+        val (kind, path) = UhMediaExtractorParsers.discoverJsRuntimeBinary(appCtx)
+        return when {
+            kind == "deno" && path.isNotBlank() -> "Deno JS solver ready"
+            kind == "quickjs" && path.isNotBlank() -> "Native QuickJS ready"
+            UhAndroidJsRuntimeBridge.isNativeQuickJsReady(appCtx) -> "Native QuickJS-ng ready"
+            else -> "WebView JS fallback"
         }
+    }
 
     fun initState(context: Context) {
         val appCtx = context.applicationContext

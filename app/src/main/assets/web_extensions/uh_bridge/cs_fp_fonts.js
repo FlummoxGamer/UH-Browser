@@ -163,7 +163,8 @@
                 typeof win.CanvasRenderingContext2D.prototype.measureText === "function") {
                 const origMeasureText = win.CanvasRenderingContext2D.prototype.measureText;
                 win.CanvasRenderingContext2D.prototype.measureText = cloak(function measureText(text) {
-                    if (fpState.disabled) return origMeasureText.apply(this, arguments);
+                    const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                    if (fpState.disabled || isSearchHost) return origMeasureText.apply(this, arguments);
                     let rawFont = "";
                     let replaced = false;
                     try {
@@ -209,7 +210,8 @@
                 const origSvgLen = win.SVGTextContentElement.prototype.getComputedTextLength;
                 win.SVGTextContentElement.prototype.getComputedTextLength = cloak(function getComputedTextLength() {
                     const len = origSvgLen.apply(this, arguments);
-                    if (!fpState.disabled && typeof len === "number" && len > 0) {
+                    const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                    if (!fpState.disabled && !isSearchHost && typeof len === "number" && len > 0) {
                         const j = (((fnv1a(`${fpState.seed}:svg:${(this.textContent || "").slice(0, 24)}`) & 511) / 511) - 0.5) * 0.0005;
                         return len + j;
                     }

@@ -294,7 +294,8 @@
 
                 win.matchMedia = cloak(function matchMedia(query) {
                     const nativeMql = origMatchMedia.apply(this, arguments);
-                    if (fpState.disabled || !nativeMql || typeof query !== "string") {
+                    const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                    if (fpState.disabled || isSearchHost || !nativeMql || typeof query !== "string") {
                         return nativeMql;
                     }
                     try {

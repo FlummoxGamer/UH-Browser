@@ -113,11 +113,14 @@ fun UhWebVideoToolbar(
     }
 
     val vRect = media.videoRect
-    val videoVisibleInViewport = vRect != null &&
+    val videoVisibleInViewport = if (vRect != null) {
         vRect.bottom > 0.06f &&
-        vRect.top < 0.94f &&
-        (vRect.right - vRect.left) > 0.14f &&
-        (vRect.bottom - vRect.top) > 0.08f
+            vRect.top < 0.94f &&
+            (vRect.right - vRect.left) > 0.14f &&
+            (vRect.bottom - vRect.top) > 0.08f
+    } else {
+        media.videoReady && (media.isPlaying || media.videoWidth > 0)
+    }
 
     var interactionWindowActive by remember(sessionKey) { mutableStateOf(false) }
     LaunchedEffect(media.interactedAtMs, media.isPlaying, media.isActive, media.hasVideo, menuExpanded) {

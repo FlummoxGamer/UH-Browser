@@ -75,6 +75,11 @@
         // the dynamic dark engine is disabled for this host or fails to attach.
         setTimeout(() => {
             if (fallback.isConnected) {
+                const isBrave = location.host === "search.brave.com" || location.host.endsWith(".brave.com");
+                if (isBrave && document.documentElement && (document.documentElement.classList.contains("dark") || document.querySelector("style.uh-dark:not(.uh-dark--fallback)"))) {
+                    fallback.remove();
+                    return;
+                }
                 fallback.remove();
             }
         }, 4000);

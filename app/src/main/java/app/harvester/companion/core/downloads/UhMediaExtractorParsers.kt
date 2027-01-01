@@ -28,17 +28,21 @@ internal object UhMediaExtractorParsers {
         val callAttr: Method,
     )
 
-    fun discoverQuickJsBinaryPath(appCtx: Context): String {
-        val libDir = runCatching { File(appCtx.applicationInfo.nativeLibraryDir) }.getOrNull()
-        val candidates = listOfNotNull(
-            libDir?.let { File(it, "libqjs.so") },
-            libDir?.let { File(it, "qjs") },
-            libDir?.let { File(it, "libquickjs.so") },
-        )
-        return candidates.firstOrNull {
+    fun discoverJsRuntimeBinary(appCtx: Context): Pair<String, String> {
+        val libDir = runCatching { File(appCtx.applicationInfo.nativeLibraryDir) }.getOrNull() ?: return "" to ""
+        val denoCandidates = listOf(File(libDir, "libdeno.so"), File(libDir, "deno"))
+        denoCandidates.firstOrNull {
             it.isFile && it.canExecute() && UhAndroidJsRuntimeBridge.testQuickJsBinary(it.absolutePath)
-        }?.absolutePath.orEmpty()
+        }?.let { return "deno" to it.absolutePath }
+
+        val qjsCandidates = listOf(File(libDir, "libqjs.so"), File(libDir, "qjs"), File(libDir, "libquickjs.so"))
+        qjsCandidates.firstOrNull {
+            it.isFile && it.canExecute() && UhAndroidJsRuntimeBridge.testQuickJsBinary(it.absolutePath)
+        }?.let { return "quickjs" to it.absolutePath }
+        return "" to ""
     }
+
+    fun discoverQuickJsBinaryPath(appCtx: Context): String = discoverJsRuntimeBinary(appCtx).second
 
     fun discoverFfmpegBinaryPath(appCtx: Context): String {
         val libDir = runCatching { File(appCtx.applicationInfo.nativeLibraryDir) }.getOrNull()
@@ -171,6 +175,7 @@ internal object UhMediaExtractorParsers {
                             codec = codecTag,
                             role = role,
                             sampleRateHz = asrHz,
+                            isSegmentedStream = isSegmented,
                         ),
                     )
                 } else if (vcodec != "none") {
@@ -197,6 +202,7 @@ internal object UhMediaExtractorParsers {
                         isVideoOnly = isVideoOnly,
                         sourceEngine = ENGINE_TIER_ALPHA,
                         httpHeaders = fmtHeaders,
+                        isSegmentedStream = isSegmented,
                     )
                     val prev = rawVideos[key]
                     if (prev == null || fmt.sizeBytes > prev.sizeBytes || (fmt.vcodecBadge == "H.264" && prev.vcodecBadge != "H.264")) {
@@ -299,8 +305,13 @@ internal object UhMediaExtractorParsers {
             val url = bestEntry.optString("url", "").trim()
             if (!url.startsWith("http", true)) continue
             val ext = bestEntry.optString("ext", "vtt").lowercase(Locale.ROOT).ifBlank { "vtt" }
-            val name = bestEntry.optString("name", "").trim().ifBlank { resolveLanguageDisplay(lang) }
-            val label = if (isAuto && !name.contains("auto", true)) "$name (Auto)" else name
+            val rawName = bestEntry.optString("name", "").trim()
+            val label = if (rawName.isNotBlank()) {
+                rawName
+            } else {
+                val baseLang = resolveLanguageDisplay(lang).ifBlank { lang.uppercase(Locale.ROOT) }
+                if (isAuto && !baseLang.contains("auto", true)) "$baseLang (Auto)" else baseLang
+            }
             collected.add(
                 UhExtractedSubtitleTrack(
                     id = "py_sub_${if (isAuto) "a" else "m"}_$lang",

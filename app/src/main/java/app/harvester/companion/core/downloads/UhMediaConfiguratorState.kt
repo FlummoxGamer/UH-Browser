@@ -122,7 +122,7 @@ internal class UhMediaConfiguratorState(
             .toSet(),
     )
     var embedChapters by mutableStateOf(media.chapters.isNotEmpty() && dlPrefs.embedThumbnailAndMetadata)
-    var trimExpanded by mutableStateOf(false)
+    var showTrimDialog by mutableStateOf(false)
     var clipStartRaw by mutableStateOf("")
     var clipEndRaw by mutableStateOf("")
     var hasEditedName by mutableStateOf(false)
@@ -209,7 +209,11 @@ internal class UhMediaConfiguratorState(
         }
 
     val clipValidation: ClipValidationResult
-        get() = UhMediaClipHelpers.validateClipRange(clipStartRaw, clipEndRaw, media.durationSec)
+        get() = if (clipTrimCapability == ClipTrimCapability.SEGMENT_RANGE) {
+            UhMediaClipHelpers.validateClipRange(clipStartRaw, clipEndRaw, media.durationSec)
+        } else {
+            ClipValidationResult(isValid = true, startSec = null, endSec = null)
+        }
 
     val clipTrimCapability: ClipTrimCapability
         get() = UhMediaSelectionHelpers.resolveClipTrimCapability(selectedVideo, resolvedTab, selectedAudioOnly)
@@ -243,6 +247,7 @@ internal class UhMediaConfiguratorState(
 
     fun dispatchDownload(context: Context, pageUrl: String, isPrivate: Boolean, headers: Map<String, String>): String {
         val clip = clipValidation
+        val allowTrim = clipTrimCapability == ClipTrimCapability.SEGMENT_RANGE
         return dispatchExtractedMediaDownload(
             context = context,
             pageUrl = pageUrl,
@@ -261,8 +266,8 @@ internal class UhMediaConfiguratorState(
             fileBaseName = fileBaseName,
             dlPrefs = dlPrefs.copy(defaultAudioFormat = audioOutputFormat),
             embedChapters = embedChapters,
-            clipStartSec = clip.startSec,
-            clipEndSec = clip.endSec,
+            clipStartSec = if (allowTrim) clip.startSec else null,
+            clipEndSec = if (allowTrim) clip.endSec else null,
         )
     }
 }

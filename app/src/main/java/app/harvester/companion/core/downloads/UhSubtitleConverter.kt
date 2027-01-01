@@ -284,6 +284,10 @@ internal object UhSubtitleConverter {
         return cues.mapIndexed { idx, (time, text) -> "${idx + 1}\n$time\n$text" }.joinToString("\n\n") + "\n"
     }
 
+    private val ASS_DRAWING_BLOCK_RE = Regex("""\{[^}]*\\p[1-9]\d*[^}]*\}.*?(?=\{[^}]*\\p0[^}]*\}|$)""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val ASS_OVERRIDE_RE = Regex("""\{[^}]*\}""")
+    private val PURE_VECTOR_PATH_RE = Regex("""^[mnbclsp]\s+[-\d.\s]+(?:[mnbclsp]\s+[-\d.\s]+)*$""", RegexOption.IGNORE_CASE)
+
     private fun convertAssDialogueToSrt(ass: String): String {
         val cues = ArrayList<Triple<Long, Long, String>>()
         for (rawLine in ass.lineSequence()) {
@@ -295,12 +299,19 @@ internal object UhSubtitleConverter {
             val startMs = parseAssTimestampMs(parts[1]) ?: continue
             val endMs = parseAssTimestampMs(parts[2]) ?: continue
             if (endMs <= startMs) continue
-            val text = parts[9]
-                .replace(Regex("""\{[^}]*\}"""), "")
-                .replace("\\N", "\n")
-                .replace("\\n", "\n")
-                .replace("\\h", " ")
-                .trim()
+            val rawDialogue = parts[9]
+            val noDrawings = ASS_DRAWING_BLOCK_RE.replace(rawDialogue, "")
+            val stripped = stripCaptionTagsAndEntities(
+                ASS_OVERRIDE_RE.replace(noDrawings, "")
+                    .replace("\\N", "\n")
+                    .replace("\\n", "\n")
+                    .replace("\\h", " "),
+            )
+            val cleanedLines = stripped.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !PURE_VECTOR_PATH_RE.matches(it) }
+                .toList()
+            val text = cleanedLines.joinToString("\n").trim()
             if (text.isNotBlank()) cues.add(Triple(startMs, endMs, text))
         }
         if (cues.isEmpty()) return ""
@@ -466,6 +477,8 @@ internal object UhSubtitleConverter {
         Regex("""\b$name\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)
 
     private fun stripCaptionTagsAndEntities(raw: String): String = raw
+        .let { ASS_DRAWING_BLOCK_RE.replace(it, "") }
+        .replace(Regex("""\{[^}]*\\[^}]*\}"""), "")
         .replace(Regex("""<[^>]+>"""), "")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -477,5 +490,8 @@ internal object UhSubtitleConverter {
         .replace(Regex("""&#(\d+);""")) { m ->
             m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
         }
-        .trim()
+        .let { cleaned ->
+            val t = cleaned.trim()
+            if (PURE_VECTOR_PATH_RE.matches(t)) "" else t
+        }
 }

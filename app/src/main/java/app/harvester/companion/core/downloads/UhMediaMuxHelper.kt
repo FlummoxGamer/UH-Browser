@@ -44,6 +44,9 @@ internal object UhMediaMuxHelper {
         clipEndSec = clipEndSec,
     )
 
+    fun convertSubtitleTextToSrt(rawText: String, rawExt: String): String =
+        UhSubtitleConverter.convertSubtitleTextToSrt(rawText, rawExt)
+
     fun downloadCoverArtwork(
         workDir: File,
         thumbnailUrl: String,

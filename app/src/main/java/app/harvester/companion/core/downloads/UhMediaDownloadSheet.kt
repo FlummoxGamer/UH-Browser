@@ -67,6 +67,7 @@ import app.harvester.companion.theme.UhIconId
 import app.harvester.companion.theme.uhIconPainter
 import coil.compose.AsyncImage
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -148,6 +149,7 @@ private fun MediaDownloadSheetBody(
     val dlPrefs = remember { UhDownloaderPrefs.load(context) }
 
     val sheetKey = "${pageUrl}|${media.streamUrl}"
+    val sheetOpenEpoch = remember { UUID.randomUUID().toString() }
     var selectedEngineMode by remember(sheetKey) { mutableStateOf(UhExtractorEngineMode.AUTO) }
     var loading by remember(sheetKey) { mutableStateOf(true) }
     var isRefining by remember(sheetKey) { mutableStateOf(false) }
@@ -370,7 +372,7 @@ private fun MediaDownloadSheetBody(
                         val config = rememberUhMediaConfiguratorState(
                             media = currentMedia,
                             dlPrefs = dlPrefs,
-                            key = "$sheetKey|${currentMedia.sourceEngine}",
+                            key = "$sheetOpenEpoch|$sheetKey|$retryNonce|${currentMedia.sourceEngine}",
                             fallbackTitle = media.title,
                             playerPositionSec = (media.positionMs / 1000L).coerceAtLeast(0L),
                         )

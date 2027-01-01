@@ -19,7 +19,8 @@
             const getAudioBias = () => ((((fnv1a(`${fpState.seed}:aubias`) & 2047) / 2047) - 0.5) * 3e-5);
 
             const farbleAudioArray = (arr, channelTag) => {
-                if (fpState.disabled || !arr || arr.length <= 16 || patchedAudioBufs.has(arr)) return;
+                const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                if (fpState.disabled || isSearchHost || !arr || arr.length <= 16 || patchedAudioBufs.has(arr)) return;
                 patchedAudioBufs.add(arr);
                 const gain = getAudioGain();
                 const bias = getAudioBias();
@@ -44,7 +45,8 @@
                 : null;
 
             const farbleAudioBuffer = (buf, tag) => {
-                if (fpState.disabled || !buf || patchedAudioBufs.has(buf) || !origGetChannelDataRef) return;
+                const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                if (fpState.disabled || isSearchHost || !buf || patchedAudioBufs.has(buf) || !origGetChannelDataRef) return;
                 patchedAudioBufs.add(buf);
                 try {
                     const chCount = typeof buf.numberOfChannels === "number" ? buf.numberOfChannels : 0;

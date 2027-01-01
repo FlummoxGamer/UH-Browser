@@ -90,7 +90,7 @@ internal object UhMediaMetadataHelper {
         return false
     }
 
-    private fun cleanHost(url: String): String {
+    fun cleanHost(url: String): String {
         if (url.isBlank()) return ""
         return try {
             val h = URI(url).host.orEmpty().lowercase(Locale.ROOT)
@@ -109,6 +109,12 @@ internal object UhMediaMetadataHelper {
         val cb = b.trim().substringBefore('#').trimEnd('/')
         if (ca.isBlank() || cb.isBlank()) return false
         return ca.equals(cb, ignoreCase = true)
+    }
+
+    fun sameNormalizedHost(a: String, b: String): Boolean {
+        val ha = cleanHost(a)
+        val hb = cleanHost(b)
+        return ha.isNotBlank() && hb.isNotBlank() && ha == hb
     }
 
     private fun friendlySiteName(url: String): String {
@@ -267,6 +273,7 @@ internal data class WebMediaCache(
     val artist: String = "",
     val artworkUrl: String = "",
     val pageUrl: String = "",
+    val topPageUrl: String = "",
     val streamUrl: String = "",
     val playing: Boolean = false,
     val buffering: Boolean = false,
@@ -313,12 +320,20 @@ internal object UhMediaStateReconciler {
     ): UhMediaSnapshot? {
         val ms = tab.mediaSessionState ?: return null
         val isPrivate = tab.content.private
-        val pageUrl = tab.content.url.ifBlank { web.pageUrl }
+        val pageUrl = tab.content.url.ifBlank { web.topPageUrl.ifBlank { web.pageUrl } }
         val geckoPlaying = ms.playbackState == MediaSession.PlaybackState.PLAYING
         val geckoPaused = ms.playbackState == MediaSession.PlaybackState.PAUSED
         if (!geckoPlaying && !geckoPaused) return null
         val nowMs = System.currentTimeMillis()
-        val webMatchesPage = web.pageUrl.isBlank() || pageUrl.isBlank() || UhMediaMetadataHelper.samePageUrl(web.pageUrl, pageUrl)
+        val topFresh = web.topPageUrl.isNotBlank() &&
+            web.lastUpdateMs > 0L &&
+            (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS &&
+            UhMediaMetadataHelper.sameNormalizedHost(web.topPageUrl, pageUrl)
+        val webMatchesPage = web.pageUrl.isBlank() ||
+            pageUrl.isBlank() ||
+            UhMediaMetadataHelper.samePageUrl(web.pageUrl, pageUrl) ||
+            (web.topPageUrl.isNotBlank() && UhMediaMetadataHelper.samePageUrl(web.topPageUrl, pageUrl)) ||
+            topFresh
         val webFresh = webMatchesPage && web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
         val isPlaying = when {
             optimisticPlayState != null && (nowMs - optimisticAtMs) <= 900L -> optimisticPlayState
@@ -431,7 +446,7 @@ internal object UhMediaStateReconciler {
         onFetchWebArtwork: (String) -> Unit,
     ): UhMediaSnapshot {
         val isPrivate = tab.content.private
-        val pageUrl = tab.content.url.ifBlank { web.pageUrl }
+        val pageUrl = tab.content.url.ifBlank { web.topPageUrl.ifBlank { web.pageUrl } }
         val rawTitle = UhMediaMetadataHelper.pickCleanTitle(web.title, tab.content.title, null, pageUrl)
         val rawArtist = UhMediaMetadataHelper.pickCleanArtist(web.artist, null, null, pageUrl)
         val cachedArt = if (isPrivate) null else UhMediaMetadataHelper.getCachedArtwork(web.artworkUrl)

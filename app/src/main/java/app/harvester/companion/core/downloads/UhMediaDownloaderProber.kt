@@ -173,7 +173,7 @@ internal object UhMediaDownloaderSessionStore {
             prescanCooldownMsByKey[key] = System.currentTimeMillis()
             if (prescanCooldownMsByKey.size > 32) prescanCooldownMsByKey.clear()
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            withTimeoutOrNull(11_000L) {
+            withTimeoutOrNull(12_500L) {
                 UhMediaExtractorEngine.extractMediaInfo(
                     context = appCtx,
                     pageUrl = cleanUrl,
@@ -183,7 +183,7 @@ internal object UhMediaDownloaderSessionStore {
                     isPrivate = false,
                     headers = emptyMap(),
                     forceRefresh = false,
-                    timeoutMs = 10_500L,
+                    timeoutMs = 12_000L,
                     engineMode = UhExtractorEngineMode.AUTO,
                 )
             }

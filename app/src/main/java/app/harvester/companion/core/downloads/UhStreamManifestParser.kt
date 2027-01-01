@@ -1,10 +1,17 @@
 package app.harvester.companion.core.downloads
 
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.dash.manifest.RangedUri
+import androidx.media3.exoplayer.dash.manifest.Representation
 import app.harvester.companion.core.network.UhHttpClient
+import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -21,6 +28,7 @@ internal data class DashSegmentJob(
     val url: String,
     val startSec: Double,
     val endSec: Double,
+    val byteRange: String? = null,
 )
 
 internal data class DashTrackSpec(
@@ -30,12 +38,14 @@ internal data class DashTrackSpec(
     val bandwidth: Long,
     val mime: String,
     val initUrl: String?,
+    val initByteRange: String? = null,
     val segments: List<DashSegmentJob>,
     val totalDurationSec: Double,
 )
 
-// --- Section: DashManifestParserAndFacade ---
+// --- Section: Media3DashManifestParserAndFacade ---
 
+@OptIn(UnstableApi::class)
 internal object UhStreamManifestParser {
 
     suspend fun parseAndSizeHlsVariants(
@@ -107,115 +117,128 @@ internal object UhStreamManifestParser {
         durationSec: Long = 0L,
     ): List<UhStreamQualityVariant> {
         if (isDrmMpd(mpdXml)) return emptyList()
-        val mpdDurSec = parseIsoDurationSec(
-            Regex("""mediaPresentationDuration="([^"]+)"""", RegexOption.IGNORE_CASE).find(mpdXml)?.groupValues?.getOrNull(1),
-        ).toLong()
-        val effectiveDur = if (mpdDurSec > 0L) mpdDurSec else durationSec
+        val mpd = runCatching {
+            DashManifestParser().parse(Uri.parse(manifestUrl), ByteArrayInputStream(mpdXml.toByteArray(Charsets.UTF_8)))
+        }.getOrNull() ?: return parseDashManifestFallback(manifestUrl, mpdXml, referer, headers, durationSec)
+
+        val effectiveDur = if (mpd.durationMs != C.TIME_UNSET && mpd.durationMs > 0L) {
+            mpd.durationMs / 1000L
+        } else durationSec
 
         val audioCandidates = ArrayList<UhStreamQualityVariant>()
         val videoCandidates = ArrayList<UhStreamQualityVariant>()
         val subtitleCandidates = ArrayList<UhExtractedSubtitleTrack>()
-        val adaptRegex = Regex("""<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>""", RegexOption.IGNORE_CASE)
-        val repRegex = Regex("""<Representation\b([^>]*)>([\s\S]*?)</Representation>""", RegexOption.IGNORE_CASE)
-        val audioCodecRegex = Regex("""^(mp4a|opus|vorbis|ec-3|ac-3|flac|aac).*""", RegexOption.IGNORE_CASE)
-        val adaptMatches = adaptRegex.findAll(mpdXml).toList()
-        val blocks = if (adaptMatches.isNotEmpty()) adaptMatches.map { it.groupValues[1] to it.groupValues[2] } else listOf("" to mpdXml)
 
-        for ((adaptAttrs, adaptBody) in blocks) {
-            val adaptMime = xmlAttr(adaptAttrs, "mimeType").orEmpty()
-            val adaptType = xmlAttr(adaptAttrs, "contentType").orEmpty()
-            val adaptLang = xmlAttr(adaptAttrs, "lang").orEmpty().lowercase(Locale.ROOT)
-            val adaptCodecs = xmlAttr(adaptAttrs, "codecs").orEmpty()
-            val adaptRole = extractDashRole(adaptBody)
-            for (m in repRegex.findAll(adaptBody)) {
-                val attrs = m.groupValues[1]
-                val body = m.groupValues[2]
-                val repId = xmlAttr(attrs, "id").orEmpty()
-                val bw = xmlAttr(attrs, "bandwidth")?.toLongOrNull() ?: 0L
-                val w = xmlAttr(attrs, "width")?.toIntOrNull() ?: 0
-                val h = xmlAttr(attrs, "height")?.toIntOrNull() ?: 0
-                val mime = xmlAttr(attrs, "mimeType").orEmpty().ifBlank { adaptMime }
-                val codecs = xmlAttr(attrs, "codecs").orEmpty().ifBlank { adaptCodecs }
-                val lang = xmlAttr(attrs, "lang").orEmpty().lowercase(Locale.ROOT).ifBlank { adaptLang }
-                val baseUrlRaw = extractFirstTagText(body, "BaseURL")
-                val hasTemplate = body.contains("<SegmentTemplate", true) || adaptBody.contains("<SegmentTemplate", true)
-                val targetUrl = if (!hasTemplate && baseUrlRaw != null) {
-                    resolveRelativeUrl(manifestUrl, unescapeXml(baseUrlRaw)) ?: manifestUrl
-                } else manifestUrl
-                if (headers.isNotEmpty()) UhMediaStreamDownloader.recordCapturedHeaders(targetUrl, headers)
-
-                val isTextSub = mime.startsWith("text/", true) || mime.contains("ttml", true) ||
-                    mime.contains("vtt", true) || adaptType.equals("text", true)
-                if (isTextSub && !targetUrl.contains(".mpd", true)) {
-                    val subExt = when {
-                        mime.contains("ttml", true) || targetUrl.contains(".ttml", true) -> "ttml"
-                        targetUrl.contains(".srt", true) -> "srt"
-                        else -> "vtt"
-                    }
-                    subtitleCandidates.add(
-                        UhExtractedSubtitleTrack(
-                            id = "dash_sub_${subtitleCandidates.size}_$lang",
-                            langCode = lang,
-                            label = resolveLangDisplay(lang).ifBlank { "Subtitles" },
-                            url = targetUrl,
-                            ext = subExt,
-                            isAutoGenerated = false,
-                            httpHeaders = headers,
-                        ),
-                    )
-                    continue
+        for (pIdx in 0 until mpd.periodCount) {
+            val period = mpd.getPeriod(pIdx)
+            for (adaptSet in period.adaptationSets) {
+                val adaptRole = when {
+                    adaptSet.accessibilityDescriptors.isNotEmpty() -> "Descriptive"
+                    else -> ""
                 }
-                val isDirectBase = !hasTemplate && baseUrlRaw != null && !targetUrl.contains(".mpd", true)
-                val isAudio = mime.startsWith("audio/", true) || adaptType.equals("audio", true) ||
-                    (w == 0 && h == 0 && !mime.startsWith("video/", true) && audioCodecRegex.matches(codecs.trim()))
-                val clen = UhMediaExtractorParsers.extractClenFromUrl(targetUrl)
-                val estBytes = if (clen > 0L) clen else estimateBytes(bw, effectiveDur)
-                val isEst = clen <= 0L && estBytes > 0L
-                if (isAudio) {
-                    val langName = resolveLangDisplay(lang).ifBlank { "Audio Track" }
-                    val label = if (bw > 0) "$langName (${bw / 1000L} kbps)" else langName
-                    val codecTag = UhMediaExtractorParsers.audioCodecLabel(codecs, if (mime.contains("webm", true)) "opus" else "m4a")
-                    audioCandidates.add(
-                        UhStreamQualityVariant(
-                            id = UUID.randomUUID().toString(),
-                            label = label,
-                            url = targetUrl,
-                            bandwidthBps = bw,
-                            kind = if (isDirectBase) "audio" else "audio_extract",
-                            mime = if (isDirectBase) mime.ifBlank { "audio/mp4" } else "audio/x-uh-extract-m4a",
-                            referer = referer,
-                            headers = headers,
-                            dashAudioRepId = repId,
-                            contentLength = estBytes,
-                            isEstimatedSize = isEst,
-                            formatBadge = codecTag.uppercase(Locale.ROOT),
-                            langCode = lang,
-                            codec = codecTag,
-                            role = adaptRole,
-                            isDefault = adaptRole == "Original",
-                        ),
-                    )
-                } else if (h > 0 || mime.startsWith("video/", true) || isDirectBase) {
-                    val vCodec = UhMediaExtractorParsers.codecBadge(codecs.lowercase(Locale.ROOT))
-                    videoCandidates.add(
-                        UhStreamQualityVariant(
-                            id = UUID.randomUUID().toString(),
-                            label = buildQualityLabel(h, "", "DASH Video"),
-                            url = targetUrl,
-                            width = w,
-                            height = h,
-                            bandwidthBps = bw,
-                            kind = if (isDirectBase) "video" else "dash",
-                            mime = if (isDirectBase) mime.ifBlank { "video/mp4" } else "application/dash+xml",
-                            referer = referer,
-                            headers = headers,
-                            dashVideoRepId = repId,
-                            contentLength = estBytes,
-                            isEstimatedSize = isEst,
-                            formatBadge = if (isDirectBase) (if (mime.contains("webm", true)) "WEBM" else "MP4") else vCodec.ifBlank { "DASH" },
-                            codec = vCodec,
-                        ),
-                    )
+                for (rep in adaptSet.representations) {
+                    val fmt = rep.format
+                    if (fmt.drmInitData != null) continue
+                    val repId = fmt.id.orEmpty()
+                    val bw = fmt.bitrate.takeIf { it > 0 }?.toLong() ?: 0L
+                    val w = fmt.width.coerceAtLeast(0)
+                    val h = fmt.height.coerceAtLeast(0)
+                    val fps = if (fmt.frameRate > 0f) fmt.frameRate.toInt() else 0
+                    val mime = fmt.sampleMimeType.orEmpty().ifBlank { fmt.containerMimeType.orEmpty() }
+                    val codecs = fmt.codecs.orEmpty()
+                    val lang = fmt.language.orEmpty().lowercase(Locale.ROOT)
+                    val baseUrl = rep.baseUrls.firstOrNull()?.url?.takeIf { it.isNotBlank() } ?: manifestUrl
+                    if (headers.isNotEmpty()) UhMediaStreamDownloader.recordCapturedHeaders(baseUrl, headers)
+
+                    val isTextSub = adaptSet.type == C.TRACK_TYPE_TEXT ||
+                        mime.startsWith("text/", true) ||
+                        mime.contains("ttml", true) ||
+                        mime.contains("vtt", true)
+                    if (isTextSub && !baseUrl.contains(".mpd", true)) {
+                        val subExt = when {
+                            mime.contains("ttml", true) || baseUrl.contains(".ttml", true) -> "ttml"
+                            baseUrl.contains(".srt", true) -> "srt"
+                            else -> "vtt"
+                        }
+                        val exactLabel = fmt.label?.trim()?.takeIf { it.isNotBlank() }
+                            ?: resolveLangDisplay(lang).ifBlank { "Subtitles" }
+                        subtitleCandidates.add(
+                            UhExtractedSubtitleTrack(
+                                id = "dash_sub_${subtitleCandidates.size}_$lang",
+                                langCode = lang,
+                                label = exactLabel,
+                                url = baseUrl,
+                                ext = subExt,
+                                isAutoGenerated = false,
+                                httpHeaders = headers,
+                            ),
+                        )
+                        continue
+                    }
+
+                    val hasSegIndex = rep.getIndex() != null
+                    val isDirectBase = !hasSegIndex && baseUrl != manifestUrl && !baseUrl.contains(".mpd", true)
+                    val isAudio = adaptSet.type == C.TRACK_TYPE_AUDIO || mime.startsWith("audio/", true)
+                    val clen = UhMediaExtractorParsers.extractClenFromUrl(baseUrl)
+                    val estBytes = if (clen > 0L) clen else estimateBytes(bw, effectiveDur)
+                    val isEst = clen <= 0L && estBytes > 0L
+
+                    if (isAudio) {
+                        val langName = fmt.label?.trim()?.takeIf { it.isNotBlank() }
+                            ?: resolveLangDisplay(lang).ifBlank { "Audio Track" }
+                        val label = if (bw > 0L) "$langName (${bw / 1000L} kbps)" else langName
+                        val codecTag = UhMediaExtractorParsers.audioCodecLabel(codecs, if (mime.contains("webm", true)) "opus" else "m4a")
+                        val isDef = (fmt.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 ||
+                            (fmt.roleFlags and C.ROLE_FLAG_MAIN) != 0
+                        val role = when {
+                            (fmt.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO) != 0 -> "Descriptive"
+                            (fmt.roleFlags and C.ROLE_FLAG_DUB) != 0 -> "Dubbed"
+                            isDef -> "Original"
+                            else -> adaptRole
+                        }
+                        audioCandidates.add(
+                            UhStreamQualityVariant(
+                                id = UUID.randomUUID().toString(),
+                                label = label,
+                                url = baseUrl,
+                                bandwidthBps = bw,
+                                kind = if (isDirectBase) "audio" else "audio_extract",
+                                mime = if (isDirectBase) mime.ifBlank { "audio/mp4" } else if (codecTag == "Opus") "audio/x-uh-extract-opus" else "audio/x-uh-extract-m4a",
+                                referer = referer,
+                                headers = headers,
+                                dashAudioRepId = repId,
+                                contentLength = estBytes,
+                                isEstimatedSize = isEst,
+                                formatBadge = codecTag.uppercase(Locale.ROOT),
+                                langCode = lang,
+                                codec = codecTag,
+                                role = role,
+                                isDefault = isDef,
+                            ),
+                        )
+                    } else if (adaptSet.type == C.TRACK_TYPE_VIDEO || h > 0 || mime.startsWith("video/", true)) {
+                        val vCodec = UhMediaExtractorParsers.codecBadge(codecs.lowercase(Locale.ROOT))
+                        videoCandidates.add(
+                            UhStreamQualityVariant(
+                                id = UUID.randomUUID().toString(),
+                                label = buildQualityLabel(h, fmt.label.orEmpty(), "DASH Video"),
+                                url = if (isDirectBase) baseUrl else manifestUrl,
+                                width = w,
+                                height = h,
+                                fps = fps,
+                                bandwidthBps = bw,
+                                kind = if (isDirectBase) "video" else "dash",
+                                mime = if (isDirectBase) mime.ifBlank { "video/mp4" } else "application/dash+xml",
+                                referer = referer,
+                                headers = headers,
+                                dashVideoRepId = repId,
+                                contentLength = estBytes,
+                                isEstimatedSize = isEst,
+                                formatBadge = if (isDirectBase) (if (mime.contains("webm", true)) "WEBM" else "MP4") else vCodec.ifBlank { "DASH" },
+                                codec = vCodec,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -252,164 +275,168 @@ internal object UhStreamManifestParser {
         }
     }
 
-    fun parseDashTracksForDownload(manifestUrl: String, mpdXml: String): List<DashTrackSpec> {
-        val mpdDurationSec = parseIsoDurationSec(
-            Regex("""mediaPresentationDuration="([^"]+)"""", RegexOption.IGNORE_CASE).find(mpdXml)?.groupValues?.getOrNull(1),
-        )
-        val mpdBaseUrl = extractFirstTagText(mpdXml.substringBefore("<Period", mpdXml), "BaseURL")
-            ?.let { resolveRelativeUrl(manifestUrl, unescapeXml(it)) } ?: manifestUrl
-        val tracks = ArrayList<DashTrackSpec>()
-        val adaptRegex = Regex("""<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>""", RegexOption.IGNORE_CASE)
-        val repRegex = Regex("""<Representation\b([^>]*)>([\s\S]*?)</Representation>""", RegexOption.IGNORE_CASE)
-        val adaptMatches = adaptRegex.findAll(mpdXml).toList()
-        val blocks = if (adaptMatches.isNotEmpty()) adaptMatches.map { it.groupValues[1] to it.groupValues[2] } else listOf("" to mpdXml)
+    private fun parseDashManifestFallback(
+        manifestUrl: String,
+        mpdXml: String,
+        referer: String,
+        headers: Map<String, String>,
+        durationSec: Long,
+    ): List<UhStreamQualityVariant> {
+        val audioCandidates = ArrayList<UhStreamQualityVariant>()
+        val videoCandidates = ArrayList<UhStreamQualityVariant>()
 
-        for ((adaptAttrs, adaptBody) in blocks) {
-            val adaptMime = xmlAttr(adaptAttrs, "mimeType").orEmpty()
-            val adaptContentType = xmlAttr(adaptAttrs, "contentType").orEmpty()
-            val adaptBase = extractFirstTagText(adaptBody.substringBefore("<Representation", adaptBody), "BaseURL")
-                ?.let { resolveRelativeUrl(mpdBaseUrl, unescapeXml(it)) } ?: mpdBaseUrl
-            val adaptTemplate = extractSegmentTemplate(adaptBody.substringBefore("<Representation", adaptBody))
+        val adaptRe = Regex("""<AdaptationSet\b([^>]*)>([\s\S]*?)</AdaptationSet>""", RegexOption.IGNORE_CASE)
+        val repRe = Regex("""<Representation\b([^>]*)>([\s\S]*?)</Representation>""", RegexOption.IGNORE_CASE)
+        val baseUrlRe = Regex("""<BaseURL[^>]*>([^<]+)</BaseURL>""", RegexOption.IGNORE_CASE)
 
-            for (repMatch in repRegex.findAll(adaptBody)) {
+        adaptRe.findAll(mpdXml).forEach { adaptMatch ->
+            val adaptAttrs = adaptMatch.groupValues[1]
+            val adaptBody = adaptMatch.groupValues[2]
+            val adaptMime = Regex("""mimeType="([^"]+)"""", RegexOption.IGNORE_CASE).find(adaptAttrs)?.groupValues?.get(1).orEmpty()
+            val adaptContentType = Regex("""contentType="([^"]+)"""", RegexOption.IGNORE_CASE).find(adaptAttrs)?.groupValues?.get(1).orEmpty()
+            val isAdaptAudio = adaptContentType.equals("audio", true) || adaptMime.startsWith("audio/", true)
+
+            repRe.findAll(adaptBody).forEach { repMatch ->
                 val repAttrs = repMatch.groupValues[1]
                 val repBody = repMatch.groupValues[2]
-                val repId = xmlAttr(repAttrs, "id").orEmpty()
-                val repMime = xmlAttr(repAttrs, "mimeType").orEmpty().ifBlank { adaptMime }
-                val bw = xmlAttr(repAttrs, "bandwidth")?.toLongOrNull() ?: 0L
-                val h = xmlAttr(repAttrs, "height")?.toIntOrNull() ?: 0
-                val repCodecs = xmlAttr(repAttrs, "codecs").orEmpty().ifBlank { xmlAttr(adaptAttrs, "codecs").orEmpty() }
-                val isAudio = repMime.startsWith("audio/", true) || adaptContentType.equals("audio", true) ||
-                    (h == 0 && !repMime.startsWith("video/", true) &&
-                        Regex("""^(mp4a|opus|vorbis|ec-3|ac-3|flac|aac).*""", RegexOption.IGNORE_CASE).matches(repCodecs.trim()))
+                val repId = Regex("""id="([^"]+)"""", RegexOption.IGNORE_CASE).find(repAttrs)?.groupValues?.get(1).orEmpty()
+                val bw = Regex("""bandwidth="(\d+)"""", RegexOption.IGNORE_CASE).find(repAttrs)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                val w = Regex("""width="(\d+)"""", RegexOption.IGNORE_CASE).find(repAttrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val h = Regex("""height="(\d+)"""", RegexOption.IGNORE_CASE).find(repAttrs)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val repMime = Regex("""mimeType="([^"]+)"""", RegexOption.IGNORE_CASE).find(repAttrs)?.groupValues?.get(1).orEmpty().ifBlank { adaptMime }
+                val isAudio = isAdaptAudio || repMime.startsWith("audio/", true)
 
-                val repBase = extractFirstTagText(repBody, "BaseURL")?.let { resolveRelativeUrl(adaptBase, unescapeXml(it)) }
-                val segTemplate = extractSegmentTemplate(repBody) ?: adaptTemplate
-                val segList = extractSegmentList(repBody, repBase ?: adaptBase, mpdDurationSec)
+                val rawBaseUrl = baseUrlRe.find(repBody)?.groupValues?.get(1)?.trim()?.replace("&amp;", "&").orEmpty()
+                val baseUrl = if (rawBaseUrl.isNotBlank()) resolveRelativeUrl(manifestUrl, rawBaseUrl) ?: manifestUrl else manifestUrl
+                if (headers.isNotEmpty()) UhMediaStreamDownloader.recordCapturedHeaders(baseUrl, headers)
 
-                val (initUrl, segs, trackDur) = when {
-                    segTemplate != null -> expandSegmentTemplate(segTemplate, repBase ?: adaptBase, repId, bw, mpdDurationSec)
-                    segList != null -> segList
-                    repBase != null && !repBase.contains(".mpd", true) -> Triple(null, listOf(DashSegmentJob(0, repBase, 0.0, mpdDurationSec)), mpdDurationSec)
-                    else -> Triple(null, emptyList(), 0.0)
+                if (isAudio) {
+                    audioCandidates.add(
+                        UhStreamQualityVariant(
+                            id = UUID.randomUUID().toString(),
+                            label = if (bw > 0L) "Audio (${bw / 1000L} kbps)" else "Audio",
+                            url = baseUrl,
+                            bandwidthBps = bw,
+                            kind = "audio",
+                            mime = repMime.ifBlank { "audio/mp4" },
+                            referer = referer,
+                            headers = headers,
+                            dashAudioRepId = repId,
+                            formatBadge = "M4A",
+                        ),
+                    )
+                } else if (h > 0 || repMime.startsWith("video/", true)) {
+                    videoCandidates.add(
+                        UhStreamQualityVariant(
+                            id = UUID.randomUUID().toString(),
+                            label = if (h > 0) "${h}p" else "DASH Video",
+                            url = manifestUrl,
+                            width = w,
+                            height = h,
+                            bandwidthBps = bw,
+                            kind = "dash",
+                            mime = repMime.ifBlank { "video/mp4" },
+                            referer = referer,
+                            headers = headers,
+                            dashVideoRepId = repId,
+                            formatBadge = "MP4",
+                        ),
+                    )
                 }
-                if (segs.isNotEmpty()) {
-                    tracks.add(DashTrackSpec(repId, isAudio, h, bw, repMime, initUrl, segs, trackDur))
+            }
+        }
+
+        val bestAudio = audioCandidates.maxByOrNull { it.bandwidthBps }
+        val pairedVideos = videoCandidates.map { v ->
+            if (bestAudio != null) {
+                v.copy(
+                    dashAudioRepId = bestAudio.dashAudioRepId,
+                    pairedAudioUrl = bestAudio.url,
+                    isVideoOnly = true,
+                )
+            } else v
+        }
+        return (pairedVideos + audioCandidates)
+    }
+
+    fun parseDashTracksForDownload(manifestUrl: String, mpdXml: String): List<DashTrackSpec> {
+        val mpd = runCatching {
+            DashManifestParser().parse(Uri.parse(manifestUrl), ByteArrayInputStream(mpdXml.toByteArray(Charsets.UTF_8)))
+        }.getOrNull() ?: return emptyList()
+
+        val manifestDurSec = if (mpd.durationMs != C.TIME_UNSET && mpd.durationMs > 0L) mpd.durationMs / 1000.0 else 0.0
+        val tracks = ArrayList<DashTrackSpec>()
+
+        for (pIdx in 0 until mpd.periodCount) {
+            val period = mpd.getPeriod(pIdx)
+            val periodDurMs = mpd.getPeriodDurationMs(pIdx)
+            val periodDurSec = if (periodDurMs != C.TIME_UNSET && periodDurMs > 0L) {
+                periodDurMs / 1000.0
+            } else manifestDurSec
+            val periodDurUs = if (periodDurSec > 0.0) (periodDurSec * 1_000_000.0).toLong() else C.TIME_UNSET
+
+            for (adaptSet in period.adaptationSets) {
+                if (adaptSet.type == C.TRACK_TYPE_TEXT) continue
+                for (rep: Representation in adaptSet.representations) {
+                    val fmt = rep.format
+                    if (fmt.drmInitData != null) continue
+                    val repId = fmt.id.orEmpty()
+                    val repMime = fmt.sampleMimeType.orEmpty().ifBlank { fmt.containerMimeType.orEmpty() }
+                    val isAudio = adaptSet.type == C.TRACK_TYPE_AUDIO || repMime.startsWith("audio/", true)
+                    val baseUrl = rep.baseUrls.firstOrNull()?.url?.takeIf { it.isNotBlank() } ?: manifestUrl
+                    val initRanged = rep.initializationUri
+                    val initUrl = initRanged?.resolveUriString(baseUrl)
+                    val initRange = formatRangedUriHeader(initRanged)
+
+                    val segIndex = rep.getIndex()
+                    val segs = ArrayList<DashSegmentJob>()
+                    var trackDur = periodDurSec
+
+                    if (segIndex != null) {
+                        val countLong = segIndex.getSegmentCount(periodDurUs)
+                        if (countLong > 0L) {
+                            val firstNum = segIndex.getFirstSegmentNum()
+                            val count = countLong.toInt().coerceAtMost(4000)
+                            for (i in 0 until count) {
+                                val segNum = firstNum + i
+                                val ranged: RangedUri = segIndex.getSegmentUrl(segNum)
+                                val segUrl = ranged.resolveUriString(baseUrl)
+                                val startSec = segIndex.getTimeUs(segNum).coerceAtLeast(0L) / 1_000_000.0
+                                val durUs = segIndex.getDurationUs(segNum, periodDurUs).coerceAtLeast(1L)
+                                val endSec = startSec + (durUs / 1_000_000.0)
+                                segs.add(DashSegmentJob(i, segUrl, startSec, endSec, formatRangedUriHeader(ranged)))
+                                trackDur = maxOf(trackDur, endSec)
+                            }
+                        }
+                    } else if (!baseUrl.contains(".mpd", true)) {
+                        segs.add(DashSegmentJob(0, baseUrl, 0.0, periodDurSec))
+                    }
+
+                    if (segs.isNotEmpty()) {
+                        tracks.add(
+                            DashTrackSpec(
+                                id = repId,
+                                isAudio = isAudio,
+                                height = fmt.height.coerceAtLeast(0),
+                                bandwidth = fmt.bitrate.takeIf { it > 0 }?.toLong() ?: 0L,
+                                mime = repMime,
+                                initUrl = initUrl,
+                                initByteRange = initRange,
+                                segments = segs,
+                                totalDurationSec = trackDur,
+                            ),
+                        )
+                    }
                 }
             }
         }
         return tracks
     }
 
-    private data class DashSegTemplate(
-        val init: String?,
-        val media: String?,
-        val timescale: Long,
-        val duration: Long,
-        val startNumber: Long,
-        val timelineXml: String?,
-    )
-
-    private fun extractSegmentTemplate(xml: String): DashSegTemplate? {
-        val m = Regex("""<SegmentTemplate\b([^>]*)(?:/>|>([\s\S]*?)</SegmentTemplate>)""", RegexOption.IGNORE_CASE).find(xml) ?: return null
-        val attrs = m.groupValues[1]
-        val body = m.groupValues.getOrNull(2).orEmpty()
-        val media = xmlAttr(attrs, "media")?.let(::unescapeXml) ?: return null
-        val timeline = Regex("""<SegmentTimeline\b[^>]*>([\s\S]*?)</SegmentTimeline>""", RegexOption.IGNORE_CASE).find(body)?.groupValues?.getOrNull(1)
-        return DashSegTemplate(
-            init = xmlAttr(attrs, "initialization")?.let(::unescapeXml),
-            media = media,
-            timescale = xmlAttr(attrs, "timescale")?.toLongOrNull()?.coerceAtLeast(1L) ?: 1L,
-            duration = xmlAttr(attrs, "duration")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
-            startNumber = xmlAttr(attrs, "startNumber")?.toLongOrNull() ?: 1L,
-            timelineXml = timeline,
-        )
-    }
-
-    private fun expandSegmentTemplate(
-        template: DashSegTemplate,
-        baseUrl: String,
-        repId: String,
-        bandwidth: Long,
-        mpdDurationSec: Double,
-    ): Triple<String?, List<DashSegmentJob>, Double> {
-        val initUrl = template.init?.let { raw ->
-            resolveRelativeUrl(baseUrl, substituteDashVars(raw, repId, bandwidth, template.startNumber, 0L))
-        }
-        val mediaTpl = template.media ?: return Triple(initUrl, emptyList(), 0.0)
-        val segs = ArrayList<DashSegmentJob>()
-        val scale = template.timescale.toDouble()
-        var totalDurSec = 0.0
-
-        if (!template.timelineXml.isNullOrBlank()) {
-            val sRegex = Regex("""<S\b([^>]*)/?>""", RegexOption.IGNORE_CASE)
-            var currentTime = 0L
-            var currentNumber = template.startNumber
-            var baseOriginTime: Long? = null
-            for (s in sRegex.findAll(template.timelineXml)) {
-                val a = s.groupValues[1]
-                val t = xmlAttr(a, "t")?.toLongOrNull()
-                val d = xmlAttr(a, "d")?.toLongOrNull() ?: 0L
-                val rRaw = xmlAttr(a, "r")?.toLongOrNull() ?: 0L
-                if (t != null) currentTime = t
-                if (baseOriginTime == null) baseOriginTime = currentTime
-                val repeats = if (rRaw < 0L && d > 0L && mpdDurationSec > 0.0) {
-                    val remaining = ((mpdDurationSec * template.timescale).toLong() - (currentTime - baseOriginTime)).coerceAtLeast(0L)
-                    (remaining / d).coerceIn(0L, 4000L)
-                } else rRaw.coerceIn(0L, 4000L)
-
-                for (step in 0L..repeats) {
-                    val startSec = ((currentTime - baseOriginTime).coerceAtLeast(0L)) / scale
-                    val durSec = (d.coerceAtLeast(1L)) / scale
-                    val endSec = startSec + durSec
-                    resolveRelativeUrl(baseUrl, substituteDashVars(mediaTpl, repId, bandwidth, currentNumber, currentTime))?.let { url ->
-                        segs.add(DashSegmentJob(segs.size, url, startSec, endSec))
-                    }
-                    totalDurSec = maxOf(totalDurSec, endSec)
-                    currentNumber++
-                    currentTime += d
-                    if (segs.size >= 4000) break
-                }
-                if (segs.size >= 4000) break
-            }
-        } else if (template.duration > 0L && mpdDurationSec > 0.0) {
-            val segDurSec = template.duration.toDouble() / scale
-            val count = ceil(mpdDurationSec / segDurSec).toInt().coerceIn(1, 4000)
-            for (i in 0 until count) {
-                val startSec = i * segDurSec
-                val endSec = startSec + segDurSec
-                resolveRelativeUrl(baseUrl, substituteDashVars(mediaTpl, repId, bandwidth, template.startNumber + i, i * template.duration))?.let { url ->
-                    segs.add(DashSegmentJob(i, url, startSec, endSec))
-                }
-            }
-            totalDurSec = mpdDurationSec
-        }
-        return Triple(initUrl, segs, totalDurSec)
-    }
-
-    private fun extractSegmentList(xml: String, baseUrl: String, mpdDurationSec: Double): Triple<String?, List<DashSegmentJob>, Double>? {
-        val m = Regex("""<SegmentList\b([^>]*)>([\s\S]*?)</SegmentList>""", RegexOption.IGNORE_CASE).find(xml) ?: return null
-        val attrs = m.groupValues[1]
-        val body = m.groupValues[2]
-        val scale = xmlAttr(attrs, "timescale")?.toLongOrNull()?.coerceAtLeast(1L)?.toDouble() ?: 1.0
-        val segDurRaw = xmlAttr(attrs, "duration")?.toLongOrNull() ?: 0L
-        val segDurSec = if (segDurRaw > 0L) segDurRaw / scale else 0.0
-        val initUrl = Regex("""<Initialization\b[^>]*sourceURL="([^"]+)"""", RegexOption.IGNORE_CASE)
-            .find(body)?.groupValues?.getOrNull(1)?.let { resolveRelativeUrl(baseUrl, unescapeXml(it)) }
-        val urls = Regex("""<SegmentURL\b[^>]*media="([^"]+)"""", RegexOption.IGNORE_CASE)
-            .findAll(body)
-            .mapNotNull { resolveRelativeUrl(baseUrl, unescapeXml(it.groupValues[1])) }
-            .toList()
-        if (urls.isEmpty()) return null
-        val effPerSeg = when {
-            segDurSec > 0.0 -> segDurSec
-            mpdDurationSec > 0.0 -> mpdDurationSec / urls.size
-            else -> 4.0
-        }
-        val jobs = urls.mapIndexed { idx, url ->
-            DashSegmentJob(idx, url, idx * effPerSeg, (idx + 1) * effPerSeg)
-        }
-        return Triple(initUrl, jobs, jobs.last().endSec)
+    private fun formatRangedUriHeader(ranged: RangedUri?): String? {
+        if (ranged == null) return null
+        if (ranged.length <= 0L || ranged.length == C.LENGTH_UNSET.toLong() || ranged.start < 0L) return null
+        return "bytes=${ranged.start}-${ranged.start + ranged.length - 1L}"
     }
 
     // --- Section: SegmentSamplingAndUtilities ---
@@ -492,47 +519,6 @@ internal object UhStreamManifestParser {
 
     internal fun resolveLangDisplay(lang: String): String =
         if (lang.isBlank()) "" else Locale.forLanguageTag(lang).getDisplayLanguage(Locale.ENGLISH).ifBlank { lang.uppercase(Locale.ROOT) }
-
-    private fun extractDashRole(adaptBody: String): String {
-        val role = Regex("""<Role\b[^>]*value="([^"]+)"""", RegexOption.IGNORE_CASE).find(adaptBody)?.groupValues?.getOrNull(1).orEmpty().lowercase(Locale.ROOT)
-        return when {
-            role.contains("main") -> "Original"
-            role.contains("dub") -> "Dubbed"
-            role.contains("description") -> "Descriptive"
-            else -> ""
-        }
-    }
-
-    private fun xmlAttr(attrs: String, name: String): String? =
-        Regex("""\b$name="([^"]+)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)
-
-    private fun extractFirstTagText(xml: String, tag: String): String? =
-        Regex("""<$tag\b[^>]*>([^<]+)</$tag>""", RegexOption.IGNORE_CASE).find(xml)?.groupValues?.getOrNull(1)?.trim()
-
-    private fun unescapeXml(raw: String): String = raw
-        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
-
-    private fun substituteDashVars(tpl: String, repId: String, bandwidth: Long, number: Long, time: Long): String {
-        var out = tpl.replace("\$RepresentationID\$", repId).replace("\$Bandwidth\$", bandwidth.toString())
-        out = Regex("""\${'$'}Number(%0(\d+)d)?\${'$'}""").replace(out) { m ->
-            val w = m.groupValues.getOrNull(2)?.toIntOrNull()
-            if (w != null && w > 0) String.format(Locale.US, "%0${w}d", number) else number.toString()
-        }
-        out = Regex("""\${'$'}Time(%0(\d+)d)?\${'$'}""").replace(out) { m ->
-            val w = m.groupValues.getOrNull(2)?.toIntOrNull()
-            if (w != null && w > 0) String.format(Locale.US, "%0${w}d", time) else time.toString()
-        }
-        return out.replace("$$", "$")
-    }
-
-    private fun parseIsoDurationSec(iso: String?): Double {
-        if (iso.isNullOrBlank()) return 0.0
-        val m = Regex("""PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?""", RegexOption.IGNORE_CASE).find(iso) ?: return 0.0
-        val h = m.groupValues.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-        val min = m.groupValues.getOrNull(2)?.toDoubleOrNull() ?: 0.0
-        val s = m.groupValues.getOrNull(3)?.toDoubleOrNull() ?: 0.0
-        return h * 3600.0 + min * 60.0 + s
-    }
 
     fun resolveRelativeUrl(baseUrl: String, rel: String): String? =
         runCatching { URI(baseUrl).resolve(rel.trim()).toString() }.getOrNull()

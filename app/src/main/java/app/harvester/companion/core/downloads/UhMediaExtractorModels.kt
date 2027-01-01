@@ -68,6 +68,7 @@ internal data class UhExtractedAudioTrack(
     val codec: String = "",
     val role: String = "",
     val sampleRateHz: Int = 0,
+    val isSegmentedStream: Boolean = false,
 )
 
 internal data class UhExtractedFormat(
@@ -88,6 +89,7 @@ internal data class UhExtractedFormat(
     val sourceEngine: String = ENGINE_TIER_ALPHA, // "alpha" | "beta" | "gamma" | "native"
     val httpHeaders: Map<String, String> = emptyMap(),
     val nativeVariant: UhStreamQualityVariant? = null,
+    val isSegmentedStream: Boolean = false,
 )
 
 internal data class UhExtractedMedia(
@@ -144,8 +146,14 @@ internal object UhMediaSelectionHelpers {
         val nv = if (resolvedTab == 1) selectedAudio?.nativeVariant else videoFormat?.nativeVariant
         val kind = nv?.kind?.lowercase(Locale.ROOT).orEmpty()
         val url = (if (resolvedTab == 1) selectedAudio?.directUrl else videoFormat?.directUrl).orEmpty().lowercase(Locale.ROOT)
+        val segmentedFlag = if (resolvedTab == 1) {
+            selectedAudio?.isSegmentedStream == true
+        } else {
+            videoFormat?.isSegmentedStream == true
+        }
         return when {
-            kind == "hls" || kind == "dash" || url.contains(".m3u8") || url.contains(".mpd") -> ClipTrimCapability.SEGMENT_RANGE
+            segmentedFlag || kind == "hls" || kind == "dash" || url.contains(".m3u8") || url.contains(".mpd") ->
+                ClipTrimCapability.SEGMENT_RANGE
             else -> ClipTrimCapability.FULL_FILE_FALLBACK
         }
     }

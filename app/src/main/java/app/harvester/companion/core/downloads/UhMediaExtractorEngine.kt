@@ -15,8 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import mozilla.components.browser.state.state.content.DownloadState
@@ -33,6 +33,7 @@ internal object UhMediaExtractorEngine {
 
     const val MIME_EXTRACTOR_TASK = "application/x-uh-media-extract"
     const val PROBE_TIMEOUT_MS = 22_000L
+    const val ALPHA_PROBE_TIMEOUT_MS = 15_000L
     private const val TASK_URL_PREFIX = "uh-extract://"
 
     private val engineInitLock = Any()
@@ -150,10 +151,10 @@ internal object UhMediaExtractorEngine {
         prewarmScope.launch {
             runCatching {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                UhAndroidJsRuntimeBridge.prewarmAsync(appCtx)
                 UhMediaExtractorBeta.ensureBetaInitialized(downloadClient, newPipeReady)
                 if (ensurePythonEngineInitialized(appCtx)) {
-                    val py = UhMediaExtractorAlpha.preparePythonGlobals(appCtx)
-                    py.callAttr.invoke(py.builtins, "exec", arrayOf<Any?>("import json, yt_dlp\n_uh_register_webview_jcp()", py.pyGlobals))
+                    UhMediaExtractorAlpha.prewarmPythonBridge(appCtx)
                 }
             }.onFailure { t ->
                 UHLog.w("media_dl", "Prewarm skipped cleanly: ${t.message}")
@@ -197,13 +198,14 @@ internal object UhMediaExtractorEngine {
         val appCtx = context.applicationContext
         UhExtractorUpdater.scheduleBackgroundUpdateCheck(appCtx)
         val effectiveTimeout = timeoutMs.coerceIn(5_000L, 28_000L)
+        val alphaTimeout = minOf(ALPHA_PROBE_TIMEOUT_MS, effectiveTimeout)
         val isYt = isYouTubeUrl(cleanUrl)
         val isBetaSite = UhMediaExtractorBeta.isBetaSupportedUrl(cleanUrl)
         val isPlaylist = isYt && UhMediaExtractorAlpha.isYouTubePlaylistOrChannelUrl(cleanUrl)
 
-        val timedResult = withTimeoutOrNull(effectiveTimeout) {
-            when (engineMode) {
-                UhExtractorEngineMode.ALPHA -> {
+        val timedResult: Result<UhExtractedMedia> = when (engineMode) {
+            UhExtractorEngineMode.ALPHA -> {
+                withTimeoutOrNull(alphaTimeout + 1_000L) {
                     UhMediaExtractorAlpha.extractAlphaWithRecovery(
                         appCtx = appCtx,
                         pageUrl = cleanUrl,
@@ -213,10 +215,13 @@ internal object UhMediaExtractorEngine {
                         isPrivate = isPrivate,
                         headers = headers,
                         isPlaylistProbe = isPlaylist,
+                        timeoutMs = alphaTimeout,
                     )
-                }
+                } ?: Result.failure(IllegalStateException("Alpha extractor timed out after ${alphaTimeout / 1000L} seconds"))
+            }
 
-                UhExtractorEngineMode.BETA -> {
+            UhExtractorEngineMode.BETA -> {
+                withTimeoutOrNull(effectiveTimeout) {
                     UhMediaExtractorBeta.extractWithBetaEngine(
                         downloadClient = downloadClient,
                         newPipeReadyFlag = newPipeReady,
@@ -226,31 +231,39 @@ internal object UhMediaExtractorEngine {
                         fallbackDurationSec = fallbackDurationSec,
                         isPrivate = isPrivate,
                     )
-                }
+                } ?: Result.failure(IllegalStateException("Beta extractor timed out after ${effectiveTimeout / 1000L} seconds"))
+            }
 
-                UhExtractorEngineMode.STREAM -> {
-                    Result.failure(IllegalStateException("Use Stream Engine resolver for captured streams"))
-                }
+            UhExtractorEngineMode.STREAM -> {
+                Result.failure(IllegalStateException("Use Stream Engine resolver for captured streams"))
+            }
 
-                UhExtractorEngineMode.AUTO -> {
-                    when {
-                        isYt && !preferBetaFallback -> {
-                            // Race Beta (fast native) and Alpha (adaptive 4K + full subtitles) concurrently.
-                            coroutineScope {
-                                val partialEmitted = AtomicBoolean(false)
-                                val betaDeferred = async {
-                                    UhMediaExtractorBeta.extractWithBetaEngine(
-                                        downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
-                                    ).also { res ->
-                                        val media = res.getOrNull()
-                                        if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
-                                            onPartialResult?.invoke(media)
-                                        }
+            UhExtractorEngineMode.AUTO -> {
+                when {
+                    isYt && !preferBetaFallback -> {
+                        // Launch Beta (fast native) and Alpha (15s hard budget) in isolated supervisorScope:
+                        // Beta emits immediately on success and is NEVER discarded if Alpha fails or times out.
+                        supervisorScope {
+                            val partialEmitted = AtomicBoolean(false)
+                            val betaDeferred = async {
+                                runCatching {
+                                    withTimeoutOrNull(effectiveTimeout) {
+                                        UhMediaExtractorBeta.extractWithBetaEngine(
+                                            downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
+                                        )
+                                    } ?: Result.failure(IllegalStateException("Beta extractor timed out"))
+                                }.getOrElse {
+                                    if (it is CancellationException) throw it else Result.failure(it)
+                                }.also { res ->
+                                    val media = res.getOrNull()
+                                    if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
+                                        onPartialResult?.invoke(media)
                                     }
                                 }
-                                val alphaBudget = (effectiveTimeout * 4L / 5L).coerceIn(8_000L, 18_000L)
-                                val alphaDeferred = async {
-                                    (withTimeoutOrNull(alphaBudget) {
+                            }
+                            val alphaDeferred = async {
+                                runCatching {
+                                    withTimeoutOrNull(alphaTimeout + 1_000L) {
                                         UhMediaExtractorAlpha.extractAlphaWithRecovery(
                                             appCtx = appCtx,
                                             pageUrl = cleanUrl,
@@ -260,44 +273,48 @@ internal object UhMediaExtractorEngine {
                                             isPrivate = isPrivate,
                                             headers = headers,
                                             isPlaylistProbe = isPlaylist,
+                                            timeoutMs = alphaTimeout,
                                         )
-                                    } ?: Result.failure(IllegalStateException("Primary extractor timed out"))).also { res ->
-                                        val media = res.getOrNull()
-                                        if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
-                                            onPartialResult?.invoke(media)
-                                        }
+                                    } ?: Result.failure(IllegalStateException("Alpha extractor timed out"))
+                                }.getOrElse {
+                                    if (it is CancellationException) throw it else Result.failure(it)
+                                }.also { res ->
+                                    val media = res.getOrNull()
+                                    if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
+                                        onPartialResult?.invoke(media)
                                     }
                                 }
+                            }
 
-                                val betaRes = runCatching { betaDeferred.await() }
-                                    .getOrElse { if (it is CancellationException) throw it else Result.failure(it) }
-                                val alphaRes = runCatching { alphaDeferred.await() }
-                                    .getOrElse { if (it is CancellationException) throw it else Result.failure(it) }
-
-                                val alphaMedia = alphaRes.getOrNull()
-                                val betaMedia = betaRes.getOrNull()
-                                when {
-                                    alphaMedia != null && betaMedia != null -> Result.success(mergeDualEngineMedia(alphaMedia, betaMedia))
-                                    alphaMedia != null -> alphaRes
-                                    betaMedia != null -> betaRes
-                                    else -> Result.failure(
-                                        alphaRes.exceptionOrNull()
-                                            ?: betaRes.exceptionOrNull()
-                                            ?: IllegalStateException("No playable formats returned"),
-                                    )
-                                }
+                            val betaRes = betaDeferred.await()
+                            val alphaRes = alphaDeferred.await()
+                            val alphaMedia = alphaRes.getOrNull()?.takeIf(::hasUsableMedia)
+                            val betaMedia = betaRes.getOrNull()?.takeIf(::hasUsableMedia)
+                            when {
+                                alphaMedia != null && betaMedia != null -> Result.success(mergeDualEngineMedia(alphaMedia, betaMedia))
+                                alphaMedia != null -> alphaRes
+                                betaMedia != null -> betaRes
+                                else -> Result.failure(
+                                    betaRes.exceptionOrNull()
+                                        ?: alphaRes.exceptionOrNull()
+                                        ?: IllegalStateException("No playable formats returned"),
+                                )
                             }
                         }
+                    }
 
-                        isBetaSite -> {
-                            // Beta first on all 6 native Beta services (or when preferBetaFallback is set), then Alpha fallback.
-                            val betaRes = UhMediaExtractorBeta.extractWithBetaEngine(
+                    isBetaSite -> {
+                        // All 6 native Beta services run Beta first; only fall back to Alpha if Beta yields nothing.
+                        val betaRes = withTimeoutOrNull(effectiveTimeout) {
+                            UhMediaExtractorBeta.extractWithBetaEngine(
                                 downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
                             )
-                            val betaMedia = betaRes.getOrNull()
-                            if (betaMedia != null && hasUsableMedia(betaMedia)) {
-                                betaRes
-                            } else {
+                        } ?: Result.failure(IllegalStateException("Beta extractor timed out"))
+                        val betaMedia = betaRes.getOrNull()
+                        if (betaMedia != null && hasUsableMedia(betaMedia)) {
+                            betaRes
+                        } else {
+                            withTimeoutOrNull(alphaTimeout + 1_000L) {
                                 UhMediaExtractorAlpha.extractAlphaWithRecovery(
                                     appCtx = appCtx,
                                     pageUrl = cleanUrl,
@@ -307,11 +324,14 @@ internal object UhMediaExtractorEngine {
                                     isPrivate = isPrivate,
                                     headers = headers,
                                     isPlaylistProbe = isPlaylist,
+                                    timeoutMs = alphaTimeout,
                                 )
-                            }
+                            } ?: Result.failure(IllegalStateException("Alpha extractor timed out after ${alphaTimeout / 1000L} seconds"))
                         }
+                    }
 
-                        else -> {
+                    else -> {
+                        withTimeoutOrNull(alphaTimeout + 1_000L) {
                             UhMediaExtractorAlpha.extractAlphaWithRecovery(
                                 appCtx = appCtx,
                                 pageUrl = cleanUrl,
@@ -321,12 +341,13 @@ internal object UhMediaExtractorEngine {
                                 isPrivate = isPrivate,
                                 headers = headers,
                                 isPlaylistProbe = false,
+                                timeoutMs = alphaTimeout,
                             )
-                        }
+                        } ?: Result.failure(IllegalStateException("Alpha extractor timed out after ${alphaTimeout / 1000L} seconds"))
                     }
                 }
             }
-        } ?: Result.failure(IllegalStateException("Timed out after ${effectiveTimeout / 1000L} seconds"))
+        }
 
         timedResult.getOrNull()?.let { media ->
             UhMediaProbeCacheAndCheckpoints.putCachedProbe(cleanUrl, isPrivate, media, modeKey)

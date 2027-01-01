@@ -56,8 +56,8 @@ android {
     //    - AUTOMATICALLY run bug-hunting-audit, android-testing-qa, kotlin-control-flow,
     //      android-review-checklist, release-regression-guard, and verification-before-completion
     //      plus fresh JS/XML checks and `compile_applet` on EVERY batch without waiting to be asked.
-    versionCode = 292
-    versionName = "3.1.21"
+    versionCode = 293
+    versionName = "3.1.22"
 
     buildConfigField("String", "AMO_BASE_URL", "\"https://addons.mozilla.org\"")
     buildConfigField("String", "AMO_COLLECTION_NAME", "\"Extensions-for-Android\"")
@@ -306,6 +306,7 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
     implementation("dev.ffmpegkit-maintained:yt-dlp-android:2.0.2")
+    implementation("io.github.dokar3:quickjs-kt:1.1.4")
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.1")
     implementation("androidx.camera:camera-core:1.4.2")
     implementation("androidx.camera:camera-camera2:1.4.2")

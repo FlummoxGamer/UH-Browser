@@ -85,6 +85,8 @@
     function bustInterstitialAdWalls() {
         if (!C.isTopFrame || C.isCompatOrPaused() || C.isCaptchaHost()) return;
         if (C.isUserScrolling && C.isUserScrolling()) return;
+        const host = C.currentNormalizedHost();
+        if (host === "search.brave.com" || host.endsWith(".brave.com")) return;
         const shieldOn = C.pageProtectState && (C.pageProtectState.shieldLevel || 0) > 0;
         if (!shieldOn || !document.body) return;
         const vw = window.innerWidth || 0;
@@ -144,6 +146,8 @@
     function runAnnoyanceKillers() {
         if (!C.isTopFrame || !document.body || C.isCompatOrPaused() || C.isCaptchaHost()) return;
         if (C.isUserScrolling && C.isUserScrolling()) return;
+        const host = C.currentNormalizedHost();
+        if (host === "search.brave.com" || host.endsWith(".brave.com")) return;
         const st = C.pageProtectState;
         const shieldOn = st && (st.shieldLevel || 0) > 0;
         if (!shieldOn || st.annoyances === false) return;

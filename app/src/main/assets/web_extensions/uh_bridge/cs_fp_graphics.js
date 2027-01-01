@@ -214,7 +214,8 @@
                     if (typeof ctx2d[mName] === "function") {
                         const orig = ctx2d[mName];
                         ctx2d[mName] = cloak(function () {
-                            if (fpState.disabled || arguments.length < 2) {
+                            const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                            if (fpState.disabled || isSearchHost || arguments.length < 2) {
                                 return orig.apply(this, arguments);
                             }
                             try {

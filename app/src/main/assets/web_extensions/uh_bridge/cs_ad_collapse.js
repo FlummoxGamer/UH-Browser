@@ -76,8 +76,29 @@
         el.dataset.uhCollapsed = "1";
     }
 
+    function isProtectedSearchContainer(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el === document.body || el === document.documentElement) return true;
+        const tag = el.tagName;
+        if (tag === "MAIN" || tag === "HEADER" || tag === "FOOTER" || tag === "NAV" || tag === "ARTICLE" || tag === "FORM") return true;
+        const host = C.currentNormalizedHost();
+        const isSearchEngine = host === "search.brave.com" || host.endsWith(".brave.com") ||
+            /(?:^|\.)(?:google|duckduckgo|bing|startpage|kagi|ecosia|qwant)\.[a-z.]{2,}$/i.test(host) ||
+            host === "duckduckgo.com" || host === "bing.com";
+        if (isSearchEngine) {
+            const idCls = ((el.id || "") + " " + (typeof el.className === "string" ? el.className : "")).toLowerCase();
+            if (/(^|[\s_-])(search|results|serp|query|content|main|snippet|wrapper|container|page|card|body|center|app|svelte|portal)([\s_-]|$)/i.test(idCls) ||
+                el.hasAttribute("data-testid") || el.hasAttribute("role") || el.hasAttribute("aria-label") ||
+                el.id === "results" || el.id === "main" || el.id === "app" || idCls.includes("snippet")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function collapseElement(el) {
         if (!el || el.nodeType !== 1 || el.dataset.uhCollapsed === "1") return;
+        if (isProtectedSearchContainer(el)) return;
         if (el.tagName === "VIDEO" || el.tagName === "SOURCE" || (el.querySelector && el.querySelector("video"))) return;
         forceZeroBox(el);
         collapseEmptyAdAncestors(el.parentElement);
@@ -85,6 +106,7 @@
 
     function looksLikeAdWrapper(el) {
         if (!el || el === document.body || el === document.documentElement) return false;
+        if (isProtectedSearchContainer(el)) return false;
         const tag = el.tagName;
         if (tag === "MAIN" || tag === "HEADER" || tag === "FOOTER" || tag === "NAV" || tag === "ARTICLE") return false;
         if (tag === "INS" || tag === "ASIDE") return true;
@@ -100,7 +122,11 @@
         }
         if ((tag === "DIV" || tag === "SECTION") && el.children.length <= 5) {
             const text = (el.textContent || "").trim();
-            if (text.length === 0 || ORPHAN_AD_LABEL_RE.test(text)) return true;
+            if (text.length === 0 || ORPHAN_AD_LABEL_RE.test(text)) {
+                const host = C.currentNormalizedHost();
+                if (host === "search.brave.com" || host.includes("brave.com") || host.includes("google.")) return false;
+                return true;
+            }
         }
         return false;
     }
@@ -139,6 +165,7 @@
         let cur = parent;
         let depth = 0;
         while (cur && depth < 6 && cur !== document.body && cur !== document.documentElement) {
+            if (isProtectedSearchContainer(cur)) break;
             if (!looksLikeAdWrapper(cur)) break;
             if (hasOtherVisibleContent(cur)) break;
             forceZeroBox(cur);
@@ -168,6 +195,7 @@
                 let cur = el.parentElement;
                 let depth = 0;
                 while (cur && depth < 4 && cur !== document.body && cur !== document.documentElement) {
+                    if (isProtectedSearchContainer(cur)) break;
                     const tag = cur.tagName;
                     if (tag === "MAIN" || tag === "ARTICLE" || tag === "HEADER" || tag === "NAV" || tag === "FOOTER") break;
                     if (hasOtherVisibleContent(cur)) break;
@@ -175,7 +203,9 @@
                     cur = cur.parentElement;
                     depth++;
                 }
-                targets.push(target);
+                if (!isProtectedSearchContainer(target)) {
+                    targets.push(target);
+                }
             }
         } catch (_e) {}
         for (let i = 0; i < targets.length; i++) collapseElement(targets[i]);
@@ -194,6 +224,10 @@
                 if ((i & 15) === 15 && budgetStart && (performance.now() - budgetStart) > 3.0) break;
                 const el = slots[i];
                 if (!el || el === document.body || el === document.documentElement || checkedSlots.has(el)) continue;
+                if (isProtectedSearchContainer(el)) {
+                    checkedSlots.add(el);
+                    continue;
+                }
                 if (el.dataset && el.dataset.uhCollapsed === "1") {
                     ancestorChecks.push(el.parentElement);
                     checkedSlots.add(el);

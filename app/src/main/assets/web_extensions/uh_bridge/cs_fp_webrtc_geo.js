@@ -274,7 +274,8 @@
                 const origPerfNow = perfProto.now;
                 perfProto.now = cloak(function now() {
                     const raw = origPerfNow.apply(this, arguments);
-                    if (fpState.disabled || typeof raw !== "number" || !Number.isFinite(raw)) return raw;
+                    const isSearchHost = Boolean(root.__uhFpSync && root.__uhFpSync.isSearchEngineHost && root.__uhFpSync.isSearchEngineHost(win.location.hostname));
+                    if (fpState.disabled || isSearchHost || typeof raw !== "number" || !Number.isFinite(raw)) return raw;
                     const quantized = Math.floor(raw / 2) * 2 + getTimingOffset();
                     if (quantized < lastPerfNow) return lastPerfNow;
                     lastPerfNow = quantized;

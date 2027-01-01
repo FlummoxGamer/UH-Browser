@@ -129,7 +129,7 @@ internal object UhStreamDashAndDirectPipelines {
         val initFile = File(segDir, "init_map.bin")
         val initBytes = track.initUrl?.let { u ->
             if (initFile.isFile && initFile.length() > 0L) initFile.readBytes()
-            else (UhStreamDownloadEngine.fetchBytesResilient(u, referer, userAgent, headers, null)
+            else (UhStreamDownloadEngine.fetchBytesResilient(u, referer, userAgent, headers, track.initByteRange)
                 ?: throw IOException("Could not download DASH init segment")).also { initFile.writeBytes(it) }
         }
         var preBytes = initBytes?.size?.toLong() ?: 0L
@@ -150,7 +150,7 @@ internal object UhStreamDashAndDirectPipelines {
                     if (outSeg.isFile && outSeg.length() > 0L) return@async
                     sem.withPermit {
                         if (isCancelledOrPaused()) throw CancellationException("Cancelled")
-                        val bytes = UhStreamDownloadEngine.fetchBytesResilient(seg.url, referer, userAgent, headers, null)
+                        val bytes = UhStreamDownloadEngine.fetchBytesResilient(seg.url, referer, userAgent, headers, seg.byteRange)
                             ?: throw IOException("Failed to fetch DASH segment #${seg.index}")
                         UhStreamDownloadEngine.writeAtomically(outSeg, bytes)
                         onProgress(copiedBytes.addAndGet(bytes.size.toLong()), 0L, doneCount.incrementAndGet())

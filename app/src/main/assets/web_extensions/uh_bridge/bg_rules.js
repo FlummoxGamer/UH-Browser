@@ -103,7 +103,8 @@
         if (!host) return false;
         if (matchesDomainSet(host, CAPTCHA_VERIFICATION_DOMAINS)) return true;
         if (
-            (host === "google.com" || host.endsWith(".google.com") || host === "gstatic.com" || host.endsWith(".gstatic.com")) &&
+            (host === "google.com" || host.endsWith(".google.com") || host === "gstatic.com" || host.endsWith(".gstatic.com") ||
+             /(?:^|\.)(?:google|gstatic)\.[a-z.]{2,}$/i.test(host)) &&
             (lowerUrl.includes("/recaptcha/") || lowerUrl.includes("/sorry"))
         ) {
             return true;

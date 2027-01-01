@@ -6,6 +6,26 @@
 (function (root) {
     "use strict";
 
+    function isGoogleHost(h) {
+        if (!h) return false;
+        return /(?:^|\.)(?:google|gstatic)\.[a-z.]{2,}$/i.test(h) || h === "google.com" || h === "gstatic.com";
+    }
+
+    function isSearchEngineHost(host) {
+        var h = String(host || "").toLowerCase().replace(/^www\./, "");
+        if (!h) return false;
+        if (isGoogleHost(h)) return true;
+        return h === "search.brave.com" ||
+               h === "brave.com" || h.endsWith(".brave.com") ||
+               h === "duckduckgo.com" || h.endsWith(".duckduckgo.com") ||
+               h === "bing.com" || h.endsWith(".bing.com") ||
+               h === "startpage.com" || h.endsWith(".startpage.com") ||
+               h === "kagi.com" || h.endsWith(".kagi.com") ||
+               h === "ecosia.org" || h.endsWith(".ecosia.org") ||
+               h === "qwant.com" || h.endsWith(".qwant.com") ||
+               h === "yahoo.com" || h.endsWith(".search.yahoo.com");
+    }
+
     function isCaptchaFrame() {
         try {
             var h = (window.location.hostname || "").toLowerCase().replace(/^www\./, "");
@@ -28,15 +48,15 @@
             ) {
                 return true;
             }
-            if ((h === "google.com" || h.endsWith(".google.com") || h === "gstatic.com" || h.endsWith(".gstatic.com")) &&
-                (p.indexOf("/recaptcha/") >= 0 || p.indexOf("/sorry") === 0)) {
+            if (isGoogleHost(h) && (p.indexOf("/recaptcha/") >= 0 || p.indexOf("/sorry") >= 0 || q.indexOf("continue=") >= 0)) {
                 return true;
             }
             if (typeof document !== "undefined") {
                 if (
                     document.getElementById("challenge-running") ||
                     document.getElementById("cf-challenge-running") ||
-                    (document.querySelector && document.querySelector(".cf-turnstile, .h-captcha, .g-recaptcha"))
+                    document.getElementById("captcha-form") ||
+                    (document.querySelector && document.querySelector(".cf-turnstile, .h-captcha, .g-recaptcha, form[action*='sorry'], form[action*='recaptcha']"))
                 ) {
                     return true;
                 }
@@ -47,4 +67,6 @@
 
     var ns = root.__uhFpSync || (root.__uhFpSync = {});
     ns.isCaptchaFrame = isCaptchaFrame;
+    ns.isGoogleHost = isGoogleHost;
+    ns.isSearchEngineHost = isSearchEngineHost;
 })(globalThis);
