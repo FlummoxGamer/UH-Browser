@@ -9,7 +9,7 @@ description: Zero-local-APK CI parity and strict static Kotlin/Compose/JS/XML ve
 
 ## 1. Never Package APKs Locally; Keep Repo Clean
 - Never run `:app:assemble*` or `:app:bundle*`, and never leave `.gradle/`, `.kotlin/`, `build/`, `app/build/`, or keystores in the repo.
-- Run out-of-tree compile verification (`:app:compileDevDebugKotlin`) only when the environment supports it cleanly; if compilation is blocked or times out once due to sandbox limits, switch immediately to exhaustive static verification below and report clearly.
+- Never run `./gradlew` inside the AI Studio editor sandbox (even when `ANDROID_SDK_ROOT` exists): `isAiStudioAndroid = true` omits `dev`/`stable` flavors and heavy GeckoView/Compose/Chaquopy builds hit ~15-minute `RPC::DEADLINE_EXCEEDED` timeouts. Rely on exhaustive `< 5s` static verification below locally and leave APK compilation to GitHub Actions CI; only run out-of-tree `/tmp/uh-*` `:app:compileDevDebugKotlin` on full local workstations or CI runners.
 
 ## 2. Kotlin K2 & Footgun Detector Sweep
 - **Shadowing & qualifier collisions**: Never write fully qualified references like `app.harvester.companion.Foo` inside a scope that declares a local `val app = ...` — import symbols at top level instead.

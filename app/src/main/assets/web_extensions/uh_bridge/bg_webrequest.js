@@ -402,27 +402,54 @@
     function classifyMediaHint(url, type, mime) {
         const lower = String(url || "").toLowerCase();
         const m = String(mime || "").toLowerCase();
-        if (m.includes("mpegurl") || m.includes("x-mpegurl") || /\.m3u8(\?|#|$)/i.test(lower) || /\/m3u8(\/|\?|#|$)/i.test(lower) || /[?&](?:type|format|ext)=m3u8\b/i.test(lower)) return "hls";
-        if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower) || /[?&](?:type|format|ext)=mpd\b/i.test(lower)) return "dash";
-        if (/\.vtt(\?|#|$)|\.srt(\?|#|$)|\.ttml(\?|#|$)|\.ass(\?|#|$)/i.test(lower) || m.startsWith("text/vtt")) return "subtitle";
-        if (/\.(ts|m4s|cmf[av]|key)(\?|#|$)/i.test(lower)) return "";
+        if (
+            m.includes("mpegurl") ||
+            m.includes("x-mpegurl") ||
+            /\.m3u8(\?|#|$)/i.test(lower) ||
+            /\/m3u8(\/|\?|#|$)/i.test(lower) ||
+            /[?&](?:type|format|ext)=m3u8\b/i.test(lower) ||
+            (/(?:^|\/)(?:master|playlist|index)\.txt(\?|#|$)/i.test(lower) && m.includes("text/"))
+        ) {
+            return "hls";
+        }
+        if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower) || /[?&](?:type|format|ext)=mpd\b/i.test(lower)) {
+            return "dash";
+        }
+        if (
+            /\.(vtt|srt|ttml|ass|ssa|dfxp|sbv|srv[123])(\?|#|$)/i.test(lower) ||
+            /\/timedtext(\?|#|$)/i.test(lower) ||
+            m.startsWith("text/vtt") ||
+            m.includes("application/ttml") ||
+            m.includes("application/x-subrip") ||
+            m.includes("text/srt") ||
+            (/[?&]fmt=(vtt|srt|ttml|srv[123]|json3)\b/i.test(lower) && (lower.includes("timedtext") || lower.includes("caption") || lower.includes("sub")))
+        ) {
+            return "subtitle";
+        }
+        if (/\.(ts|m4s|cmf[av]|fmp4|key)(\?|#|$)/i.test(lower)) return "";
         if (type !== "media" && /(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b/i.test(lower) && !m.includes("mpegurl") && !m.includes("dash")) return "";
         if (m.startsWith("audio/") || /\.(m4a|mp3|ogg|opus|aac|flac)(\?|#|$)/i.test(lower)) return "audio";
         if (type === "media" || m.startsWith("video/") || /\.(mp4|webm|m4v|mov|mkv)(\?|#|$)/i.test(lower)) return "video";
-        if (lower.includes("/videoplayback") && (m.startsWith("application/octet-stream") || m.includes("video") || m.includes("audio"))) {
-            return m.includes("audio") ? "audio" : "video";
+        if (lower.includes("/videoplayback") && (m.startsWith("application/octet-stream") || m.includes("video") || m.includes("audio") || !m)) {
+            return (m.includes("audio") || lower.includes("mime=audio")) ? "audio" : "video";
         }
         return "";
     }
 
-    function parseResponseContentLength(respHeaders) {
+    function parseResponseMediaMeta(respHeaders) {
         let len = 0;
         let rangeTotal = 0;
+        let contentType = "";
+        let acceptRanges = "";
         for (let i = 0; i < respHeaders.length; i++) {
             const h = respHeaders[i];
             if (!h || !h.name || !h.value) continue;
             const ln = h.name.toLowerCase();
-            if (ln === "content-range") {
+            if (ln === "content-type") {
+                contentType = String(h.value || "");
+            } else if (ln === "accept-ranges") {
+                acceptRanges = String(h.value || "").trim().toLowerCase();
+            } else if (ln === "content-range") {
                 const slash = String(h.value).lastIndexOf("/");
                 if (slash >= 0) {
                     const parsed = parseInt(String(h.value).slice(slash + 1).trim(), 10);
@@ -433,7 +460,11 @@
                 if (Number.isFinite(parsed) && parsed > 0) len = parsed;
             }
         }
-        return rangeTotal > 0 ? rangeTotal : len;
+        return {
+            contentType,
+            contentLength: rangeTotal > 0 ? rangeTotal : len,
+            acceptRanges: acceptRanges || (rangeTotal > 0 ? "bytes" : "")
+        };
     }
 
     function collectHeadersForUrl(url) {
@@ -444,50 +475,68 @@
         return Object.assign({}, hostHdrs || {}, exactHdrs || {});
     }
 
-    function detectStandaloneMediaUrl(details, pageUrl, contentType, contentLength) {
+    function extractUrlMediaMeta(rawUrl, kind) {
+        const out = { itag: "", vpMime: "", clen: 0, langCode: "", label: "", isAuto: false };
+        try {
+            const u = new URL(rawUrl);
+            const lower = rawUrl.toLowerCase();
+            if (lower.includes("/videoplayback")) {
+                out.itag = u.searchParams.get("itag") || "";
+                out.vpMime = u.searchParams.get("mime") || "";
+                const cl = parseInt(u.searchParams.get("clen") || "0", 10);
+                if (Number.isFinite(cl) && cl > 0) out.clen = cl;
+            }
+            if (kind === "subtitle") {
+                out.langCode = (u.searchParams.get("tlang") || u.searchParams.get("lang") || u.searchParams.get("hl") || "").trim();
+                out.label = (u.searchParams.get("name") || "").trim();
+                out.isAuto = (u.searchParams.get("kind") || "").toLowerCase() === "asr";
+            }
+        } catch (_e) {}
+        return out;
+    }
+
+    function detectStandaloneMediaUrl(details, pageUrl, contentType, contentLength, acceptRanges) {
         if (!details || !details.url) return;
+        if (shieldState.deepSniffer === false && details.type !== "media") return;
         const kind = classifyMediaHint(details.url, details.type, contentType);
         if (!kind) return;
         const tabId = (typeof details.tabId === "number") ? details.tabId : -1;
+        const urlMeta = extractUrlMediaMeta(details.url, kind);
+        const resolvedLen = Math.max(contentLength || 0, urlMeta.clen || 0);
         const cacheKey = tabId + "|" + details.url;
         const now = Date.now();
         const prev = recentMediaEmitCache.get(cacheKey);
         const capturedHeaders = collectHeadersForUrl(details.url);
         const hasHeaders = Object.keys(capturedHeaders).length > 0;
-        const hasNewMeta = Boolean(contentType) || (contentLength > 0) || hasHeaders;
+        const hasNewMeta = Boolean(contentType) || (resolvedLen > 0) || hasHeaders;
         if (prev) {
             const age = now - prev.ts;
-            const upgraded = (!prev.hadMeta && hasNewMeta) || (contentLength > prev.len);
+            const upgraded = (!prev.hadMeta && hasNewMeta) || (resolvedLen > prev.len);
             if (!upgraded && age < 8000) return;
             if (upgraded && age < 150) return;
         }
-        if (recentMediaEmitCache.size > 260) recentMediaEmitCache.clear();
+        if (recentMediaEmitCache.size > 360) recentMediaEmitCache.clear();
         recentMediaEmitCache.set(cacheKey, {
             ts: now,
             hadMeta: hasNewMeta,
-            len: Math.max(prev ? prev.len : 0, contentLength || 0)
+            len: Math.max(prev ? prev.len : 0, resolvedLen)
         });
-        const lowerUrlForItag = String(details.url || "");
-        let itag = "";
-        let vpMime = "";
-        if (lowerUrlForItag.toLowerCase().includes("/videoplayback")) {
-            try {
-                const u = new URL(lowerUrlForItag);
-                itag = u.searchParams.get("itag") || "";
-                vpMime = u.searchParams.get("mime") || "";
-            } catch (_e) {}
-        }
+        const finalPageUrl = pageUrl || details.documentUrl || details.originUrl || "";
         try {
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STREAM_DETECTED",
                 kind: kind,
                 tabId: tabId,
                 url: details.url,
-                pageUrl: pageUrl || details.documentUrl || details.originUrl || "",
-                referer: details.documentUrl || details.originUrl || pageUrl || "",
-                mime: contentType || vpMime || "",
-                itag: itag,
-                contentLength: contentLength || 0,
+                pageUrl: finalPageUrl,
+                referer: details.documentUrl || details.originUrl || finalPageUrl || "",
+                mime: contentType || urlMeta.vpMime || "",
+                itag: urlMeta.itag,
+                langCode: urlMeta.langCode,
+                label: urlMeta.label,
+                isAuto: urlMeta.isAuto,
+                acceptRanges: acceptRanges || "",
+                contentLength: resolvedLen,
                 headers: capturedHeaders
             }).catch(() => {});
         } catch (_e) {}
@@ -525,25 +574,17 @@
             ["blocking", "responseHeaders"]
         );
 
-        // 4B) Non-blocking media Content-Type & Content-Length observer so videoplayback variants are inspected without stalling chunks
+        // 4B) Non-blocking media & subtitle observer without stalling playback chunks
         api.webRequest.onHeadersReceived.addListener(
             (details) => {
                 try {
                     if (!details || !details.url) return;
                     if (PURE_SEGMENT_CHUNK_RE.test(details.url)) return;
                     const respHeaders = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
-                    let ct = "";
-                    for (let i = 0; i < respHeaders.length; i++) {
-                        const h = respHeaders[i];
-                        if (h && h.name && h.name.toLowerCase() === "content-type") {
-                            ct = String(h.value || "");
-                            break;
-                        }
-                    }
-                    const clen = parseResponseContentLength(respHeaders);
+                    const meta = parseResponseMediaMeta(respHeaders);
                     const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
                     const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
-                    detectStandaloneMediaUrl(details, tabUrl, ct, clen);
+                    detectStandaloneMediaUrl(details, tabUrl, meta.contentType, meta.contentLength, meta.acceptRanges);
                 } catch (_e) {}
             },
             { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "fetch", "object", "other"] },

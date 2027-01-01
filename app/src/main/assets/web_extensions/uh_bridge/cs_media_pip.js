@@ -26,8 +26,10 @@
     let lastPerfScanAt = 0;
     let lastOverlayTouchSent = false;
     let lastSentInactiveAt = 0;
+    let lastMediaSniffAtMs = 0;
     const subTrackListeners = new WeakSet();
     const reportedPerfStreams = new Set();
+    const reportedSniffSubs = new Set();
     const audioBoostNodes = new WeakMap();
     const startedMediaSet = new WeakSet();
     const savedParentOverflow = new WeakMap();
@@ -203,9 +205,29 @@
                     atMs: Date.now()
                 };
                 scheduleMediaReport(25);
+            } else if (d.type === "UH_MEDIA_SNIFF_BUNDLE" && d.bundle) {
+                api.runtime.sendMessage({
+                    type: "UH_MEDIA_SNIFF_BUNDLE",
+                    bundle: d.bundle
+                }).catch(() => {});
             }
         } catch (_e) {}
     });
+
+    function requestPageSniffBundle(force) {
+        const now = Date.now();
+        if (!force && (now - lastMediaSniffAtMs) < 2200) return;
+        lastMediaSniffAtMs = now;
+        try {
+            if (typeof C.ensureInjectScript === "function") {
+                C.ensureInjectScript().then(() => {
+                    try { window.postMessage({ type: "UH_MEDIA_SNIFF_REQUEST" }, "*"); } catch (_e) {}
+                }).catch(() => {});
+            } else {
+                window.postMessage({ type: "UH_MEDIA_SNIFF_REQUEST" }, "*");
+            }
+        } catch (_e) {}
+    }
 
     function requestPageSubBridgeList(force) {
         const now = Date.now();
@@ -294,14 +316,32 @@
         }).catch(() => {});
     }
 
+    function emitPerfOrDomSubtitle(urlStr, langCode, label, isAuto) {
+        if (!urlStr || !/^https?:\/\//i.test(urlStr)) return;
+        if (reportedSniffSubs.has(urlStr)) return;
+        if (reportedSniffSubs.size > 240) reportedSniffSubs.clear();
+        reportedSniffSubs.add(urlStr);
+        api.runtime.sendMessage({
+            type: "UH_MEDIA_STREAM_FOUND",
+            url: urlStr,
+            kind: "subtitle",
+            langCode: String(langCode || ""),
+            label: String(label || ""),
+            isAuto: isAuto === true,
+            pageUrl: window.location.href,
+            referer: window.location.href
+        }).catch(() => {});
+    }
+
     function scanPerformanceMediaStreams(force) {
         try {
             const now = Date.now();
             if (!force && (now - lastPerfScanAt) < 2500) return;
             lastPerfScanAt = now;
+            requestPageSniffBundle(Boolean(force));
             try {
                 const mediaEls = document.querySelectorAll("video, audio, video source, audio source");
-                for (let i = 0; i < mediaEls.length && i < 24; i++) {
+                for (let i = 0; i < mediaEls.length && i < 32; i++) {
                     const node = mediaEls[i];
                     const u = String((node && (node.currentSrc || node.src || (node.getAttribute && node.getAttribute("src")))) || "").trim();
                     if (!u || !/^https?:\/\//i.test(u)) continue;
@@ -309,15 +349,33 @@
                     const k = /\.m3u8(\?|#|$)/i.test(low) ? "hls" : (/\.mpd(\?|#|$)/i.test(low) ? "dash" : (node.tagName === "AUDIO" ? "audio" : "video"));
                     emitPerfOrDomStream(u, k);
                 }
+                const trackEls = document.querySelectorAll("video track[src], audio track[src]");
+                for (let i = 0; i < trackEls.length && i < 48; i++) {
+                    const tr = trackEls[i];
+                    const tu = String((tr && (tr.src || (tr.getAttribute && tr.getAttribute("src")))) || "").trim();
+                    if (!tu || !/^https?:\/\//i.test(tu)) continue;
+                    const kindAttr = String((tr.kind || (tr.getAttribute && tr.getAttribute("kind")) || "")).toLowerCase();
+                    if (kindAttr === "metadata" || kindAttr === "chapters" || kindAttr === "thumbnails") continue;
+                    emitPerfOrDomSubtitle(
+                        tu,
+                        tr.srclang || (tr.getAttribute && tr.getAttribute("srclang")) || "",
+                        tr.label || (tr.getAttribute && tr.getAttribute("label")) || "",
+                        false
+                    );
+                }
             } catch (_e) {}
             if (!window.performance || typeof window.performance.getEntriesByType !== "function") return;
             const entries = window.performance.getEntriesByType("resource");
             if (!entries || !entries.length) return;
-            const start = Math.max(0, entries.length - 120);
+            const start = Math.max(0, entries.length - 160);
             for (let i = entries.length - 1; i >= start; i--) {
                 const name = String((entries[i] && entries[i].name) || "").trim();
                 if (!name || !/^https?:\/\//i.test(name)) continue;
                 const low = name.toLowerCase();
+                if (/\.(vtt|srt|ttml|dfxp|ass|ssa|sbv)(\?|#|$)/i.test(low) || low.includes("/api/timedtext")) {
+                    emitPerfOrDomSubtitle(name, "", "", low.includes("kind=asr"));
+                    continue;
+                }
                 let kind = "";
                 if (/\.m3u8(\?|#|$)/i.test(low) || /\/m3u8(\/|\?|#|$)/i.test(low) || (low.includes("/hls/") && low.includes("m3u8"))) kind = "hls";
                 else if (/\.mpd(\?|#|$)/i.test(low) || low.includes("manifest.mpd")) kind = "dash";
@@ -1104,6 +1162,8 @@
         if (curHref && curHref !== lastReportedHref) {
             lastReportedHref = curHref;
             reportedPerfStreams.clear();
+            reportedSniffSubs.clear();
+            lastMediaSniffAtMs = 0;
             lastBridgeSubState = null;
         }
         const prev = activeMediaEl;

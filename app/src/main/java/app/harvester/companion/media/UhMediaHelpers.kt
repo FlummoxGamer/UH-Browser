@@ -301,6 +301,7 @@ internal object UhMediaStateReconciler {
         web: WebMediaCache,
         detectedStreams: List<UhDetectedStream>,
         detectedSubtitles: List<String>,
+        detectedSubtitleTracks: List<UhDetectedSubtitle> = emptyList(),
         geckoArtworkBitmap: Bitmap?,
         geckoArtworkKey: String,
         ioScope: CoroutineScope,
@@ -416,6 +417,7 @@ internal object UhMediaStateReconciler {
             audioTracks = if (webMatchesPage) web.audioTracks else emptyList(),
             detectedStreams = if (isPrivate) emptyList() else detectedStreams,
             detectedSubtitles = if (isPrivate) emptyList() else detectedSubtitles,
+            detectedSubtitleTracks = if (isPrivate) emptyList() else detectedSubtitleTracks,
             updatedAtMs = nowMs,
         )
     }
@@ -425,6 +427,7 @@ internal object UhMediaStateReconciler {
         web: WebMediaCache,
         detectedStreams: List<UhDetectedStream>,
         detectedSubtitles: List<String>,
+        detectedSubtitleTracks: List<UhDetectedSubtitle> = emptyList(),
         onFetchWebArtwork: (String) -> Unit,
     ): UhMediaSnapshot {
         val isPrivate = tab.content.private
@@ -472,6 +475,7 @@ internal object UhMediaStateReconciler {
             audioTracks = web.audioTracks,
             detectedStreams = if (isPrivate) emptyList() else detectedStreams,
             detectedSubtitles = if (isPrivate) emptyList() else detectedSubtitles,
+            detectedSubtitleTracks = if (isPrivate) emptyList() else detectedSubtitleTracks,
             updatedAtMs = System.currentTimeMillis(),
         )
     }

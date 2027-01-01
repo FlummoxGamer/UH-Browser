@@ -23,8 +23,8 @@
         "x-requested-with"
     ]);
 
-    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|cmf[av]|fmp4|key|vtt|srt|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg|opus|aac|flac)(\?|#|$)/i;
-    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|dash|stream|videoplayback|manifest|playlist|master|chunklist|segment|seg|chunk|frag|vod|live|license|widevine|drm)\b/i;
+    const VIDEO_MEDIA_EXT_RE = /\.(m3u8|mpd|ts|m4s|cmf[av]|fmp4|key|vtt|srt|ttml|dfxp|ass|ssa|sbv|mp4|webm|mkv|m4v|mov|m4a|mp3|ogg|opus|aac|flac)(\?|#|$)/i;
+    const VIDEO_EMBED_PATH_RE = /\/(embed|player|hls|dash|stream|videoplayback|timedtext|manifest|playlist|master|chunklist|segment|seg|chunk|frag|vod|live|license|widevine|drm|caption|subtitle)/i;
     const MEDIA_CHUNK_FAST_RE = /\.(ts|m4s|cmf[av]|fmp4)(\?|#|$)/i;
 
     const recentMediaHeaders = new Map();
@@ -51,13 +51,13 @@
             }
         }
         if (!found) return;
-        if (recentMediaHeaders.size >= 160) {
+        if (recentMediaHeaders.size >= 220) {
             const oldest = recentMediaHeaders.keys().next().value;
             if (oldest !== undefined) recentMediaHeaders.delete(oldest);
         }
         recentMediaHeaders.set(url, captured);
         if (host) {
-            if (recentHostMediaHeaders.size >= 64) {
+            if (recentHostMediaHeaders.size >= 80) {
                 const oldestHost = recentHostMediaHeaders.keys().next().value;
                 if (oldestHost !== undefined) recentHostMediaHeaders.delete(oldestHost);
             }
@@ -74,7 +74,7 @@
             if (ln === "range") return true;
             if (ln === "accept" && h.value) {
                 const v = String(h.value).toLowerCase();
-                if (v.includes("video/") || v.includes("audio/") || v.includes("mpegurl") || v.includes("dash+xml")) {
+                if (v.includes("video/") || v.includes("audio/") || v.includes("mpegurl") || v.includes("dash+xml") || v.includes("text/vtt")) {
                     return true;
                 }
             }
@@ -139,7 +139,7 @@
                             VIDEO_EMBED_PATH_RE.test(reqUrlStr) ||
                             hasMediaLikeRequestHeader(rawHeaders) ||
                             ((details.type === "xmlhttprequest" || details.type === "fetch") &&
-                                (/(m3u8|mpd|video|audio|stream|hls|dash|media|master|playlist)/i.test(reqUrlStr) ||
+                                (/(m3u8|mpd|video|audio|stream|hls|dash|media|master|playlist|timedtext|vtt|srt|ttml|caption|subtitle)/i.test(reqUrlStr) ||
                                     (typeof details.frameId === "number" && details.frameId > 0))))
                     ) {
                         recordMediaRequestHeaders(reqUrlStr, rawHeaders);

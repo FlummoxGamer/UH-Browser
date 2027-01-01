@@ -56,6 +56,32 @@ data class UhDetectedStream(
     val headers: Map<String, String> = emptyMap(),
     val detectedAtMs: Long = System.currentTimeMillis(),
     val isPrivate: Boolean = false,
+    val qualityLabel: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val fps: Int = 0,
+    val bitrateBps: Long = 0L,
+    val codec: String = "",
+    val langCode: String = "",
+    val label: String = "",
+    val isAudioOnly: Boolean = false,
+    val isVideoOnly: Boolean = false,
+    val durationSec: Double = 0.0,
+    val acceptRanges: Boolean = false,
+)
+
+data class UhDetectedSubtitle(
+    val url: String,
+    val langCode: String = "",
+    val label: String = "",
+    val isAuto: Boolean = false,
+    val mime: String = "",
+    val pageUrl: String = "",
+    val referer: String = "",
+    val headers: Map<String, String> = emptyMap(),
+    val tabId: String = "",
+    val isPrivate: Boolean = false,
+    val detectedAtMs: Long = System.currentTimeMillis(),
 )
 
 data class UhMediaSnapshot(
@@ -95,6 +121,7 @@ data class UhMediaSnapshot(
     val audioTracks: List<UhMediaTrack> = emptyList(),
     val detectedStreams: List<UhDetectedStream> = emptyList(),
     val detectedSubtitles: List<String> = emptyList(),
+    val detectedSubtitleTracks: List<UhDetectedSubtitle> = emptyList(),
     val updatedAtMs: Long = 0L,
 )
 
@@ -142,15 +169,21 @@ object UhMediaController {
     @Volatile
     private var nativeBridge: UhNativePlayerBridge? = null
 
+    private class PageSniffBucket(
+        val isPrivate: Boolean,
+        val streams: LinkedHashMap<String, UhDetectedStream> = LinkedHashMap(),
+        val subtitles: LinkedHashMap<String, UhDetectedSubtitle> = LinkedHashMap(),
+    )
+
+    private const val MAX_SNIFF_BUCKETS = 16
+    private const val MAX_STREAMS_PER_BUCKET = 60
+    private const val MAX_SUBS_PER_BUCKET = 120
+
     private val streamLock = Any()
-    private val recentStreams = ArrayList<UhDetectedStream>(24)
-    private val recentSubtitles = ArrayList<String>(12)
-    @Volatile
-    private var lastStreamPageHost: String = ""
-    @Volatile
-    private var lastStreamPageKey: String = ""
-    @Volatile
-    private var lastStreamTabId: String = ""
+    private val sniffBuckets = object : LinkedHashMap<String, PageSniffBucket>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PageSniffBucket>?): Boolean =
+            size > MAX_SNIFF_BUCKETS
+    }
 
     @Volatile
     private var optimisticPlayState: Boolean? = null
@@ -355,50 +388,55 @@ object UhMediaController {
         val referer = json.optString("referer", "").trim()
         val mime = json.optString("mime", "").trim()
         val itag = json.optString("itag", "").trim()
+        val langCode = json.optString("langCode", "").trim()
+        val label = json.optString("label", "").trim()
+        val isAuto = json.optBoolean("isAuto", false)
+        val qualityLabel = json.optString("qualityLabel", "").trim()
+        val width = json.optInt("width", 0).coerceAtLeast(0)
+        val height = json.optInt("height", 0).coerceAtLeast(0)
+        val fps = json.optInt("fps", 0).coerceAtLeast(0)
+        val bitrateBps = json.optLong("bitrateBps", 0L).coerceAtLeast(0L)
+        val codec = json.optString("codec", "").trim()
+        val durationSec = json.optDouble("durationSec", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 }
+        val acceptRanges = json.optBoolean("acceptRanges", false)
         val extTabKey = json.optInt("tabId", -1).takeIf { it >= 0 }?.let { "ext:$it" }.orEmpty()
         val contentLength = json.optLong("contentLength", 0L).coerceAtLeast(0L)
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         val hdrsObj = json.optJSONObject("headers")
-        val capturedHeaders = if (hdrsObj != null) {
-            buildMap {
-                val keys = hdrsObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = hdrsObj.optString(k, "").trim()
-                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
-                }
-            }
-        } else {
-            emptyMap()
-        }
+        val capturedHeaders = parseHeaderMap(hdrsObj)
         val activeTopUrl = _state.value.pageUrl.ifBlank { pageUrl }
         val resolvedPageUrl = if (pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)) pageUrl else activeTopUrl
-        val pageHost = extractHostSafe(resolvedPageUrl)
-        val pageKey = canonicalPageKey(resolvedPageUrl)
         val activePrivate = findActiveTab()?.content?.private ?: _state.value.isPrivate
-        var detectedItem: UhDetectedStream? = null
+        val bucketKey = buildBucketKey(resolvedPageUrl, activePrivate, extTabKey)
+
+        var recordedHeadersUrl = ""
+        var recordedHeaders: Map<String, String> = emptyMap()
         synchronized(streamLock) {
-            val hostSwitched = pageHost.isNotBlank() && lastStreamPageHost.isNotBlank() && lastStreamPageHost != pageHost
-            val pageKeySwitched = pageKey.isNotBlank() && lastStreamPageKey.isNotBlank() && lastStreamPageKey != pageKey
-            val tabSwitched = extTabKey.isNotBlank() && lastStreamTabId.isNotBlank() && lastStreamTabId != extTabKey
-            if (hostSwitched || pageKeySwitched || tabSwitched) {
-                if (hostSwitched || pageKeySwitched) recentSubtitles.clear()
-                recentStreams.removeAll { s ->
-                    val sKey = canonicalPageKey(s.pageUrl)
-                    (pageHost.isNotBlank() && extractHostSafe(s.pageUrl) != pageHost) ||
-                        (pageKey.isNotBlank() && sKey.isNotBlank() && sKey != pageKey) ||
-                        (extTabKey.isNotBlank() && s.tabId.startsWith("ext:") && s.tabId != extTabKey)
-                }
-            }
-            if (pageHost.isNotBlank()) lastStreamPageHost = pageHost
-            if (pageKey.isNotBlank()) lastStreamPageKey = pageKey
-            if (extTabKey.isNotBlank()) lastStreamTabId = extTabKey
+            val bucket = sniffBuckets.getOrPut(bucketKey) { PageSniffBucket(isPrivate = activePrivate) }
             if (kind == "subtitle") {
-                recentSubtitles.removeAll { it == url }
-                recentSubtitles.add(url)
-                if (recentSubtitles.size > 12) recentSubtitles.removeAt(0)
+                val prevSub = bucket.subtitles[url]
+                val mergedSubHeaders = (prevSub?.headers.orEmpty()) + capturedHeaders
+                val subItem = UhDetectedSubtitle(
+                    url = url,
+                    langCode = langCode.ifBlank { prevSub?.langCode.orEmpty() },
+                    label = label.ifBlank { prevSub?.label.orEmpty() },
+                    isAuto = isAuto || (prevSub?.isAuto == true),
+                    mime = mime.ifBlank { prevSub?.mime.orEmpty() },
+                    pageUrl = resolvedPageUrl.ifBlank { prevSub?.pageUrl.orEmpty() },
+                    referer = referer.ifBlank { prevSub?.referer.orEmpty() }.ifBlank { resolvedPageUrl },
+                    headers = mergedSubHeaders,
+                    tabId = extTabKey.ifBlank { prevSub?.tabId.orEmpty() },
+                    isPrivate = activePrivate || (prevSub?.isPrivate == true),
+                )
+                bucket.subtitles.remove(url)
+                bucket.subtitles[url] = subItem
+                trimMapHead(bucket.subtitles, MAX_SUBS_PER_BUCKET)
+                if (mergedSubHeaders.isNotEmpty()) {
+                    recordedHeadersUrl = url
+                    recordedHeaders = mergedSubHeaders
+                }
             } else {
-                val prev = recentStreams.firstOrNull { it.url == url }
+                val prev = bucket.streams[url]
                 val mergedHeaders = (prev?.headers.orEmpty()) + capturedHeaders
                 val resolvedMime = mime.ifBlank { prev?.mime.orEmpty() }
                 val resolvedKind = when {
@@ -417,21 +455,186 @@ object UhMediaController {
                     contentLength = maxOf(prev?.contentLength ?: 0L, contentLength),
                     headers = mergedHeaders,
                     isPrivate = activePrivate || (prev?.isPrivate == true),
+                    qualityLabel = qualityLabel.ifBlank { prev?.qualityLabel.orEmpty() },
+                    width = maxOf(prev?.width ?: 0, width),
+                    height = maxOf(prev?.height ?: 0, height),
+                    fps = maxOf(prev?.fps ?: 0, fps),
+                    bitrateBps = maxOf(prev?.bitrateBps ?: 0L, bitrateBps),
+                    codec = codec.ifBlank { prev?.codec.orEmpty() },
+                    langCode = langCode.ifBlank { prev?.langCode.orEmpty() },
+                    label = label.ifBlank { prev?.label.orEmpty() },
+                    isAudioOnly = resolvedKind == "audio" || (prev?.isAudioOnly == true),
+                    isVideoOnly = (prev?.isVideoOnly == true),
+                    durationSec = maxOf(prev?.durationSec ?: 0.0, durationSec),
+                    acceptRanges = acceptRanges || (prev?.acceptRanges == true),
                 )
-                recentStreams.removeAll { it.url == url }
-                recentStreams.add(item)
-                if (recentStreams.size > 24) recentStreams.removeAt(0)
-                detectedItem = item
+                bucket.streams.remove(url)
+                bucket.streams[url] = item
+                trimMapHead(bucket.streams, MAX_STREAMS_PER_BUCKET)
+                if (mergedHeaders.isNotEmpty()) {
+                    recordedHeadersUrl = url
+                    recordedHeaders = mergedHeaders
+                }
             }
         }
-        detectedItem?.let { item ->
-            if (item.headers.isNotEmpty()) {
-                UhMediaStreamDownloader.recordCapturedHeaders(item.url, item.headers)
+        if (recordedHeadersUrl.isNotBlank() && recordedHeaders.isNotEmpty() && !activePrivate) {
+            UhMediaStreamDownloader.recordCapturedHeaders(recordedHeadersUrl, recordedHeaders)
+        }
+        refreshActiveSnapshotSniffedLists()
+    }
+
+    fun onWebMediaSniffBundle(json: JSONObject) {
+        val pageUrl = json.optString("pageUrl", "").trim()
+        val referer = json.optString("referer", "").trim()
+        val extTabKey = json.optInt("tabId", -1).takeIf { it >= 0 }?.let { "ext:$it" }.orEmpty()
+        val resolvedPageUrl = if (pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)) {
+            pageUrl
+        } else {
+            _state.value.pageUrl
+        }
+        if (resolvedPageUrl.isBlank()) return
+        val activePrivate = findActiveTab()?.content?.private ?: _state.value.isPrivate
+        val bucketKey = buildBucketKey(resolvedPageUrl, activePrivate, extTabKey)
+        val hdrPairs = ArrayList<Pair<String, Map<String, String>>>()
+
+        synchronized(streamLock) {
+            val bucket = sniffBuckets.getOrPut(bucketKey) { PageSniffBucket(isPrivate = activePrivate) }
+            val streamsArr = json.optJSONArray("streams")
+            if (streamsArr != null) {
+                for (i in 0 until streamsArr.length().coerceAtMost(80)) {
+                    val s = streamsArr.optJSONObject(i) ?: continue
+                    val u = s.optString("url", "").trim()
+                    if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) continue
+                    val prev = bucket.streams[u]
+                    val hdrs = parseHeaderMap(s.optJSONObject("headers"))
+                    val mergedHeaders = (prev?.headers.orEmpty()) + hdrs
+                    val k = s.optString("kind", "").trim().lowercase().ifBlank { prev?.kind ?: "video" }
+                    val mimeVal = s.optString("mime", "").trim().ifBlank { prev?.mime.orEmpty() }
+                    val item = UhDetectedStream(
+                        url = u,
+                        kind = k,
+                        tabId = extTabKey.ifBlank { prev?.tabId.orEmpty() },
+                        pageUrl = resolvedPageUrl,
+                        referer = referer.ifBlank { prev?.referer.orEmpty() }.ifBlank { resolvedPageUrl },
+                        mime = mimeVal,
+                        itag = s.optString("itag", "").trim().ifBlank { prev?.itag.orEmpty() },
+                        contentLength = maxOf(prev?.contentLength ?: 0L, s.optLong("contentLength", 0L).coerceAtLeast(0L)),
+                        headers = mergedHeaders,
+                        isPrivate = activePrivate || (prev?.isPrivate == true),
+                        qualityLabel = s.optString("qualityLabel", "").trim().ifBlank { prev?.qualityLabel.orEmpty() },
+                        width = maxOf(prev?.width ?: 0, s.optInt("width", 0).coerceAtLeast(0)),
+                        height = maxOf(prev?.height ?: 0, s.optInt("height", 0).coerceAtLeast(0)),
+                        fps = maxOf(prev?.fps ?: 0, s.optInt("fps", 0).coerceAtLeast(0)),
+                        bitrateBps = maxOf(prev?.bitrateBps ?: 0L, s.optLong("bitrateBps", 0L).coerceAtLeast(0L)),
+                        codec = s.optString("codec", "").trim().ifBlank { prev?.codec.orEmpty() },
+                        langCode = s.optString("langCode", "").trim().ifBlank { prev?.langCode.orEmpty() },
+                        label = s.optString("label", "").trim().ifBlank { prev?.label.orEmpty() },
+                        isAudioOnly = s.optBoolean("isAudioOnly", k == "audio") || (prev?.isAudioOnly == true),
+                        isVideoOnly = s.optBoolean("isVideoOnly", false) || (prev?.isVideoOnly == true),
+                        durationSec = maxOf(
+                            prev?.durationSec ?: 0.0,
+                            s.optDouble("durationSec", 0.0).let { if (it.isFinite() && it > 0.0) it else 0.0 },
+                        ),
+                        acceptRanges = s.optBoolean("acceptRanges", false) || (prev?.acceptRanges == true),
+                    )
+                    bucket.streams.remove(u)
+                    bucket.streams[u] = item
+                    trimMapHead(bucket.streams, MAX_STREAMS_PER_BUCKET)
+                    if (mergedHeaders.isNotEmpty() && !activePrivate) hdrPairs.add(u to mergedHeaders)
+                }
+            }
+            val subsArr = json.optJSONArray("subtitles")
+            if (subsArr != null) {
+                for (i in 0 until subsArr.length().coerceAtMost(120)) {
+                    val sub = subsArr.optJSONObject(i) ?: continue
+                    val u = sub.optString("url", "").trim()
+                    if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) continue
+                    val prevSub = bucket.subtitles[u]
+                    val hdrs = parseHeaderMap(sub.optJSONObject("headers"))
+                    val mergedHeaders = (prevSub?.headers.orEmpty()) + hdrs
+                    val subItem = UhDetectedSubtitle(
+                        url = u,
+                        langCode = sub.optString("langCode", "").trim().ifBlank { prevSub?.langCode.orEmpty() },
+                        label = sub.optString("label", "").trim().ifBlank { prevSub?.label.orEmpty() },
+                        isAuto = sub.optBoolean("isAuto", false) || (prevSub?.isAuto == true),
+                        mime = sub.optString("mime", "").trim().ifBlank { prevSub?.mime.orEmpty() },
+                        pageUrl = resolvedPageUrl,
+                        referer = referer.ifBlank { prevSub?.referer.orEmpty() }.ifBlank { resolvedPageUrl },
+                        headers = mergedHeaders,
+                        tabId = extTabKey.ifBlank { prevSub?.tabId.orEmpty() },
+                        isPrivate = activePrivate || (prevSub?.isPrivate == true),
+                    )
+                    bucket.subtitles.remove(u)
+                    bucket.subtitles[u] = subItem
+                    trimMapHead(bucket.subtitles, MAX_SUBS_PER_BUCKET)
+                    if (mergedHeaders.isNotEmpty() && !activePrivate) hdrPairs.add(u to mergedHeaders)
+                }
             }
         }
-        if (nativeBridge == null && _state.value.isActive) {
-            val (streams, subs) = snapshotDetectedLists(_state.value.pageUrl)
-            _state.update { it.copy(detectedStreams = streams, detectedSubtitles = subs) }
+        hdrPairs.forEach { (u, h) -> UhMediaStreamDownloader.recordCapturedHeaders(u, h) }
+        refreshActiveSnapshotSniffedLists()
+    }
+
+    fun clearPrivateSniffedMedia() {
+        synchronized(streamLock) {
+            val it = sniffBuckets.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (entry.value.isPrivate || entry.key.startsWith("P|")) {
+                    it.remove()
+                }
+            }
+        }
+        if (_state.value.isPrivate) {
+            _state.update {
+                it.copy(
+                    detectedStreams = emptyList(),
+                    detectedSubtitles = emptyList(),
+                    detectedSubtitleTracks = emptyList(),
+                )
+            }
+        }
+    }
+
+    private fun refreshActiveSnapshotSniffedLists() {
+        if (nativeBridge != null || !_state.value.isActive) return
+        val cur = _state.value
+        val (streams, subTracks) = snapshotDetectedLists(cur.pageUrl, cur.isPrivate)
+        _state.update {
+            it.copy(
+                detectedStreams = streams,
+                detectedSubtitles = subTracks.map { s -> s.url },
+                detectedSubtitleTracks = subTracks,
+            )
+        }
+    }
+
+    private fun parseHeaderMap(hdrsObj: JSONObject?): Map<String, String> {
+        if (hdrsObj == null) return emptyMap()
+        return buildMap {
+            val keys = hdrsObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = hdrsObj.optString(k, "").trim()
+                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+            }
+        }
+    }
+
+    private fun <V> trimMapHead(map: LinkedHashMap<String, V>, maxEntries: Int) {
+        while (map.size > maxEntries) {
+            val firstKey = map.keys.firstOrNull() ?: break
+            map.remove(firstKey)
+        }
+    }
+
+    private fun buildBucketKey(pageUrl: String, isPrivate: Boolean, extTabKey: String): String {
+        val priv = if (isPrivate) "P" else "N"
+        val key = canonicalPageKey(pageUrl)
+        return when {
+            key.isNotBlank() -> "$priv|$key"
+            extTabKey.isNotBlank() -> "$priv|tab:$extTabKey"
+            else -> "$priv|default"
         }
     }
 
@@ -608,12 +811,13 @@ object UhMediaController {
                 webCache = webCache.copy(playing = false)
             }
         }
-        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
+        val (streams, subTracks) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl }, tab.content.private)
         val snapshot = UhMediaStateReconciler.buildSnapshotFromTab(
             tab = tab,
             web = webCache,
             detectedStreams = streams,
-            detectedSubtitles = subs,
+            detectedSubtitles = subTracks.map { it.url },
+            detectedSubtitleTracks = subTracks,
             geckoArtworkBitmap = geckoArtworkBitmap,
             geckoArtworkKey = geckoArtworkKey,
             ioScope = ioScope,
@@ -639,51 +843,61 @@ object UhMediaController {
     }
 
     private fun reconcileFromWebOnly(tab: TabSessionState) {
-        val (streams, subs) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl })
+        val (streams, subTracks) = snapshotDetectedLists(tab.content.url.ifBlank { webCache.pageUrl }, tab.content.private)
         publishSnapshot(
             UhMediaStateReconciler.buildSnapshotFromWebOnly(
                 tab = tab,
                 web = webCache,
                 detectedStreams = streams,
-                detectedSubtitles = subs,
+                detectedSubtitles = subTracks.map { it.url },
+                detectedSubtitleTracks = subTracks,
                 onFetchWebArtwork = ::fetchArtworkAsync,
             ),
         )
     }
 
     fun findCapturedStreamsForPage(pageUrl: String, isPrivate: Boolean): List<UhDetectedStream> {
-        val targetKey = canonicalPageKey(pageUrl)
-        if (targetKey.isBlank()) return emptyList()
-        return synchronized(streamLock) {
-            recentStreams.filter { item ->
-                val itemKey = canonicalPageKey(item.pageUrl)
-                val privOk = if (isPrivate) true else !item.isPrivate
-                privOk && itemKey == targetKey
-            }
-        }
+        return snapshotDetectedLists(pageUrl, isPrivate).first
     }
 
-    private fun snapshotDetectedLists(pageUrl: String): Pair<List<UhDetectedStream>, List<String>> {
-        val targetHost = extractHostSafe(pageUrl)
+    fun findCapturedSubtitlesForPage(pageUrl: String, isPrivate: Boolean): List<UhDetectedSubtitle> {
+        return snapshotDetectedLists(pageUrl, isPrivate).second
+    }
+
+    private fun snapshotDetectedLists(
+        pageUrl: String,
+        isPrivate: Boolean,
+    ): Pair<List<UhDetectedStream>, List<UhDetectedSubtitle>> {
         val targetKey = canonicalPageKey(pageUrl)
-        val activePrivate = findActiveTab()?.content?.private ?: _state.value.isPrivate
+        val targetHost = extractHostSafe(pageUrl)
+        if (targetKey.isBlank() && targetHost.isBlank()) return emptyList<UhDetectedStream>() to emptyList()
         return synchronized(streamLock) {
-            // Strictly isolate streams by privacy mode, canonical page URL, and host while preserving child-frame streams from the active page.
-            val streams = if (targetHost.isBlank()) {
-                emptyList()
-            } else {
-                recentStreams.filter { item ->
-                    if (!activePrivate && item.isPrivate) return@filter false
-                    val itemHost = extractHostSafe(item.pageUrl)
-                    val itemKey = canonicalPageKey(item.pageUrl)
-                    when {
-                        itemHost.isBlank() -> true
-                        targetKey.isNotBlank() && itemKey.isNotBlank() -> itemKey == targetKey
-                        else -> itemHost == targetHost
+            val streamOut = LinkedHashMap<String, UhDetectedStream>()
+            val subOut = LinkedHashMap<String, UhDetectedSubtitle>()
+            val primaryPrefix = if (isPrivate) "P|" else "N|"
+            val exactBucketKey = if (targetKey.isNotBlank()) "$primaryPrefix$targetKey" else ""
+            sniffBuckets[exactBucketKey]?.let { b ->
+                if (isPrivate || !b.isPrivate) {
+                    b.streams.values.forEach { if (isPrivate || !it.isPrivate) streamOut[it.url] = it }
+                    b.subtitles.values.forEach { if (isPrivate || !it.isPrivate) subOut[it.url] = it }
+                }
+            }
+            if (!isPrivate && streamOut.isEmpty() && subOut.isEmpty() && targetHost.isNotBlank()) {
+                for (b in sniffBuckets.values) {
+                    if (b.isPrivate) continue
+                    for (s in b.streams.values) {
+                        if (!s.isPrivate && (canonicalPageKey(s.pageUrl) == targetKey || (targetKey.isBlank() && extractHostSafe(s.pageUrl) == targetHost))) {
+                            streamOut[s.url] = s
+                        }
+                    }
+                    for (sub in b.subtitles.values) {
+                        if (!sub.isPrivate && (canonicalPageKey(sub.pageUrl) == targetKey || (targetKey.isBlank() && extractHostSafe(sub.pageUrl) == targetHost))) {
+                            subOut[sub.url] = sub
+                        }
                     }
                 }
             }
-            streams to recentSubtitles.toList()
+            streamOut.values.toList() to subOut.values.toList()
         }
     }
 

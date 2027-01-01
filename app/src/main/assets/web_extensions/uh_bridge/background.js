@@ -255,11 +255,53 @@
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STREAM_DETECTED",
                 kind: String(message.kind || "video"),
+                tabId: streamTabId,
                 url: url,
                 pageUrl: topTabUrl,
                 referer: frameReferer,
                 mime: String(message.mime || ""),
+                langCode: String(message.langCode || ""),
+                label: String(message.label || ""),
+                isAuto: message.isAuto === true,
                 headers: captured
+            }).catch(() => {});
+            return Promise.resolve(true);
+        }
+        if (message.type === "UH_MEDIA_SNIFF_BUNDLE" && message.bundle) {
+            const b = message.bundle;
+            const bundleTabId = (sender && sender.tab && typeof sender.tab.id === "number") ? sender.tab.id : -1;
+            const topTabUrl = (sender && sender.tab && sender.tab.url) ||
+                (bundleTabId >= 0 ? (B.tabUrlMap.get(bundleTabId) || "") : "") ||
+                String(b.pageUrl || "");
+            const frameReferer = String(b.pageUrl || topTabUrl || "");
+            const streams = Array.isArray(b.streams) ? b.streams.slice(0, 60).map((s) => {
+                const su = String((s && s.url) || "").trim();
+                const hHost = B.normalizeHost(su);
+                const hdrs = Object.assign(
+                    {},
+                    (hHost && B.recentHostMediaHeaders && B.recentHostMediaHeaders.get(hHost)) || {},
+                    (B.recentMediaHeaders && B.recentMediaHeaders.get(su)) || {}
+                );
+                return Object.assign({}, s, { headers: hdrs });
+            }) : [];
+            const subtitles = Array.isArray(b.subtitles) ? b.subtitles.slice(0, 120).map((sub) => {
+                const su = String((sub && sub.url) || "").trim();
+                const hHost = B.normalizeHost(su);
+                const hdrs = Object.assign(
+                    {},
+                    (hHost && B.recentHostMediaHeaders && B.recentHostMediaHeaders.get(hHost)) || {},
+                    (B.recentMediaHeaders && B.recentMediaHeaders.get(su)) || {}
+                );
+                return Object.assign({}, sub, { headers: hdrs });
+            }) : [];
+            api.runtime.sendNativeMessage("uhApp", {
+                type: "MEDIA_SNIFF_BUNDLE",
+                tabId: bundleTabId,
+                pageUrl: topTabUrl,
+                referer: frameReferer,
+                durationSec: Number(b.durationSec) || 0,
+                streams: streams,
+                subtitles: subtitles
             }).catch(() => {});
             return Promise.resolve(true);
         }

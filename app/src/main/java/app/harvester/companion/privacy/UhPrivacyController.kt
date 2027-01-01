@@ -158,6 +158,7 @@ object UhPrivacyController {
         app.harvester.companion.core.downloads.UhMediaProbeCacheAndCheckpoints.clearPrivateCheckpoints(ctx)
         app.harvester.companion.core.downloads.UhMediaStreamDownloader.clearPrivateCaches()
         app.harvester.companion.core.downloads.UhMediaDownloaderSessionStore.clearPrivateCards()
+        app.harvester.companion.media.UhMediaController.clearPrivateSniffedMedia()
         mainHandler.post {
             try {
                 engineRef?.clearData(

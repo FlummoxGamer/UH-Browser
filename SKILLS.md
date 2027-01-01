@@ -1,7 +1,7 @@
 # UH Browser Agent Skills Index
 
 ## Mandatory Agent Operating Rules
-1. **Read `SKILLS.md` first** before planning, debugging, or modifying any code in this repository.
+1. **Read `SKILLS.md` and `docs/WORKING_NOTES.md` first** before planning, debugging, or modifying any code in this repository.
 2. **Dynamic Phase-Based Skill Switching & Token Efficiency**:
    - Never load all skills at once; load only the **1–3 specific `SKILL.md` files** needed for the **current phase** (`Diagnose` → `Plan` → `Implement` → `Review & QA` → `Compile Gate`).
    - When executing multi-workstream tasks (e.g., GeckoView JS performance → Compose host architecture → Kotlin migration → QA & release), **switch skills dynamically per workstream and per phase**—open the exact skill for the active phase/domain, apply it, then switch to testing/review/release skills before finishing.
@@ -9,13 +9,13 @@
    - **Atomic Execution Waves (Zero Context Rot)**: Group multi-domain changes into small, independently verifiable waves (e.g., Wave 1: Dark Mode JS → Wave 2: APZ/Reflow JS & Engine Prefs → Wave 3: Native SurfaceView/Lifecycle → Wave 4: Paint Holding & UI → Wave 5: Settings/Skills → Wave 6: Full Verification & Release Gate). Complete and sanity-check each wave cleanly before advancing.
 3. **Never delete or degrade existing working features**: make surgical, verified changes and preserve 100% of existing privacy, anti-fingerprinting, dark mode, UI, and browser functionality.
 4. **Project Overrides** (always take precedence over generic upstream skill commands):
-   - **Out-of-Tree Kotlin Compile Verification (NEVER Package APKs Locally)**:
+   - **Zero-Gradle AI Studio Sandbox Verification (NEVER Package APKs Locally)**:
      - **DO NOT** run `:app:assemble*`, `:app:bundle*`, or package APKs inside the editor sandbox, and **NEVER** write `.gradle/`, `.kotlin/`, `build/`, or `.apk` artifacts into the repository workspace.
-     - Check whether `java`/`javac` and `ANDROID_HOME`/`ANDROID_SDK_ROOT` exist first. When the Android SDK is **absent** in the sandbox, skip Gradle cleanly (do not attempt to install SDKs or fake web servers) and run strict CI-parity static verification across all touched files (`node --check`, XML parse, Kotlin delimiter/raw-string/signature/import/branch/LUB/API-guard/R8-keep/brand-neutrality checks), noting that GitHub Actions CI should build and verify the APK.
-     - When an Android SDK **is** present, run out-of-tree Kotlin compile verification (`:app:compileDevDebugKotlin`) with `GRADLE_USER_HOME`, `--project-cache-dir`, `-Pkotlin.project.persistent.dir`, and an `--init-script` redirecting `layout.buildDirectory` strictly into `/tmp/uh-*` before finalizing any Kotlin batch (and verify `git status` shows zero build artifacts in the repo). If a sandbox server timeout blocks Gradle, fall back to full static verification and report it clearly.
+     - **DO NOT run `./gradlew` inside the AI Studio sandbox** even when `ANDROID_SDK_ROOT` is present: this project's GeckoView + Compose + Media3 + Chaquopy + KSP build exceeds the 15-minute RPC timeout (`RPC::DEADLINE_EXCEEDED`), can wedge the container filesystem, and `isAiStudioAndroid = true` omits `dev`/`stable` flavors (`:app:compileDevDebugKotlin` does not exist). Always run fast (`< 5s`) strict CI-parity static verification across all touched files (`node --check`, XML parse, Kotlin delimiter/raw-string/signature/import/branch/LUB/API-guard/R8-keep/brand-neutrality checks) and hand off APK compilation to GitHub Actions CI.
+     - Only run out-of-tree `/tmp/uh-*` Gradle compile checks (`:app:compileDevDebugKotlin`) on full local workstations or CI runners where flavor tasks exist cleanly without RPC timeouts.
      - Always run `node --check` on every modified `.js` file and verify XML well-formedness on every modified `.xml` file.
    - **Compact Modular Architecture & File-Budget Discipline (MANDATORY — see `compact-modular-architecture`)**:
-     - Keep the repository cleanly under the 1,000-file AI workspace budget (currently ~535 files).
+     - Keep the repository cleanly under the 1,000-file AI workspace budget (currently ~625 files).
      - **Default feature budget = 1–3 Kotlin files** (`FeatureScreen.kt`, `FeatureState.kt` / `FeatureController.kt`, optional `FeatureComponents.kt`). NEVER spam 6–12 tiny single-class files for one feature, and NEVER create god files (> 550 lines).
      - Target **200–500 lines per cohesive file** organized with explicit `// --- Section: ... ---` headers so future sessions can navigate and edit token-efficiently with surgical line reads.
      - Group closely related same-package helpers, sealed states, and UI primitives together rather than splitting 25–80 line micro-files.

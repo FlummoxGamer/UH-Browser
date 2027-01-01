@@ -2,34 +2,8 @@ package app.harvester.companion.core.downloads
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,14 +12,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.settings.components.SettingsCategory
 import app.harvester.companion.settings.components.SettingsRow
@@ -54,9 +23,7 @@ import app.harvester.companion.settings.components.UhSettingsCardGroup
 import app.harvester.companion.settings.components.UhSettingsDivider
 import app.harvester.companion.settings.components.UhSettingsScaffold
 import app.harvester.companion.theme.UhIconId
-import app.harvester.companion.theme.uhIconPainter
 import java.util.Locale
-import kotlin.math.roundToInt
 
 // --- Section: UhDownloaderPrefs ---
 
@@ -69,6 +36,9 @@ internal data class UhDownloaderSettingsSnapshot(
     val preferredSubtitleLang: String = "auto", // "auto" | ISO code
     val embedThumbnailAndMetadata: Boolean = true,
     val concurrentFragments: Int = 4, // 1..8
+    val downloadAllAudioLanguages: Boolean = true,
+    val deepStreamSniffer: Boolean = true,
+    val useBrowserCookieFallback: Boolean = true,
 )
 
 internal object UhDownloaderPrefs {
@@ -155,6 +125,9 @@ internal object UhDownloaderPrefs {
             .trim().lowercase(Locale.ROOT).ifBlank { "auto" },
         embedThumbnailAndMetadata = SettingsPrefs.getBool(ctx, SettingsPrefs.K_DL_EMBED_THUMB_META, true),
         concurrentFragments = SettingsPrefs.getInt(ctx, SettingsPrefs.K_DL_CONCURRENT_FRAGS, 4).coerceIn(1, 8),
+        downloadAllAudioLanguages = SettingsPrefs.getBool(ctx, SettingsPrefs.K_DL_AUDIO_ALL_LANGS, true),
+        deepStreamSniffer = SettingsPrefs.getBool(ctx, SettingsPrefs.K_DL_DEEP_SNIFFER, true),
+        useBrowserCookieFallback = SettingsPrefs.getBool(ctx, SettingsPrefs.K_DL_COOKIE_FALLBACK, true),
     )
 
     fun normalizeContainer(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
@@ -170,14 +143,6 @@ internal object UhDownloaderPrefs {
     fun normalizeSubMode(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
         "preferred", "off" -> raw.trim().lowercase(Locale.ROOT)
         else -> "all"
-    }
-
-    fun resolvedSubLangCode(ctx: Context, prefs: UhDownloaderSettingsSnapshot = load(ctx)): String {
-        val raw = prefs.preferredSubtitleLang.trim().lowercase(Locale.ROOT)
-        if (raw.isBlank() || raw == "auto") {
-            return Locale.getDefault().language.lowercase(Locale.ROOT).ifBlank { "en" }
-        }
-        return raw
     }
 
     fun qualityLabel(height: Int): String =
@@ -244,7 +209,7 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
 
     UhSettingsScaffold(
         title = "UH Downloader",
-        subtitle = "Default video quality, container, audio, subtitles & speed",
+        subtitle = "Default quality, audio languages, subtitles & capture engines",
         onBack = onBack,
     ) {
         SettingsCategory("Video Defaults")
@@ -261,7 +226,7 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
             UhSettingsDivider()
             SettingsRow(
                 title = "Default Container",
-                subtitle = "${UhDownloaderPrefs.containerLabel(snapshot.defaultContainer)} • Auto-switches to MKV for multiple tracks",
+                subtitle = "${UhDownloaderPrefs.containerLabel(snapshot.defaultContainer)} • Auto-switches to MKV for subtitles/multi-audio",
                 iconRes = UhIconId.UH_IC_CAPTURE_EXPLORER_24,
                 showChevron = true,
                 insideCard = true,
@@ -272,8 +237,20 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
 
         SettingsCategory("Audio Defaults")
         UhSettingsCardGroup {
+            SettingsSwitchItem(
+                title = "All Audio Languages by Default",
+                subtitle = "Keep every unique language track in MKV when a video has multiple languages",
+                checked = snapshot.downloadAllAudioLanguages,
+                iconRes = UhIconId.UH_IC_VIDEO_TRACKS_24,
+                insideCard = true,
+                onCheckedChange = { enabled ->
+                    SettingsPrefs.setBool(context, SettingsPrefs.K_DL_AUDIO_ALL_LANGS, enabled)
+                    snapshot = snapshot.copy(downloadAllAudioLanguages = enabled)
+                },
+            )
+            UhSettingsDivider()
             SettingsRow(
-                title = "Audio Format",
+                title = "Audio-Only Output Format",
                 subtitle = UhDownloaderPrefs.audioFormatLabel(snapshot.defaultAudioFormat),
                 iconRes = UhIconId.UH_IC_VIDEO_AUDIO_24,
                 showChevron = true,
@@ -297,7 +274,7 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
         UhSettingsCardGroup {
             SettingsRow(
                 title = "Subtitle Download Mode",
-                subtitle = UhDownloaderPrefs.subtitleModeLabel(snapshot.subtitleMode),
+                subtitle = "${UhDownloaderPrefs.subtitleModeLabel(snapshot.subtitleMode)} (SRT in MKV)",
                 iconRes = UhIconId.UH_IC_VIDEO_SUBTITLE_24,
                 showChevron = true,
                 insideCard = true,
@@ -316,8 +293,32 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
             )
         }
 
-        SettingsCategory("Metadata & Speed")
+        SettingsCategory("Engines, Capture & Speed")
         UhSettingsCardGroup {
+            SettingsSwitchItem(
+                title = "Deep Background Stream Sniffer",
+                subtitle = "Detect video, audio & caption playlists across frames and players automatically",
+                checked = snapshot.deepStreamSniffer,
+                iconRes = UhIconId.UH_IC_CAPTURE_DEEP_SCAN_24,
+                insideCard = true,
+                onCheckedChange = { enabled ->
+                    SettingsPrefs.setBool(context, SettingsPrefs.K_DL_DEEP_SNIFFER, enabled)
+                    snapshot = snapshot.copy(deepStreamSniffer = enabled)
+                },
+            )
+            UhSettingsDivider()
+            SettingsSwitchItem(
+                title = "Session Cookie Fallback",
+                subtitle = "Allow normal-tab sign-in cookies only when public extraction is blocked (never in Private mode)",
+                checked = snapshot.useBrowserCookieFallback,
+                iconRes = UhIconId.UH_IC_COOKIES_24,
+                insideCard = true,
+                onCheckedChange = { enabled ->
+                    SettingsPrefs.setBool(context, SettingsPrefs.K_DL_COOKIE_FALLBACK, enabled)
+                    snapshot = snapshot.copy(useBrowserCookieFallback = enabled)
+                },
+            )
+            UhSettingsDivider()
             SettingsSwitchItem(
                 title = "Embed Thumbnail & Metadata",
                 subtitle = "Save cover art, title, and creator tags inside downloaded files",
@@ -382,7 +383,7 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
             },
         )
         DownloaderPickerDialog.AUDIO_FORMAT -> SingleSelectSettingsDialog(
-            title = "Default Audio Format",
+            title = "Audio-Only Output Format",
             options = UhDownloaderPrefs.audioFormatOptions,
             selected = snapshot.defaultAudioFormat,
             onDismiss = { activePicker = DownloaderPickerDialog.NONE },
@@ -426,245 +427,4 @@ fun UhDownloaderSettingsScreen(onBack: () -> Unit) {
         )
         DownloaderPickerDialog.NONE -> Unit
     }
-}
-
-@Composable
-private fun ConcurrentFragmentsSettingRow(
-    threads: Int,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    onSliderChange: (Int) -> Unit,
-    onSliderFinished: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val threadWord = if (threads == 1) "thread" else "threads"
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painter = uhIconPainter(id = UhIconId.UH_IC_THREADS_SPEED_24),
-                contentDescription = null,
-                tint = scheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp),
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Concurrent Fragment Downloads",
-                    color = scheme.onSurface,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "Speeds up HLS, DASH & multi-part video downloads",
-                    color = scheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = scheme.primaryContainer,
-                border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.28f)),
-                modifier = Modifier.testTag("uh_dl_threads_badge"),
-            ) {
-                Text(
-                    text = "$threads $threadWord",
-                    color = scheme.onPrimaryContainer,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 28.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(
-                onClick = onDecrement,
-                enabled = threads > 1,
-                modifier = Modifier.testTag("uh_dl_threads_minus"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "−",
-                        color = if (threads > 1) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.4f),
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-            Slider(
-                value = threads.toFloat(),
-                onValueChange = { v -> onSliderChange(v.roundToInt().coerceIn(1, 8)) },
-                onValueChangeFinished = onSliderFinished,
-                valueRange = 1f..8f,
-                steps = 6,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("uh_dl_threads_slider"),
-            )
-            IconButton(
-                onClick = onIncrement,
-                enabled = threads < 8,
-                modifier = Modifier.testTag("uh_dl_threads_plus"),
-            ) {
-                Icon(
-                    painter = uhIconPainter(id = UhIconId.UH_IC_PLUS_24),
-                    contentDescription = "Increase concurrent threads",
-                    tint = if (threads < 8) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchableSubtitleLangDialog(
-    options: List<Pair<String, String>>,
-    selected: String,
-    onDismiss: () -> Unit,
-    onSelect: (String) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(options, query) {
-        val needle = query.trim().lowercase(Locale.ROOT)
-        if (needle.isEmpty()) {
-            options
-        } else {
-            options.filter { (code, label) ->
-                code.lowercase(Locale.ROOT).contains(needle) ||
-                    label.lowercase(Locale.ROOT).contains(needle)
-            }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Preferred Subtitle Language", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    placeholder = { Text("Search language or ISO code…") },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(
-                                    painter = uhIconPainter(id = UhIconId.UH_IC_CLOSE_24),
-                                    contentDescription = "Clear search",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("subtitle_lang_search_input"),
-                )
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 360.dp),
-                ) {
-                    if (filtered.isEmpty()) {
-                        item {
-                            Text(
-                                text = "No matching language found",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(vertical = 16.dp, horizontal = 8.dp),
-                            )
-                        }
-                    } else {
-                        items(filtered, key = { it.first }) { (value, label) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable { onSelect(value) }
-                                    .testTag("subtitle_lang_option_$value")
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(selected = value == selected, onClick = { onSelect(value) })
-                                Text(
-                                    text = label,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(start = 6.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
-}
-
-@Composable
-private fun <T> SingleSelectSettingsDialog(
-    title: String,
-    options: List<Pair<T, String>>,
-    selected: T,
-    onDismiss: () -> Unit,
-    onSelect: (T) -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                options.forEach { (value, label) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable { onSelect(value) }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = value == selected, onClick = { onSelect(value) })
-                        Text(
-                            text = label,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-    )
 }

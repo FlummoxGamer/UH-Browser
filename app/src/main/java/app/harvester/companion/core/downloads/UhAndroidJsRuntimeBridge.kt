@@ -27,7 +27,7 @@ import org.json.JSONTokener
 internal object UhAndroidJsRuntimeBridge {
 
     private const val INIT_TIMEOUT_SEC = 5L
-    private const val EVAL_TIMEOUT_SEC = 12L
+    private const val EVAL_TIMEOUT_SEC = 15L
 
     @Volatile
     private var appContext: Context? = null
@@ -93,6 +93,7 @@ internal object UhAndroidJsRuntimeBridge {
                   var __uh_origLog = console.log;
                   var __uh_origInfo = console.info;
                   var __uh_origWarn = console.warn;
+                  var __uh_origErr = console.error;
                   var __uh_fmt = function() {
                     var parts = [];
                     for (var i = 0; i < arguments.length; i++) {
@@ -113,7 +114,12 @@ internal object UhAndroidJsRuntimeBridge {
                   console.log = function() { __uh_out.push(__uh_fmt.apply(null, arguments)); };
                   console.info = console.log;
                   console.warn = console.log;
+                  console.error = function() { __uh_out.push(__uh_fmt.apply(null, arguments)); };
                   var print = console.log;
+                  if (typeof globalThis !== 'undefined') {
+                    globalThis.print = print;
+                    if (!globalThis.scriptArgs) globalThis.scriptArgs = [];
+                  }
                   try {
                     (0, eval)($quotedScript);
                     return JSON.stringify({ ok: true, out: __uh_out.join('\n') });
@@ -124,6 +130,7 @@ internal object UhAndroidJsRuntimeBridge {
                     console.log = __uh_origLog;
                     console.info = __uh_origInfo;
                     console.warn = __uh_origWarn;
+                    console.error = __uh_origErr;
                   }
                 })()
             """.trimIndent()
@@ -141,6 +148,11 @@ internal object UhAndroidJsRuntimeBridge {
                 }
             }
             if (!latch.await(EVAL_TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                pageReady = false
+                mainHandler.post {
+                    runCatching { runtimeWebView?.destroy() }
+                    runtimeWebView = null
+                }
                 throw IllegalStateException("In-process JS solver timed out")
             }
             val payload = unquoteEvaluateResult(rawResult)

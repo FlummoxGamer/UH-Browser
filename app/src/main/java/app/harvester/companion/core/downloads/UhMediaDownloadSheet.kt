@@ -3,7 +3,6 @@ package app.harvester.companion.core.downloads
 import android.content.res.Configuration
 import android.webkit.CookieManager
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,7 +38,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +54,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,13 +71,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 
-// --- Section: AdaptiveExpandableDownloadSheet ---
+// --- Section: DirectFullDetailDownloadSheet ---
 
 /**
- * Unified expandable UH Downloader popup sheet launched from the browser video toolbar:
- * - Collapsed: clean header, one-tap quality/audio presets, Download button, and "More options".
- * - Expanded: full shared options (formats, containers, real audio tracks, multi-language subtitles,
- *   chapters, clip trim, playlist batch picker, and subtle "Test Engine" diagnostic selector).
+ * Unified UH Downloader sheet launched directly in full-detail Material 3 view from the video
+ * toolbar: adapts between portrait ModalBottomSheet and landscape side Dialog with clean engine
+ * tabs, deduplicated audio languages, all SRT-in-MKV subtitles, and segment-range clip trimming.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,7 +101,7 @@ internal fun UhMediaDownloadSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(scheme.scrim.copy(alpha = 0.42f))
+                    .background(scheme.scrim.copy(alpha = 0.44f))
                     .clickable(onClick = onDismiss)
                     .safeDrawingPadding()
                     .padding(14.dp),
@@ -115,8 +114,8 @@ internal fun UhMediaDownloadSheet(
                     shadowElevation = 10.dp,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .fillMaxHeight(0.94f)
-                        .widthIn(min = 320.dp, max = 440.dp)
+                        .fillMaxHeight(0.95f)
+                        .widthIn(min = 340.dp, max = 460.dp)
                         .clickable(enabled = false) {},
                 ) {
                     MediaDownloadSheetBody(media, pageUrl, isLandscape = true, onDismiss = onDismiss)
@@ -155,7 +154,6 @@ private fun MediaDownloadSheetBody(
     var retryNonce by remember(sheetKey) { mutableIntStateOf(0) }
     var extracted by remember(sheetKey) { mutableStateOf<UhExtractedMedia?>(null) }
     var errorMsg by remember(sheetKey) { mutableStateOf<String?>(null) }
-    var isExpanded by remember(sheetKey) { mutableStateOf(false) }
 
     val headers = remember(pageUrl, media.streamUrl) {
         buildMap {
@@ -278,7 +276,7 @@ private fun MediaDownloadSheetBody(
             .fillMaxWidth()
             .then(if (isLandscape) Modifier.fillMaxHeight() else Modifier),
     ) {
-        val maxBodyHeight = if (isLandscape) maxHeight else (maxHeight * 0.88f).coerceAtLeast(320.dp)
+        val maxBodyHeight = if (isLandscape) maxHeight else (maxHeight * 0.90f).coerceAtLeast(360.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -302,13 +300,11 @@ private fun MediaDownloadSheetBody(
             when {
                 loading -> {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 28.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 2.5.dp)
                         Text(
                             text = if (selectedEngineMode == UhExtractorEngineMode.AUTO) {
                                 "Finding video, audio & subtitles…"
@@ -323,9 +319,7 @@ private fun MediaDownloadSheetBody(
 
                 extracted == null -> {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
@@ -335,7 +329,7 @@ private fun MediaDownloadSheetBody(
                             color = scheme.onSurface,
                         )
                         Text(
-                            text = errorMsg ?: "Play the video briefly or try a different test engine above.",
+                            text = errorMsg ?: "Play the video briefly or switch engines above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant,
                         )
@@ -378,6 +372,7 @@ private fun MediaDownloadSheetBody(
                             dlPrefs = dlPrefs,
                             key = "$sheetKey|${currentMedia.sourceEngine}",
                             fallbackTitle = media.title,
+                            playerPositionSec = (media.positionMs / 1000L).coerceAtLeast(0L),
                         )
 
                         Column(
@@ -385,14 +380,9 @@ private fun MediaDownloadSheetBody(
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
                                 .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (!isExpanded) {
-                                UhMediaQuickPresetsRow(config)
-                            }
-                            AnimatedVisibility(visible = isExpanded) {
-                                UhMediaUnifiedOptionsPanel(config)
-                            }
+                            UhMediaUnifiedOptionsPanel(config)
                         }
 
                         Spacer(Modifier.height(8.dp))
@@ -401,40 +391,43 @@ private fun MediaDownloadSheetBody(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TextButton(
-                                onClick = { isExpanded = !isExpanded },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("download_sheet_expand_button"),
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(if (isExpanded) "Less options ▴" else "More options ▾")
+                                Text("Cancel")
                             }
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = onDismiss) { Text("Cancel") }
-                                Spacer(Modifier.width(6.dp))
-                                Button(
-                                    enabled = config.canDownload,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("download_sheet_confirm_button"),
-                                    onClick = {
-                                        val finalName = config.dispatchDownload(
-                                            context = context,
-                                            pageUrl = pageUrl,
-                                            isPrivate = media.isPrivate,
-                                            headers = headers,
-                                        )
-                                        Toast.makeText(context, "Queued $finalName", Toast.LENGTH_SHORT).show()
-                                        onDismiss()
-                                    },
-                                ) {
-                                    val sizePair = config.effectiveSizePair
-                                    val sizeLbl = UhMediaSelectionHelpers.formatRealSizeLabel(sizePair.first, sizePair.second)
-                                    Text("Download ($sizeLbl)", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
+                            Button(
+                                enabled = config.canDownload,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("download_sheet_confirm_button"),
+                                onClick = {
+                                    val finalName = config.dispatchDownload(
+                                        context = context,
+                                        pageUrl = pageUrl,
+                                        isPrivate = media.isPrivate,
+                                        headers = headers,
+                                    )
+                                    Toast.makeText(context, "Queued $finalName", Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                },
+                            ) {
+                                val sizePair = config.effectiveSizePair
+                                val sizeLbl = UhMediaSelectionHelpers.formatRealSizeLabel(sizePair.first, sizePair.second)
+                                val extLbl = config.effectiveExt.uppercase(Locale.ROOT)
+                                Text(
+                                    text = "Download $extLbl • $sizeLbl",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -454,12 +447,12 @@ private fun SheetHeaderRow(
     onSelectEngineMode: (UhExtractorEngineMode) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(width = 72.dp, height = 46.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(width = 76.dp, height = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(scheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center,
             ) {
@@ -468,14 +461,14 @@ private fun SheetHeaderRow(
                 when {
                     bmp != null -> Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     thumbUrl.isNotBlank() && !media.isPrivate -> AsyncImage(model = thumbUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else -> Icon(painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24), contentDescription = null, tint = scheme.primary, modifier = Modifier.size(20.dp))
+                    else -> Icon(painter = uhIconPainter(UhIconId.UH_IC_FILE_DOWNLOAD_24), contentDescription = null, tint = scheme.primary, modifier = Modifier.size(22.dp))
                 }
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 val displayTitle = extracted?.title?.takeIf { it.isNotBlank() }
                     ?: media.title.takeIf { it.isNotBlank() }
-                    ?: if (loading) "Loading title…" else "UH Downloader"
+                    ?: if (loading) "Analyzing media…" else "UH Downloader"
                 Text(
                     text = displayTitle,
                     style = MaterialTheme.typography.titleSmall,
@@ -483,6 +476,7 @@ private fun SheetHeaderRow(
                     color = scheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
                 val metaText = buildList {
                     extracted?.uploader?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -491,7 +485,13 @@ private fun SheetHeaderRow(
                     if (isRefining) add("Refining tracks…")
                 }.joinToString(" • ")
                 if (metaText.isNotBlank()) {
-                    Text(metaText, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

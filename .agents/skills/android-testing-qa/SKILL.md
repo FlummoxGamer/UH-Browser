@@ -25,6 +25,6 @@ Before calling any feature complete, trace code paths against all 8 real-world c
 
 ## 3. Sandbox Verification Protocol (Automatic on Every Batch)
 1. Trace every caller and state branch from UI tap → ViewModel/Store → IO/Engine → UI update.
-2. Run static checks on every modified Kotlin, XML, and JS (`node --check`) file.
-3. Run out-of-tree Kotlin compile verification (`:app:compileDevDebugKotlin :app:compileDevDebugJavaWithJavac`) with all caches and build directories redirected strictly to `/tmp/uh-*` (NEVER run `:app:assemble*` or `:app:bundle*`, and verify zero build artifacts remain in the workspace).
+2. Run fast CI-parity static checks on every modified Kotlin, XML, and JS (`node --check`) file, plus `CancellationException`, `!isPrivate`, `proguard-rules.pro`, and `<= 550L` file-cap audits (see `docs/WORKING_NOTES.md`).
+3. Do NOT run `./gradlew` inside the AI Studio sandbox (15m `RPC::DEADLINE_EXCEEDED` timeout + `isAiStudioAndroid` flavor omission); leave full Kotlin/APK compilation to GitHub Actions CI. Only run out-of-tree `/tmp/uh-*` `:app:compileDevDebugKotlin` on full local workstations/CI runners.
 4. Fix every confirmed issue before finishing and report fresh post-fix verification results concisely.

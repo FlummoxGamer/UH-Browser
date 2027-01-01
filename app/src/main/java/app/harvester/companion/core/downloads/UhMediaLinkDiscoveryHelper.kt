@@ -143,23 +143,52 @@ internal object UhMediaLinkDiscoveryHelper {
         }
     } ?: assets
 
+    private fun isManifestUrl(url: String): Boolean {
+        val clean = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        return clean.endsWith(".m3u8") || clean.endsWith(".mpd") ||
+            url.contains(".m3u8?", true) || url.contains(".mpd?", true)
+    }
+
+    private fun isManifestOrTextMime(mime: String): Boolean {
+        val m = mime.lowercase(Locale.ROOT)
+        return isHtmlMime(m) ||
+            m.contains("mpegurl") ||
+            m.contains("dash+xml") ||
+            m.contains("xml") ||
+            m.contains("json") ||
+            m.startsWith("text/")
+    }
+
     suspend fun probeMissingExtractedFormatSizes(
         media: UhExtractedMedia,
         headers: Map<String, String>,
     ): UhExtractedMedia = withTimeoutOrNull(4_200L) {
         coroutineScope {
             val videoJobs = media.videoFormats.mapIndexed { idx, fmt ->
-                if (idx < 10 && fmt.sizeBytes <= 0L && fmt.directUrl.startsWith("http", true)) {
+                val clen = UhMediaExtractorParsers.extractClenFromUrl(fmt.directUrl)
+                if (clen > 32_768L && (fmt.sizeBytes <= 0L || fmt.isEstimatedSize)) {
+                    async { fmt.copy(sizeBytes = clen, isEstimatedSize = false) }
+                } else if (idx < 10 && fmt.sizeBytes <= 0L &&
+                    fmt.directUrl.startsWith("http", true) &&
+                    !isManifestUrl(fmt.directUrl) &&
+                    fmt.nativeVariant?.kind !in setOf("hls", "dash")
+                ) {
                     async(Dispatchers.IO) {
                         val len = probeRemoteContentLength(fmt.directUrl, media.pageUrl, fmt.httpHeaders.ifEmpty { headers })
-                        if (len > 4_096L) fmt.copy(sizeBytes = len, isEstimatedSize = false) else fmt
+                        if (len > 32_768L) fmt.copy(sizeBytes = len, isEstimatedSize = false) else fmt
                     }
                 } else {
                     async { fmt }
                 }
             }
             val audioJobs = media.audioTracks.mapIndexed { idx, track ->
-                if (idx < 10 && track.sizeBytes <= 0L && track.directUrl.startsWith("http", true)) {
+                val clen = UhMediaExtractorParsers.extractClenFromUrl(track.directUrl)
+                if (clen > 4_096L && (track.sizeBytes <= 0L || track.isEstimatedSize)) {
+                    async { track.copy(sizeBytes = clen, isEstimatedSize = false) }
+                } else if (idx < 10 && track.sizeBytes <= 0L &&
+                    track.directUrl.startsWith("http", true) &&
+                    !isManifestUrl(track.directUrl)
+                ) {
                     async(Dispatchers.IO) {
                         val len = probeRemoteContentLength(track.directUrl, media.pageUrl, track.httpHeaders.ifEmpty { headers })
                         if (len > 4_096L) track.copy(sizeBytes = len, isEstimatedSize = false) else track
@@ -180,7 +209,9 @@ internal object UhMediaLinkDiscoveryHelper {
         referer: String,
         headers: Map<String, String>,
     ): Long {
-        if (!url.startsWith("http", true)) return 0L
+        if (!url.startsWith("http", true) || isManifestUrl(url)) return 0L
+        val urlClen = UhMediaExtractorParsers.extractClenFromUrl(url)
+        if (urlClen > 0L) return urlClen
         fun callMethod(range: Boolean): Long = runCatching {
             val req = Request.Builder().url(url).apply {
                 val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: UhHttpClient.DEFAULT_USER_AGENT
@@ -206,7 +237,7 @@ internal object UhMediaLinkDiscoveryHelper {
             }.build()
             probeClient.newCall(req).execute().use { res ->
                 val ct = res.header("Content-Type").orEmpty().substringBefore(';').trim()
-                if (isHtmlMime(ct)) return@use 0L
+                if (isManifestOrTextMime(ct)) return@use 0L
                 val crTotal = res.header("Content-Range")?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: 0L
                 val cl = res.header("Content-Length")?.trim()?.toLongOrNull() ?: 0L
                 if (crTotal > 0L) crTotal else if (!range && res.isSuccessful && cl > 0L) cl else 0L

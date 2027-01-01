@@ -60,6 +60,7 @@
             applyWebRtcPrivacySetting(cfg.webrtcPolicy);
         }
         if (typeof cfg.backgroundPlay === "boolean") shieldState.backgroundPlay = cfg.backgroundPlay;
+        if (typeof cfg.deepSniffer === "boolean") shieldState.deepSniffer = cfg.deepSniffer;
         if (typeof cfg.disableBackdropFilter === "boolean") {
             shieldState.disableBackdropFilter = cfg.disableBackdropFilter;
         }

@@ -57,6 +57,7 @@ internal object UhShieldPayloadBuilder {
             put("gpc", SettingsPrefs.getBool(ctx, SettingsPrefs.K_ADV_GPC, true))
             put("webrtcPolicy", effectiveWebRtcCode)
             put("backgroundPlay", SettingsPrefs.getBool(ctx, SettingsPrefs.K_BACKGROUND_PLAY, true))
+            put("deepSniffer", SettingsPrefs.getBool(ctx, SettingsPrefs.K_DL_DEEP_SNIFFER, true))
             put("disableBackdropFilter", SettingsPrefs.getBool(ctx, SettingsPrefs.K_ADV_DISABLE_BACKDROP_FILTER, false))
         }
     }

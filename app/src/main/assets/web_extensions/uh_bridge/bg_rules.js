@@ -223,7 +223,8 @@
         dnt: false,
         gpc: true,
         webrtcPolicy: 2,
-        backgroundPlay: true
+        backgroundPlay: true,
+        deepSniffer: true
     };
 
     function isHostPaused(host) {

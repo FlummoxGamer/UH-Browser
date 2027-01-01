@@ -126,9 +126,91 @@ internal data class UhExtractorTaskMeta(
     val clipEndSec: Long? = null,
 )
 
+enum class ClipTrimCapability {
+    SEGMENT_RANGE,
+    HTTP_RANGE,
+    FULL_FILE_FALLBACK,
+}
+
 // --- Section: PureMediaSelectionAndFormattingHelpers ---
 
 internal object UhMediaSelectionHelpers {
+
+    fun resolveClipTrimCapability(
+        videoFormat: UhExtractedFormat?,
+        resolvedTab: Int,
+        selectedAudio: UhExtractedAudioTrack?,
+    ): ClipTrimCapability {
+        val nv = if (resolvedTab == 1) selectedAudio?.nativeVariant else videoFormat?.nativeVariant
+        val kind = nv?.kind?.lowercase(Locale.ROOT).orEmpty()
+        val url = (if (resolvedTab == 1) selectedAudio?.directUrl else videoFormat?.directUrl).orEmpty().lowercase(Locale.ROOT)
+        return when {
+            kind == "hls" || kind == "dash" || url.contains(".m3u8") || url.contains(".mpd") -> ClipTrimCapability.SEGMENT_RANGE
+            else -> ClipTrimCapability.FULL_FILE_FALLBACK
+        }
+    }
+
+    fun canonicalAudioLanguageKey(track: UhExtractedAudioTrack): String {
+        val rawLang = track.langCode.trim().lowercase(Locale.ROOT)
+            .substringBefore('-')
+            .substringBefore('_')
+        if (rawLang.isNotBlank()) return rawLang
+        val cleanedLabel = track.label.substringBefore(" •").substringBefore(" (").trim().lowercase(Locale.ROOT)
+        return cleanedLabel.ifBlank { "default" }
+    }
+
+    fun dedupeAudioTracksForVideoContainer(
+        tracks: List<UhExtractedAudioTrack>,
+        targetExt: String,
+    ): List<UhExtractedAudioTrack> {
+        if (tracks.size <= 1) return tracks
+        val preferM4a = targetExt.equals("mp4", ignoreCase = true)
+        val preferOpus = targetExt.equals("webm", ignoreCase = true) || targetExt.equals("mkv", ignoreCase = true)
+
+        return tracks
+            .groupBy { t ->
+                val langKey = canonicalAudioLanguageKey(t)
+                val roleKey = t.role.trim().lowercase(Locale.ROOT)
+                "$langKey|$roleKey"
+            }
+            .values
+            .mapNotNull { group ->
+                group.maxWithOrNull(
+                    compareBy<UhExtractedAudioTrack> { if (it.isDefault) 1 else 0 }
+                        .thenBy {
+                            val ext = it.ext.lowercase(Locale.ROOT)
+                            when {
+                                preferM4a && (ext == "m4a" || ext == "aac") -> 2
+                                preferOpus && (ext == "opus" || ext == "webm") -> 2
+                                ext == "m4a" -> 1
+                                else -> 0
+                            }
+                        }
+                        .thenBy { it.bitrateBps }
+                        .thenBy { it.sizeBytes },
+                )
+            }
+            .sortedWith(
+                compareByDescending<UhExtractedAudioTrack> { it.isDefault }
+                    .thenBy { it.label.lowercase(Locale.ROOT) },
+            )
+    }
+
+    fun displayLanguageLabelForVideo(track: UhExtractedAudioTrack): String {
+        val baseLang = track.langCode.takeIf { it.isNotBlank() }?.let {
+            runCatching {
+                Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH).trim()
+            }.getOrDefault("")
+        }.orEmpty()
+        val main = baseLang.ifBlank {
+            track.label.substringBefore(" •").substringBefore(" (").trim().ifBlank { "Original" }
+        }
+        return if (track.role.isNotBlank() && !main.contains(track.role, ignoreCase = true)) {
+            "$main (${track.role})"
+        } else {
+            main
+        }
+    }
 
     fun pickDefaultVideoFormat(
         formats: List<UhExtractedFormat>,
@@ -156,7 +238,6 @@ internal object UhMediaSelectionHelpers {
         if (atOrBelow.isNotEmpty()) {
             return atOrBelow.sortedWith(rankComparator()).firstOrNull()
         }
-        // If all available formats exceed target, pick the closest lower-resolution available (smallest > 0)
         return formats.filter { it.height > 0 }
             .minWithOrNull(
                 compareBy<UhExtractedFormat> { it.height }
@@ -197,8 +278,8 @@ internal object UhMediaSelectionHelpers {
         val mode = UhDownloaderPrefs.normalizeSubMode(prefs.subtitleMode)
         if (mode == SUB_MODE_OFF) return emptyList()
 
+        val wanted = resolvedDeviceLang.lowercase(Locale.ROOT).substringBefore('-').ifBlank { "en" }
         if (mode == SUB_MODE_PREFERRED) {
-            val wanted = resolvedDeviceLang.lowercase(Locale.ROOT).substringBefore('-').ifBlank { "en" }
             val matched = tracks.filter {
                 val base = it.langCode.lowercase(Locale.ROOT).substringBefore('-')
                 base == wanted
@@ -206,25 +287,23 @@ internal object UhMediaSelectionHelpers {
             return matched.take(1)
         }
 
-        // Mode == "all": keep all creator-uploaded (manual) tracks, and if none exist keep up to 4 top auto-captions.
+        // Mode == "all": preserve all creator-uploaded tracks first, or all auto-generated tracks if none exist.
         val manual = tracks.filter { !it.isAutoGenerated }
         if (manual.isNotEmpty()) {
-            return manual
-                .distinctBy { it.langCode.lowercase(Locale.ROOT).ifBlank { it.label.lowercase(Locale.ROOT) } }
-                .take(12)
-        }
-        val wanted = resolvedDeviceLang.lowercase(Locale.ROOT).substringBefore('-').ifBlank { "en" }
-        val sortedAuto = tracks.sortedBy { t ->
-            val base = t.langCode.lowercase(Locale.ROOT).substringBefore('-')
-            when (base) {
-                wanted -> 0
-                "en" -> 1
-                else -> 2
+            return manual.distinctBy {
+                it.langCode.lowercase(Locale.ROOT).ifBlank { it.label.lowercase(Locale.ROOT) }
             }
         }
-        return sortedAuto
+        return tracks
+            .sortedBy { t ->
+                val base = t.langCode.lowercase(Locale.ROOT).substringBefore('-')
+                when (base) {
+                    wanted -> 0
+                    "en" -> 1
+                    else -> 2
+                }
+            }
             .distinctBy { it.langCode.lowercase(Locale.ROOT).ifBlank { it.label.lowercase(Locale.ROOT) } }
-            .take(4)
     }
 
     fun resolveOutputContainerExt(
@@ -238,20 +317,20 @@ internal object UhMediaSelectionHelpers {
             if (prefAudio in setOf("m4a", "opus", "mp3")) return prefAudio
             return selectedAudios.firstOrNull()?.ext?.ifBlank { "m4a" } ?: "m4a"
         }
-        val multiTrack = selectedAudios.size > 1 || selectedSubtitles.size > 1
+        val hasAnySub = selectedSubtitles.isNotEmpty()
+        val multiTrack = selectedAudios.size > 1 || hasAnySub
         if (multiTrack) return "mkv"
 
         val prefContainer = UhDownloaderPrefs.normalizeContainer(prefs.defaultContainer)
-        val hasAnySub = selectedSubtitles.isNotEmpty()
         val srcExt = chosenFormat?.ext?.lowercase(Locale.ROOT) ?: "mp4"
         val audioExt = selectedAudios.firstOrNull()?.ext?.lowercase(Locale.ROOT).orEmpty()
 
         return when (prefContainer) {
             "mkv" -> "mkv"
-            "webm" -> if (hasAnySub || audioExt == "m4a" || srcExt == "mp4") "mkv" else "webm"
+            "webm" -> if (audioExt == "m4a" || srcExt == "mp4") "mkv" else "webm"
             "mp4" -> if (srcExt == "webm" && audioExt == "opus") "mkv" else "mp4"
             else -> {
-                if (srcExt == "mkv" || hasAnySub || (srcExt == "webm" && audioExt == "m4a")) {
+                if (srcExt == "mkv" || (srcExt == "webm" && audioExt == "m4a")) {
                     "mkv"
                 } else if (srcExt == "webm") {
                     "webm"

@@ -86,6 +86,47 @@ jobs:
             echo "RELEASE_NOTES=Automated Stable Release Build" >> $GITHUB_OUTPUT
           fi
 
+      - name: Build Native QuickJS Solver (libqjs.so)
+        working-directory: src
+        run: |
+          (
+            set -e
+            SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+            NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+            if [ -z "$NDK_DIR" ] && [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/ndk" ]; then
+              NDK_DIR=$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)
+            fi
+            if [ -z "$NDK_DIR" ] || [ ! -f "$NDK_DIR/build/cmake/android.toolchain.cmake" ]; then
+              echo "Android NDK not found in CI runner; skipping native libqjs.so"
+              exit 0
+            fi
+            TAR_URL=$(curl -fsSL https://api.github.com/repos/quickjs-ng/quickjs/releases/latest | jq -r '.tarball_url // empty' || true)
+            if [ -z "$TAR_URL" ]; then
+              TAR_URL="https://github.com/quickjs-ng/quickjs/archive/refs/heads/master.tar.gz"
+            fi
+            rm -rf /tmp/qjs_src && mkdir -p /tmp/qjs_src
+            curl -fsSL -L "$TAR_URL" -o /tmp/qjs.tar.gz
+            tar -xzf /tmp/qjs.tar.gz -C /tmp/qjs_src --strip-components=1
+            STRIP_BIN=$(find "$NDK_DIR/toolchains/llvm/prebuilt" -name llvm-strip -type f | head -n 1 || true)
+            for ABI in arm64-v8a armeabi-v7a; do
+              rm -rf "/tmp/qjs_build_$ABI"
+              cmake -S /tmp/qjs_src -B "/tmp/qjs_build_$ABI" \
+                -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI="$ABI" \
+                -DANDROID_PLATFORM=android-26 \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DBUILD_SHARED_LIBS=OFF
+              cmake --build "/tmp/qjs_build_$ABI" --target qjs -j"$(nproc)" || cmake --build "/tmp/qjs_build_$ABI" -j"$(nproc)"
+              QJS_BIN=$(find "/tmp/qjs_build_$ABI" -maxdepth 3 -type f -name qjs -executable | head -n 1 || true)
+              if [ -n "$QJS_BIN" ] && [ -f "$QJS_BIN" ]; then
+                mkdir -p "app/src/main/jniLibs/$ABI"
+                cp "$QJS_BIN" "app/src/main/jniLibs/$ABI/libqjs.so"
+                if [ -n "$STRIP_BIN" ]; then "$STRIP_BIN" "app/src/main/jniLibs/$ABI/libqjs.so" || true; fi
+                ls -lh "app/src/main/jniLibs/$ABI/libqjs.so"
+              fi
+            done
+          ) || echo "::warning::Native QuickJS build skipped; runtime will use WebView JS solver"
+
       - name: Build APK
         working-directory: src
         env:

@@ -346,6 +346,9 @@ object SettingsPrefs {
     const val K_DL_SUB_LANG = "uh_dl_sub_lang" // "auto" | ISO code ("en", "ja", ...)
     const val K_DL_EMBED_THUMB_META = "uh_dl_embed_thumb_meta"
     const val K_DL_CONCURRENT_FRAGS = "uh_dl_concurrent_frags" // 1..8 (default 4)
+    const val K_DL_AUDIO_ALL_LANGS = "uh_dl_audio_all_langs" // true = all unique languages (MKV), false = original only
+    const val K_DL_DEEP_SNIFFER = "uh_dl_deep_sniffer" // deep webRequest + page caption/stream sniffing
+    const val K_DL_COOKIE_FALLBACK = "uh_dl_cookie_fallback" // fallback to non-private cookies on auth blocks
     const val K_CAPTURE_FLOATING_PILL = "capture_floating_pill_enabled"
     const val K_CAPTURE_VPN_MITM_AUTO_PROMPT = "capture_vpn_mitm_auto_prompt"
     const val K_TEXT_SCALE = "text_scale"

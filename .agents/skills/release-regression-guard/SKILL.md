@@ -8,15 +8,15 @@ description: End-to-end process and release checklist for planning, scoping, ver
 Follow this standard engineering workflow on every feature or fix batch:
 
 ## 1. Before Coding
-- Read `SKILLS.md` and open (`view_file`) the 1–3 domain skills matching the active workstream before modifying code.
+- Read `SKILLS.md` and `docs/WORKING_NOTES.md`, then open (`view_file`) the 1–3 domain skills matching the active workstream before modifying code.
 - Reserve an explicit final step (`Run QA, review, and release skill gate`) in `update_steps` so long multi-step executions or context compaction can never skip final QA.
 - Check `compact-modular-architecture` before creating any new file (keep features to 1–3 cohesive files, `<= 500` lines, with `// --- Section: ... ---` headers).
 - Confirm strict scope: modify only files required by the approved task.
 
 ## 2. Before Finishing (Mandatory Automatic Gate — Never Wait To Be Asked)
 1. **Full Skill-Based QA & Code Review Audit**: Open and execute `bug-hunting-audit`, `android-testing-qa`, `kotlin-control-flow`, `android-review-checklist`, and `verification-before-completion` on all modified/created files (imports, signatures, nullability, Kotlin LUB `return try` traps, `CancellationException` rethrow, resource/Manifest sync, 8-point edge-case matrix, `node --check` on modified `.js`, XML parse on modified `.xml`).
-2. **Out-of-Tree Compile, Brand & Artifact Hygiene**:
-   - Run out-of-tree Kotlin compile verification (`:app:compileDevDebugKotlin :app:compileDevDebugJavaWithJavac`) with caches and build outputs redirected strictly to `/tmp/uh-*`. NEVER run `:app:assemble*` or `:app:bundle*` locally.
+2. **Static Verification, Brand & Artifact Hygiene**:
+   - In the AI Studio sandbox, NEVER run `./gradlew` (hits ~15m `RPC::DEADLINE_EXCEEDED` and `isAiStudioAndroid = true` omits `dev`/`stable` flavors) and NEVER run `:app:assemble*` or `:app:bundle*`. Use fast CI-parity static checks locally and leave full compilation/APK packaging to GitHub Actions CI (only run out-of-tree `/tmp/uh-*` `:app:compileDevDebugKotlin` on full local workstations/CI).
    - Confirm zero third-party browser/product brand names in UI strings, comments, scripts, skills, or release notes.
    - Confirm zero local build artifacts (`.gradle/`, `.kotlin/`, `build/`, `app/build/`, `debug.keystore`, `package.json`, `.env`, etc.) exist in the workspace.
 3. **Versioning & Casual English Dual Release Notes**:

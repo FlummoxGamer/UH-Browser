@@ -80,6 +80,7 @@
 -dontwarn dev.ffmpegkit_maintained.ytdlp.**
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
+-keep class app.harvester.companion.core.downloads.UhAndroidJsRuntimeBridge { *; }
 
 # NewPipeExtractor & Rhino JS interpreter
 -keep class org.schabi.newpipe.extractor.** { *; }
