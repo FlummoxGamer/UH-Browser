@@ -437,7 +437,7 @@
     const JSON_BEACON_SHIM_RE = /(?:\/youtubei\/v1\/(?:log_event|player\/ad_break|player\/heartbeat)|\/api\/stats\/(?:ads|atr|watchtime|playback|qoe|delayplay)|\/ptracking\b|\/pagead\/(?:adview|interaction|conversion|viewthroughconversion|lvz|aclk|idb)|\/pcs\/activeview|\/generate_204|\/g\/collect|\/j\/collect|\/r\/collect|\/cdn-cgi\/rum|\/telemetry\/v\d|\/events\/track|\/analytics\/collect|\/_vercel\/(?:insights|speed-insights)|\/beacon\b|\/log_event\b|\/doubleclick|\/adservice)/i;
     const AD_FRAME_SHIM_RE = /(?:pagead|doubleclick|googlesyndication|safeframe|amazon-adsystem|adnxs|criteo|rubiconproject|pubmatic)/i;
     const SEARCH_ENGINE_HOST_RE = /(?:^|\.)(?:google\.[a-z.]{2,6}|bing\.com|duckduckgo\.com|search\.brave\.com|yahoo\.com|kagi\.com|startpage\.com|ecosia\.org|qwant\.com)$/i;
-    const SEARCH_ASYNC_PATH_RE = /^\/(?:async\/|complete\/|search\b|_\/|ai\/|sge\/|gen_204|xjs\/|m\/|ck\/|l\/|q\b|api\/ai|overview)/i;
+    const SEARCH_ASYNC_PATH_RE = /^\/(?:async\/|complete\/|search\b|_\/|_app\/|api\/|ai\/|sge\/|gen_204|xjs\/|m\/|ck\/|l\/|q\b|overview)/i;
 
     function isSearchAiFirstPartyRequest(details, reqHost, pageHost) {
         if (!details || !reqHost || !pageHost) return false;

@@ -160,6 +160,7 @@ internal object UhMediaLinkProbeRunner {
                 explicitEngineFailure = "Stream Engine did not find a live HLS/DASH stream here yet — play the video briefly in a tab or switch to Auto/Alpha."
             }
         } else {
+            var lastPartialMedia: UhExtractedMedia? = null
             val extractorResult = UhMediaExtractorEngine.extractMediaInfo(
                 context = context,
                 pageUrl = effectiveUrl,
@@ -171,6 +172,7 @@ internal object UhMediaLinkProbeRunner {
                 forceRefresh = forceRefresh,
                 engineMode = engineMode,
                 onPartialResult = { partialMedia ->
+                    lastPartialMedia = partialMedia
                     val partialTitle = partialMedia.title.takeIf { it.isNotBlank() }
                         ?: htmlTitle.takeIf { it.isNotBlank() }
                         ?: helper.hostOf(effectiveUrl).ifBlank { effectiveUrl }
@@ -194,8 +196,8 @@ internal object UhMediaLinkProbeRunner {
                     )
                 },
             )
-            extracted = extractorResult.getOrNull()
-            explicitEngineFailure = extractorResult.exceptionOrNull()?.message
+            extracted = extractorResult.getOrNull() ?: lastPartialMedia?.takeIf { UhMediaExtractorEngine.hasUsableMedia(it) }
+            explicitEngineFailure = if (extracted == null) extractorResult.exceptionOrNull()?.message else null
 
             if (extracted == null && engineMode == UhExtractorEngineMode.AUTO && capturedStreams.isNotEmpty()) {
                 val fakeSnap = UhMediaSnapshot(

@@ -72,10 +72,10 @@ internal object UhExtractorUpdater {
     }
 
     private fun solverStatusLabel(appCtx: Context): String =
-        if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank()) {
+        if (UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx).isNotBlank() || UhAndroidJsRuntimeBridge.isReady()) {
             "Native QuickJS ready"
         } else {
-            "WebView JS solver"
+            "Native QuickJS"
         }
 
     fun initState(context: Context) {
@@ -247,6 +247,11 @@ internal object UhExtractorUpdater {
             throw IllegalStateException("Invalid engine archive structure")
         }
 
+        val backupFile = File(finalFile.parentFile, "${finalFile.name}.bak")
+        if (finalFile.isFile && finalFile.length() >= minBytes) {
+            runCatching { finalFile.copyTo(backupFile, overwrite = true) }
+        }
+
         if (finalFile.exists() && !finalFile.delete()) {
             tmpFile.copyTo(finalFile, overwrite = true)
             tmpFile.delete()
@@ -254,6 +259,49 @@ internal object UhExtractorUpdater {
             tmpFile.copyTo(finalFile, overwrite = true)
             tmpFile.delete()
         }
+    }
+
+    /**
+     * Rolls back an updated core or EJS wheel if Python fails to import/execute it cleanly,
+     * falling back to the previous `.bak` archive or the built-in bundled wheel.
+     */
+    fun rollbackBrokenUpdateIfNeeded(context: Context, errorMessage: String?): Boolean {
+        val msg = errorMessage.orEmpty()
+        val isBrokenImport = msg.contains("ImportError", ignoreCase = true) ||
+            msg.contains("ModuleNotFoundError", ignoreCase = true) ||
+            msg.contains("SyntaxError", ignoreCase = true) ||
+            msg.contains("bad magic number", ignoreCase = true)
+        if (!isBrokenImport) return false
+
+        val appCtx = context.applicationContext
+        val core = bundleFile(appCtx)
+        val coreBak = File(core.parentFile, "${core.name}.bak")
+        var restored = false
+        if (core.exists()) {
+            if (coreBak.isFile && coreBak.length() >= MIN_VALID_CORE_BYTES && verifyCoreWheelStructure(coreBak)) {
+                runCatching {
+                    coreBak.copyTo(core, overwrite = true)
+                    restored = true
+                }
+            } else {
+                restored = core.delete()
+            }
+        }
+        val ejs = ejsBundleFile(appCtx)
+        val ejsBak = File(ejs.parentFile, "${ejs.name}.bak")
+        if (ejs.exists()) {
+            if (ejsBak.isFile && ejsBak.length() >= MIN_VALID_EJS_BYTES && verifyEjsWheelStructure(ejsBak)) {
+                runCatching { ejsBak.copyTo(ejs, overwrite = true) }
+            } else {
+                runCatching { ejs.delete() }
+            }
+        }
+        if (restored) {
+            reloadPending.set(true)
+            initState(appCtx)
+            UHLog.w("media_dl", "Rolled back faulty media engine wheel after import failure")
+        }
+        return restored
     }
 
     private fun checkAndApplyUpdate(appCtx: Context, force: Boolean) {
@@ -390,6 +438,78 @@ internal object UhExtractorUpdater {
             Regex("""__version__\s*=\s*['"]([^'"]+)['"]""").find(txt)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         }
     }.getOrDefault("")
+
+    // --- Section: StreamSnifferRulesStorage ---
+
+    private const val SNIFFER_RULES_FILE = "sniffer_rules.json"
+    private const val SNIFFER_RULES_ASSET = "web_extensions/uh_bridge/uh_sniffer_rules.json"
+
+    @Volatile
+    private var cachedSnifferRulesJson: String? = null
+
+    fun getActiveSnifferRulesJson(context: Context): String {
+        cachedSnifferRulesJson?.let { if (it.isNotBlank()) return it }
+        val appCtx = context.applicationContext
+        val dir = engineDir(appCtx)
+        val updatedFile = File(dir, SNIFFER_RULES_FILE)
+        val backupFile = File(dir, "$SNIFFER_RULES_FILE.bak")
+        if (updatedFile.isFile && updatedFile.length() in 64L..262_144L) {
+            val txt = runCatching { updatedFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            if (isValidSnifferRulesJson(txt)) {
+                cachedSnifferRulesJson = txt
+                return txt
+            }
+            if (backupFile.isFile && backupFile.length() in 64L..262_144L) {
+                val bakTxt = runCatching { backupFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+                if (isValidSnifferRulesJson(bakTxt)) {
+                    runCatching { backupFile.copyTo(updatedFile, overwrite = true) }
+                    cachedSnifferRulesJson = bakTxt
+                    return bakTxt
+                }
+            }
+            runCatching { updatedFile.delete() }
+        }
+        val bundled = runCatching {
+            appCtx.assets.open(SNIFFER_RULES_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrDefault("")
+        if (isValidSnifferRulesJson(bundled)) {
+            cachedSnifferRulesJson = bundled
+            return bundled
+        }
+        return ""
+    }
+
+    fun installSnifferRulesJson(context: Context, jsonText: String): Boolean {
+        if (!isValidSnifferRulesJson(jsonText)) return false
+        val appCtx = context.applicationContext
+        val dir = engineDir(appCtx).apply { mkdirs() }
+        val finalFile = File(dir, SNIFFER_RULES_FILE)
+        val tmpFile = File(dir, "$SNIFFER_RULES_FILE.tmp")
+        val bakFile = File(dir, "$SNIFFER_RULES_FILE.bak")
+        return runCatching {
+            tmpFile.writeText(jsonText, Charsets.UTF_8)
+            if (finalFile.isFile && isValidSnifferRulesJson(finalFile.readText(Charsets.UTF_8))) {
+                runCatching { finalFile.copyTo(bakFile, overwrite = true) }
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!tmpFile.renameTo(finalFile)) {
+                tmpFile.copyTo(finalFile, overwrite = true)
+                tmpFile.delete()
+            }
+            cachedSnifferRulesJson = jsonText
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun isValidSnifferRulesJson(raw: String): Boolean {
+        if (raw.isBlank() || raw.length > 262_144) return false
+        return runCatching {
+            val obj = JSONObject(raw)
+            obj.optInt("version", 0) >= 1 &&
+                obj.optJSONArray("streamOnlyExtensions")?.let { it.length() > 0 } == true &&
+                obj.optJSONArray("subtitleExtensions")?.let { it.length() > 0 } == true
+        }.getOrDefault(false)
+    }
 
     private fun engineDir(context: Context): File = File(context.filesDir, ENGINE_DIR)
     private fun bundleFile(context: Context): File = File(engineDir(context), BUNDLE_FILE)

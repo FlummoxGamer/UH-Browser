@@ -243,14 +243,63 @@
         runRemoveSelectors();
     }
 
+    function isSearchEngineHost() {
+        const h = currentNormalizedHost();
+        if (!h) return false;
+        if (h === "search.brave.com" || h === "duckduckgo.com" || h === "html.duckduckgo.com" ||
+            h === "startpage.com" || h === "kagi.com" || h === "ecosia.org" ||
+            h === "qwant.com" || h === "search.yahoo.com" || h === "r.search.yahoo.com" ||
+            h === "bing.com" || h.endsWith(".bing.com") || h === "mojeek.com") {
+            return true;
+        }
+        return h === "google.com" || /(?:^|\.)google\.[a-z.]{2,}$/i.test(h);
+    }
+
+    const PROTECTED_CONTAINER_RE = /(^|[\s_-])(app|root|svelte|__next|__nuxt|main|content|results|results-column|mid-column|mainline|serp|search-results|web-results|web_results|layout-main|page-container)([\s_-]|$)/i;
+
+    function isProtectedContentContainer(el) {
+        if (!el || el.nodeType !== 1) return true;
+        if (el === document.body || el === document.documentElement) return true;
+        const tag = el.tagName;
+        if (tag === "MAIN" || tag === "HEADER" || tag === "NAV" || tag === "FOOTER") return true;
+        try {
+            const role = (el.getAttribute("role") || "").toLowerCase();
+            if (role === "main" || role === "search" || role === "banner" || role === "navigation" || role === "application" || role === "region") {
+                return true;
+            }
+            const id = el.id || "";
+            const cls = typeof el.className === "string" ? el.className : "";
+            const combined = (id + " " + cls).trim();
+            if (id === "__next" || id === "__nuxt" || id === "app" || id === "root" || id === "svelte" ||
+                id === "svelte-root" || id === "results" || id === "results-column" || id === "mid-column" ||
+                id === "main" || id === "search" || id === "searchform" ||
+                el.hasAttribute("data-reactroot") || el.hasAttribute("data-sveltekit-hydrate") ||
+                el.hasAttribute("data-sveltekit-preload-data") ||
+                (isSearchEngineHost() && (el.getAttribute("data-type") === "web" || /\b(snippet|mainline|serp|fdbk)\b/i.test(combined))) ||
+                PROTECTED_CONTAINER_RE.test(combined)) {
+                return true;
+            }
+            if (el.querySelector && el.querySelector("main, video, audio, form, input[type='search'], .cf-turnstile, .h-captcha, .g-recaptcha")) {
+                return true;
+            }
+            const txtLen = (el.textContent || "").trim().length;
+            if (txtLen > 220) return true;
+            if (el.querySelectorAll && el.querySelectorAll("a[href]").length >= 3) return true;
+        } catch (_e) {
+            return true;
+        }
+        return false;
+    }
+
     function runRemoveSelectors() {
         if (!activeRemoveSelectors.length || isShieldPaused()) return;
         for (let i = 0; i < activeRemoveSelectors.length; i++) {
             try {
                 const nodes = document.querySelectorAll(activeRemoveSelectors[i]);
                 for (let j = 0; j < nodes.length; j++) {
-                    if (nodes[j] && nodes[j] !== document.body && nodes[j] !== document.documentElement) {
-                        nodes[j].remove();
+                    const node = nodes[j];
+                    if (node && !isProtectedContentContainer(node)) {
+                        node.remove();
                     }
                 }
             } catch (_e) {}
@@ -285,17 +334,21 @@
                 if (!matched) continue;
                 let target = el;
                 let up = r.up || 0;
-                while (up > 0 && target.parentElement && target.parentElement !== document.body) {
+                while (up > 0 && target.parentElement && !isProtectedContentContainer(target.parentElement)) {
                     target = target.parentElement;
                     up--;
                 }
-                targetsToHide.push(target);
+                if (!isProtectedContentContainer(target)) {
+                    targetsToHide.push(target);
+                }
             }
         }
         for (let i = 0; i < targetsToHide.length; i++) {
             const target = targetsToHide[i];
-            target.dataset.uhProcHidden = "1";
-            target.style.setProperty("display", "none", "important");
+            if (!isProtectedContentContainer(target)) {
+                target.dataset.uhProcHidden = "1";
+                target.style.setProperty("display", "none", "important");
+            }
         }
     }
 
@@ -402,6 +455,8 @@
     C.isShieldPaused = isShieldPaused;
     C.isCompatOrPaused = isShieldPaused;
     C.isBlankOrHiddenSubframe = isBlankOrHiddenSubframe;
+    C.isSearchEngineHost = isSearchEngineHost;
+    C.isProtectedContentContainer = isProtectedContentContainer;
     C.dispatchScriptletConfig = dispatchScriptletConfig;
     C.ensureScriptletsLoaded = ensureScriptletsLoaded;
     C.applyCosmeticStyle = applyCosmeticStyle;

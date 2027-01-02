@@ -21,10 +21,13 @@ internal data class MuxResult(
 
 /**
  * Shared local FFmpeg muxing pipeline for [UhMediaExtractorEngine] and [UhStreamDownloadEngine].
- * Guarantees every selected subtitle converts to UTF-8 SRT inside `.mkv`, supports clip trimming
- * with aligned offset seeking, embeds chapters & artwork, and preserves multi-language audio tracks.
+ * Guarantees every selected subtitle converts to UTF-8 SRT inside `.mkv`,
+ * embeds chapters & artwork, and preserves multi-language audio tracks.
  */
 internal object UhMediaMuxHelper {
+
+    fun convertSubtitleTextToSrt(rawText: String, rawExt: String): String =
+        UhSubtitleConverter.convertSubtitleTextToSrt(rawText, rawExt)
 
     fun downloadSubtitleFiles(
         workDir: File,
@@ -32,16 +35,12 @@ internal object UhMediaMuxHelper {
         defaultHeaders: Map<String, String>,
         client: OkHttpClient,
         isCancelledOrPaused: () -> Boolean,
-        clipStartSec: Long? = null,
-        clipEndSec: Long? = null,
     ): List<LocalSubtitleArtifact> = UhSubtitleConverter.downloadSubtitleFiles(
         workDir = workDir,
         tracks = tracks,
         defaultHeaders = defaultHeaders,
         client = client,
         isCancelledOrPaused = isCancelledOrPaused,
-        clipStartSec = clipStartSec,
-        clipEndSec = clipEndSec,
     )
 
     fun downloadCoverArtwork(
@@ -89,10 +88,6 @@ internal object UhMediaMuxHelper {
         primaryIsTs: Boolean = false,
         chapters: List<UhChapterItem> = emptyList(),
         embedChapters: Boolean = true,
-        clipStartSec: Long? = null,
-        clipEndSec: Long? = null,
-        mediaSeekStartSec: Long? = clipStartSec,
-        mediaSeekEndSec: Long? = clipEndSec,
     ): MuxResult {
         val extLower = outputExt.lowercase(Locale.ROOT)
         // Selected subtitles or multiple audio tracks always use MKV with UTF-8 SRT for 100% playback support.
@@ -107,17 +102,8 @@ internal object UhMediaMuxHelper {
             File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.$initialTargetExt")
         }
 
-        val mediaStartSec = mediaSeekStartSec?.takeIf { it > 0L }
-        val absStartSec = clipStartSec?.takeIf { it > 0L }
-        val absEndSec = clipEndSec?.takeIf { it > (absStartSec ?: 0L) }
-        val trimDurSec = when {
-            absEndSec != null -> absEndSec - (absStartSec ?: 0L)
-            mediaSeekEndSec != null && mediaSeekEndSec > (mediaStartSec ?: 0L) -> mediaSeekEndSec - (mediaStartSec ?: 0L)
-            else -> null
-        }
-
         val ffMetaFile = if (embedChapters && chapters.isNotEmpty()) {
-            writeChaptersMetadataFile(outputFile.parentFile ?: videoFile.parentFile, chapters, absStartSec, absEndSec)
+            writeChaptersMetadataFile(outputFile.parentFile ?: videoFile.parentFile, chapters)
         } else null
 
         var lastFfmpegLog = ""
@@ -129,6 +115,7 @@ internal object UhMediaMuxHelper {
             videoCodec: String? = null,
             targetFile: File = initialTargetFile,
             targetExt: String = initialTargetExt,
+            subsList: List<LocalSubtitleArtifact> = subtitleFiles,
         ): Boolean {
             if (targetFile.exists()) targetFile.delete()
             val targetIsMkv = targetExt == "mkv"
@@ -136,23 +123,18 @@ internal object UhMediaMuxHelper {
             val targetFastStart = targetExt == "mp4" || targetExt == "m4a"
             val args = ArrayList<String>().apply {
                 add("-y"); add("-protocol_whitelist"); add("file")
-                if (mediaStartSec != null) { add("-ss"); add(mediaStartSec.toString()) }
                 add("-i"); add(videoFile.absolutePath)
 
                 var nextInput = 1
                 val audioStartIdx = nextInput
                 audioFiles.forEach { (af, _) ->
-                    if (mediaStartSec != null) { add("-ss"); add(mediaStartSec.toString()) }
                     add("-i"); add(af.absolutePath); nextInput++
                 }
 
-                val subsToUse = if (includeSubs) subtitleFiles else emptyList()
+                val subsToUse = if (includeSubs) subsList else emptyList()
                 val chosenSubFiles = subsToUse.map { sub -> sub.srtFallbackFile ?: sub.file }
                 val subStartIdx = nextInput
-                subsToUse.forEachIndexed { idx, sub ->
-                    if (!sub.isPreShifted && absStartSec != null) {
-                        add("-ss"); add(absStartSec.toString())
-                    }
+                subsToUse.forEachIndexed { idx, _ ->
                     add("-i"); add(chosenSubFiles[idx].absolutePath); nextInput++
                 }
 
@@ -239,9 +221,7 @@ internal object UhMediaMuxHelper {
                 if (title.isNotBlank()) { add("-metadata"); add("title=$title") }
                 if (artist.isNotBlank()) { add("-metadata"); add("artist=$artist") }
 
-                if (trimDurSec != null && trimDurSec > 0L) {
-                    add("-t"); add(trimDurSec.toString())
-                } else if (audioFiles.isNotEmpty() && subsToUse.isEmpty()) {
+                if (audioFiles.isNotEmpty() && subsToUse.isEmpty()) {
                     add("-shortest")
                 }
                 if (targetFastStart) {
@@ -279,15 +259,26 @@ internal object UhMediaMuxHelper {
             }
         }
 
-        if (!ok && (mediaStartSec != null || trimDurSec != null)) {
-            ok = tryExecute(
-                includeSubs = subtitleFiles.isNotEmpty(),
-                includeCover = false,
-                audioCodec = fallbackCodec,
-                videoCodec = "libx264",
-                targetFile = finalFile,
-                targetExt = finalExt,
-            )
+        // Isolate corrupt individual subtitle tracks so one bad subtitle never fails the whole download.
+        if (!ok && subtitleFiles.size > 1) {
+            val healthySubs = subtitleFiles.filter { sub ->
+                val f = sub.srtFallbackFile ?: sub.file
+                if (!f.isFile || f.length() < 8L) return@filter false
+                val probeSess = FFmpegKit.executeWithArguments(
+                    arrayOf("-y", "-protocol_whitelist", "file", "-i", f.absolutePath, "-f", "null", "-"),
+                )
+                ReturnCode.isSuccess(probeSess.returnCode)
+            }
+            if (healthySubs.isNotEmpty() && healthySubs.size < subtitleFiles.size) {
+                ok = tryExecute(includeSubs = true, includeCover = false, audioCodec = null, targetFile = finalFile, targetExt = finalExt, subsList = healthySubs)
+                    || tryExecute(includeSubs = true, includeCover = false, audioCodec = fallbackCodec, targetFile = finalFile, targetExt = finalExt, subsList = healthySubs)
+            }
+        }
+
+        if (!ok && subtitleFiles.isNotEmpty()) {
+            // Final graceful recovery: complete video/audio download cleanly rather than losing the entire file.
+            ok = tryExecute(includeSubs = false, includeCover = true, audioCodec = null, targetFile = finalFile, targetExt = finalExt)
+                || tryExecute(includeSubs = false, includeCover = false, audioCodec = fallbackCodec, targetFile = finalFile, targetExt = finalExt)
         }
 
         if (!ok && subtitleFiles.isEmpty()) {
@@ -319,14 +310,9 @@ internal object UhMediaMuxHelper {
         artist: String,
         outputFile: File,
         targetExt: String,
-        clipStartSec: Long? = null,
-        clipEndSec: Long? = null,
     ) {
         val extLower = targetExt.lowercase(Locale.ROOT)
         val canAttachPic = coverFile != null && coverFile.isFile && (extLower == "m4a" || extLower == "mp3")
-        val trimStartSec = clipStartSec?.takeIf { it > 0L }
-        val trimEndSec = clipEndSec?.takeIf { it > (trimStartSec ?: 0L) }
-        val trimDurSec = trimEndSec?.let { it - (trimStartSec ?: 0L) }
         val codecArgs = when (extLower) {
             "opus" -> listOf("-c:a", "libopus", "-b:a", "160k")
             "mp3" -> listOf("-c:a", "libmp3lame", "-b:a", "192k")
@@ -337,7 +323,6 @@ internal object UhMediaMuxHelper {
             if (outputFile.exists()) outputFile.delete()
             val args = ArrayList<String>().apply {
                 add("-y"); add("-protocol_whitelist"); add("file")
-                if (trimStartSec != null) { add("-ss"); add(trimStartSec.toString()) }
                 add("-i"); add(inputAudio.absolutePath)
                 if (withCover && canAttachPic) {
                     add("-i"); add(coverFile.absolutePath)
@@ -353,9 +338,6 @@ internal object UhMediaMuxHelper {
                     if (extLower == "m4a") { add("-movflags"); add("+faststart") }
                 } else {
                     addAll(codecArgs)
-                }
-                if (trimDurSec != null && trimDurSec > 0L) {
-                    add("-t"); add(trimDurSec.toString())
                 }
                 if (title.isNotBlank()) { add("-metadata"); add("title=$title") }
                 if (artist.isNotBlank()) { add("-metadata"); add("artist=$artist") }
@@ -376,20 +358,12 @@ internal object UhMediaMuxHelper {
     private fun writeChaptersMetadataFile(
         dir: File?,
         chapters: List<UhChapterItem>,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
     ): File? {
         if (dir == null || chapters.isEmpty()) return null
-        val shiftMs = (clipStartSec ?: 0L).coerceAtLeast(0L) * 1000L
-        val limitMs = clipEndSec?.takeIf { it > 0L }?.times(1000L)
         val filtered = chapters.mapNotNull { ch ->
             val rawEnd = ch.endMs.coerceAtLeast(ch.startMs + 500L)
-            if (rawEnd <= shiftMs) return@mapNotNull null
-            if (limitMs != null && ch.startMs >= limitMs) return@mapNotNull null
-            val adjStart = (ch.startMs - shiftMs).coerceAtLeast(0L)
-            val adjEnd = (limitMs?.let { minOf(rawEnd, it) } ?: rawEnd) - shiftMs
-            if (adjEnd <= adjStart) return@mapNotNull null
-            UhChapterItem(title = ch.title, startMs = adjStart, endMs = adjEnd)
+            if (rawEnd <= ch.startMs) return@mapNotNull null
+            UhChapterItem(title = ch.title, startMs = ch.startMs.coerceAtLeast(0L), endMs = rawEnd)
         }
         if (filtered.isEmpty()) return null
         return runCatching {

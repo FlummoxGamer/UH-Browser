@@ -76,7 +76,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Unified UH Downloader sheet launched directly in full-detail Material 3 view from the video
  * toolbar: adapts between portrait ModalBottomSheet and landscape side Dialog with clean engine
- * tabs, deduplicated audio languages, all SRT-in-MKV subtitles, and segment-range clip trimming.
+ * tabs, deduplicated audio languages, and SRT-in-MKV subtitles.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -175,6 +175,7 @@ private fun MediaDownloadSheetBody(
         extracted = null
 
         var lastError: String? = null
+        var lastPartialMedia: UhExtractedMedia? = null
         var resolvedMedia: UhExtractedMedia? = when (selectedEngineMode) {
             UhExtractorEngineMode.STREAM -> {
                 if (hasNativeStreams) {
@@ -199,13 +200,21 @@ private fun MediaDownloadSheetBody(
                     forceRefresh = retryNonce > 0,
                     engineMode = selectedEngineMode,
                     timeoutMs = 20_000L,
+                    onPartialResult = if (selectedEngineMode == UhExtractorEngineMode.ALPHA) {
+                        { partial ->
+                            lastPartialMedia = partial
+                            extracted = partial
+                            loading = false
+                            isRefining = true
+                        }
+                    } else null,
                 )
                 lastError = res.exceptionOrNull()?.message
-                res.getOrNull()
+                res.getOrNull() ?: lastPartialMedia?.takeIf { UhMediaExtractorEngine.hasUsableMedia(it) }
             }
 
             UhExtractorEngineMode.AUTO -> {
-                if (hasNativeStreams && !UhMediaExtractorEngine.isYouTubeUrl(pageUrl)) {
+                if (hasNativeStreams && !UhMediaExtractorBeta.isBetaSupportedUrl(pageUrl)) {
                     coroutineScope {
                         val nativeDeferred = async {
                             UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
@@ -220,8 +229,9 @@ private fun MediaDownloadSheetBody(
                                 isPrivate = media.isPrivate,
                                 headers = headers,
                                 forceRefresh = retryNonce > 0,
-                                timeoutMs = 7_500L,
+                                timeoutMs = 8_500L,
                                 onPartialResult = { partial ->
+                                    lastPartialMedia = partial
                                     if (extracted == null) {
                                         extracted = partial
                                         loading = false
@@ -231,11 +241,13 @@ private fun MediaDownloadSheetBody(
                             )
                         }
                         val nativeRes = nativeDeferred.await()
-                        val alphaWaitMs = if (nativeRes != null && nativeRes.videoFormats.isNotEmpty()) 2_200L else 7_500L
+                        val alphaWaitMs = if (nativeRes != null && nativeRes.videoFormats.isNotEmpty()) 2_200L else 8_500L
                         val alphaRes = withTimeoutOrNull(alphaWaitMs) { alphaDeferred.await() }
                         if (alphaDeferred.isActive) alphaDeferred.cancel()
                         lastError = alphaRes?.exceptionOrNull()?.message
-                        alphaRes?.getOrNull() ?: nativeRes
+                        alphaRes?.getOrNull()
+                            ?: lastPartialMedia?.takeIf { UhMediaExtractorEngine.hasUsableMedia(it) }
+                            ?: nativeRes
                     }
                 } else {
                     val res = UhMediaExtractorEngine.extractMediaInfo(
@@ -248,15 +260,18 @@ private fun MediaDownloadSheetBody(
                         headers = headers,
                         forceRefresh = retryNonce > 0,
                         onPartialResult = { partial ->
+                            lastPartialMedia = partial
                             extracted = partial
                             loading = false
                             isRefining = true
                         },
                     )
                     lastError = res.exceptionOrNull()?.message
-                    res.getOrNull() ?: if (hasNativeStreams) {
-                        UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
-                    } else null
+                    res.getOrNull()
+                        ?: lastPartialMedia?.takeIf { UhMediaExtractorEngine.hasUsableMedia(it) }
+                        ?: if (hasNativeStreams) {
+                            UhMediaStreamDownloader.resolveNativeMediaForSheet(media, pageUrl)
+                        } else null
                 }
             }
         }
@@ -309,7 +324,7 @@ private fun MediaDownloadSheetBody(
                             text = if (selectedEngineMode == UhExtractorEngineMode.AUTO) {
                                 "Finding video, audio & subtitles…"
                             } else {
-                                "Testing ${selectedEngineMode.label} Engine…"
+                                "Scanning with ${selectedEngineMode.label} Engine…"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = scheme.onSurfaceVariant,
@@ -372,7 +387,6 @@ private fun MediaDownloadSheetBody(
                             dlPrefs = dlPrefs,
                             key = "$sheetKey|${currentMedia.sourceEngine}",
                             fallbackTitle = media.title,
-                            playerPositionSec = (media.positionMs / 1000L).coerceAtLeast(0L),
                         )
 
                         Column(

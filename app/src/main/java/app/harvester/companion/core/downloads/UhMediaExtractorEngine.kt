@@ -14,8 +14,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -150,10 +148,10 @@ internal object UhMediaExtractorEngine {
         prewarmScope.launch {
             runCatching {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                UhAndroidJsRuntimeBridge.prewarmAsync(appCtx)
                 UhMediaExtractorBeta.ensureBetaInitialized(downloadClient, newPipeReady)
                 if (ensurePythonEngineInitialized(appCtx)) {
-                    val py = UhMediaExtractorAlpha.preparePythonGlobals(appCtx)
-                    py.callAttr.invoke(py.builtins, "exec", arrayOf<Any?>("import json, yt_dlp\n_uh_register_webview_jcp()", py.pyGlobals))
+                    UhMediaExtractorAlpha.warmPythonAndExtractors(appCtx)
                 }
             }.onFailure { t ->
                 UHLog.w("media_dl", "Prewarm skipped cleanly: ${t.message}")
@@ -213,6 +211,7 @@ internal object UhMediaExtractorEngine {
                         isPrivate = isPrivate,
                         headers = headers,
                         isPlaylistProbe = isPlaylist,
+                        onPartialResult = onPartialResult,
                     )
                 }
 
@@ -234,65 +233,16 @@ internal object UhMediaExtractorEngine {
 
                 UhExtractorEngineMode.AUTO -> {
                     when {
-                        isYt && !preferBetaFallback -> {
-                            // Race Beta (fast native) and Alpha (adaptive 4K + full subtitles) concurrently.
-                            coroutineScope {
-                                val partialEmitted = AtomicBoolean(false)
-                                val betaDeferred = async {
-                                    UhMediaExtractorBeta.extractWithBetaEngine(
-                                        downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
-                                    ).also { res ->
-                                        val media = res.getOrNull()
-                                        if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
-                                            onPartialResult?.invoke(media)
-                                        }
-                                    }
-                                }
-                                val alphaBudget = (effectiveTimeout * 4L / 5L).coerceIn(8_000L, 18_000L)
-                                val alphaDeferred = async {
-                                    (withTimeoutOrNull(alphaBudget) {
-                                        UhMediaExtractorAlpha.extractAlphaWithRecovery(
-                                            appCtx = appCtx,
-                                            pageUrl = cleanUrl,
-                                            fallbackTitle = fallbackTitle,
-                                            fallbackArtwork = fallbackArtwork,
-                                            fallbackDurationSec = fallbackDurationSec,
-                                            isPrivate = isPrivate,
-                                            headers = headers,
-                                            isPlaylistProbe = isPlaylist,
-                                        )
-                                    } ?: Result.failure(IllegalStateException("Primary extractor timed out"))).also { res ->
-                                        val media = res.getOrNull()
-                                        if (media != null && hasUsableMedia(media) && partialEmitted.compareAndSet(false, true)) {
-                                            onPartialResult?.invoke(media)
-                                        }
-                                    }
-                                }
-
-                                val betaRes = runCatching { betaDeferred.await() }
-                                    .getOrElse { if (it is CancellationException) throw it else Result.failure(it) }
-                                val alphaRes = runCatching { alphaDeferred.await() }
-                                    .getOrElse { if (it is CancellationException) throw it else Result.failure(it) }
-
-                                val alphaMedia = alphaRes.getOrNull()
-                                val betaMedia = betaRes.getOrNull()
-                                when {
-                                    alphaMedia != null && betaMedia != null -> Result.success(mergeDualEngineMedia(alphaMedia, betaMedia))
-                                    alphaMedia != null -> alphaRes
-                                    betaMedia != null -> betaRes
-                                    else -> Result.failure(
-                                        alphaRes.exceptionOrNull()
-                                            ?: betaRes.exceptionOrNull()
-                                            ?: IllegalStateException("No playable formats returned"),
-                                    )
-                                }
-                            }
-                        }
-
                         isBetaSite -> {
-                            // Beta first on all 6 native Beta services (or when preferBetaFallback is set), then Alpha fallback.
+                            // Isolate Beta on all 6 native services; invoke Alpha only as fallback if Beta fails.
                             val betaRes = UhMediaExtractorBeta.extractWithBetaEngine(
-                                downloadClient, newPipeReady, cleanUrl, fallbackTitle, fallbackArtwork, fallbackDurationSec, isPrivate,
+                                downloadClient = downloadClient,
+                                newPipeReadyFlag = newPipeReady,
+                                pageUrl = cleanUrl,
+                                fallbackTitle = fallbackTitle,
+                                fallbackArtwork = fallbackArtwork,
+                                fallbackDurationSec = fallbackDurationSec,
+                                isPrivate = isPrivate,
                             )
                             val betaMedia = betaRes.getOrNull()
                             if (betaMedia != null && hasUsableMedia(betaMedia)) {
@@ -321,6 +271,7 @@ internal object UhMediaExtractorEngine {
                                 isPrivate = isPrivate,
                                 headers = headers,
                                 isPlaylistProbe = false,
+                                onPartialResult = onPartialResult,
                             )
                         }
                     }
@@ -336,60 +287,6 @@ internal object UhMediaExtractorEngine {
 
     internal fun hasUsableMedia(media: UhExtractedMedia): Boolean =
         media.videoFormats.isNotEmpty() || media.audioTracks.isNotEmpty() || media.playlistEntries.isNotEmpty()
-
-    private fun mergeDualEngineMedia(
-        alpha: UhExtractedMedia,
-        beta: UhExtractedMedia,
-    ): UhExtractedMedia {
-        if (alpha.isPlaylist && alpha.playlistEntries.isNotEmpty()) {
-            val mergedEntries = if (alpha.playlistEntries.size >= beta.playlistEntries.size) alpha.playlistEntries else beta.playlistEntries
-            return alpha.copy(playlistEntries = mergedEntries)
-        }
-        if (beta.isPlaylist && beta.playlistEntries.isNotEmpty() && alpha.videoFormats.isEmpty()) {
-            return beta
-        }
-
-        val combinedVideos = LinkedHashMap<String, UhExtractedFormat>()
-        (alpha.videoFormats + beta.videoFormats).forEach { f ->
-            val key = "${f.height}_${f.fps >= 50}_${f.ext}_${f.isVideoOnly}"
-            val prev = combinedVideos[key]
-            val shouldReplace = when {
-                prev == null -> true
-                !f.isEstimatedSize && f.sizeBytes > 0L && (prev.isEstimatedSize || prev.sizeBytes <= 0L) -> true
-                f.directUrl.isNotBlank() && prev.directUrl.isBlank() -> true
-                f.vcodecBadge == "H.264" && prev.vcodecBadge != "H.264" && f.height == prev.height -> true
-                f.sizeBytes > prev.sizeBytes -> true
-                else -> false
-            }
-            if (shouldReplace) combinedVideos[key] = f
-        }
-        val sortedVideos = combinedVideos.values.sortedWith(
-            compareByDescending<UhExtractedFormat> { it.height }
-                .thenBy { if (it.ext == "mp4") 0 else 1 }
-                .thenByDescending { it.fps }
-                .thenBy { if (it.vcodecBadge == "H.264") 0 else 1 },
-        )
-
-        val mergedAudios = UhMediaExtractorParsers.dedupeAudioTracks(alpha.audioTracks + beta.audioTracks)
-        val mergedSubs = (alpha.subtitleTracks + beta.subtitleTracks)
-            .sortedWith(compareBy<UhExtractedSubtitleTrack> { if (it.isAutoGenerated) 1 else 0 }.thenBy { if (it.ext == "vtt" || it.ext == "srt") 0 else 1 })
-            .distinctBy { "${it.langCode.lowercase(Locale.ROOT)}|${it.isAutoGenerated}" }
-
-        return alpha.copy(
-            title = alpha.title.ifBlank { beta.title },
-            uploader = alpha.uploader.ifBlank { beta.uploader },
-            thumbnailUrl = alpha.thumbnailUrl.ifBlank { beta.thumbnailUrl },
-            durationSec = if (alpha.durationSec > 0L) alpha.durationSec else beta.durationSec,
-            sourceEngine = ENGINE_TIER_ALPHA,
-            videoFormats = sortedVideos,
-            audioTracks = mergedAudios,
-            subtitleTracks = mergedSubs,
-            chapters = if (alpha.chapters.isNotEmpty()) alpha.chapters else beta.chapters,
-            playlistEntries = if (alpha.playlistEntries.isNotEmpty()) alpha.playlistEntries else beta.playlistEntries,
-            playlistTitle = alpha.playlistTitle.ifBlank { beta.playlistTitle },
-            isPlaylist = alpha.isPlaylist || beta.isPlaylist,
-        )
-    }
 
     suspend fun executeDownload(
         context: Context,

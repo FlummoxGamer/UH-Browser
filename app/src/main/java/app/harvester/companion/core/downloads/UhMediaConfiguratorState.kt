@@ -2,6 +2,7 @@ package app.harvester.companion.core.downloads
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -10,61 +11,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import java.util.Locale
 
-// --- Section: ClipRangeAndMetricsHelpers ---
-
-internal data class ClipValidationResult(
-    val isValid: Boolean,
-    val startSec: Long?,
-    val endSec: Long?,
-    val errorText: String? = null,
-)
+// --- Section: MediaDurationFormatting ---
 
 internal object UhMediaClipHelpers {
-
-    fun parseClipTimeSeconds(raw: String): Long? {
-        val clean = raw.trim()
-        if (clean.isBlank()) return null
-        if (!clean.contains(':')) {
-            return clean.toLongOrNull()?.takeIf { it >= 0L }
-        }
-        val parts = clean.split(':')
-        if (parts.size !in 2..3) return null
-        val nums = parts.map { it.trim().toLongOrNull() ?: return null }
-        if (nums.any { it < 0L }) return null
-        return when (nums.size) {
-            2 -> nums[0] * 60L + nums[1]
-            3 -> nums[0] * 3600L + nums[1] * 60L + nums[2]
-            else -> null
-        }
-    }
-
-    fun validateClipRange(
-        startRaw: String,
-        endRaw: String,
-        durationSec: Long,
-    ): ClipValidationResult {
-        val startBlank = startRaw.isBlank()
-        val endBlank = endRaw.isBlank()
-        if (startBlank && endBlank) return ClipValidationResult(isValid = true, startSec = null, endSec = null)
-
-        val parsedStart = if (startBlank) null else parseClipTimeSeconds(startRaw)
-        if (!startBlank && parsedStart == null) {
-            return ClipValidationResult(false, null, null, "Use seconds or mm:ss for start time")
-        }
-        val parsedEnd = if (endBlank) null else parseClipTimeSeconds(endRaw)
-        if (!endBlank && parsedEnd == null) {
-            return ClipValidationResult(false, null, null, "Use seconds or mm:ss for end time")
-        }
-        val effStart = parsedStart ?: 0L
-        if (parsedEnd != null && parsedEnd <= effStart) {
-            return ClipValidationResult(false, parsedStart, parsedEnd, "End time must be after start time")
-        }
-        if (durationSec > 0L && effStart >= durationSec) {
-            return ClipValidationResult(false, parsedStart, parsedEnd, "Start time exceeds media length")
-        }
-        val clampedEnd = if (durationSec > 0L && parsedEnd != null) parsedEnd.coerceAtMost(durationSec) else parsedEnd
-        return ClipValidationResult(isValid = true, startSec = parsedStart, endSec = clampedEnd)
-    }
 
     fun formatCompactDuration(totalSec: Long): String {
         val safe = totalSec.coerceAtLeast(0L)
@@ -80,29 +29,31 @@ internal object UhMediaClipHelpers {
 
 @Stable
 internal class UhMediaConfiguratorState(
-    val media: UhExtractedMedia,
+    initialMedia: UhExtractedMedia,
     val dlPrefs: UhDownloaderSettingsSnapshot,
     val preferredLang: String,
     initialFileBaseName: String,
-    val playerPositionSec: Long = 0L,
 ) {
+    var media by mutableStateOf(initialMedia)
+        private set
+
     var activeTab by mutableIntStateOf(
-        if (media.videoFormats.isEmpty() && media.audioTracks.isNotEmpty()) 1 else 0,
+        if (initialMedia.videoFormats.isEmpty() && initialMedia.audioTracks.isNotEmpty()) 1 else 0,
     )
     var showAllFormats by mutableStateOf(false)
     var containerFilter by mutableStateOf(dlPrefs.defaultContainer)
     var selectedVideo by mutableStateOf(
-        UhMediaSelectionHelpers.pickDefaultVideoFormat(media.videoFormats, dlPrefs),
+        UhMediaSelectionHelpers.pickDefaultVideoFormat(initialMedia.videoFormats, dlPrefs),
     )
     var selectedAudioOnly by mutableStateOf(
-        UhMediaSelectionHelpers.pickDefaultAudioTracks(media.audioTracks, dlPrefs).firstOrNull()
-            ?: media.audioTracks.firstOrNull(),
+        UhMediaSelectionHelpers.pickDefaultAudioTracks(initialMedia.audioTracks, dlPrefs).firstOrNull()
+            ?: initialMedia.audioTracks.firstOrNull(),
     )
     var audioOutputFormat by mutableStateOf(dlPrefs.defaultAudioFormat) // "auto" = lossless original
     var audioModeKey by mutableStateOf(
         run {
             val deduped = UhMediaSelectionHelpers.dedupeAudioTracksForVideoContainer(
-                media.audioTracks,
+                initialMedia.audioTracks,
                 if (dlPrefs.defaultContainer == "webm") "webm" else "mp4",
             )
             if (dlPrefs.downloadAllAudioLanguages && deduped.size > 1) {
@@ -117,16 +68,132 @@ internal class UhMediaConfiguratorState(
     )
     var subModeKey by mutableStateOf(dlPrefs.subtitleMode)
     var selectedSubIds by mutableStateOf(
-        UhMediaSelectionHelpers.pickDefaultSubtitleTracks(media.subtitleTracks, dlPrefs, preferredLang)
+        UhMediaSelectionHelpers.pickDefaultSubtitleTracks(initialMedia.subtitleTracks, dlPrefs, preferredLang)
             .map { it.id }
             .toSet(),
     )
-    var embedChapters by mutableStateOf(media.chapters.isNotEmpty() && dlPrefs.embedThumbnailAndMetadata)
-    var trimExpanded by mutableStateOf(false)
-    var clipStartRaw by mutableStateOf("")
-    var clipEndRaw by mutableStateOf("")
+    var embedChapters by mutableStateOf(initialMedia.chapters.isNotEmpty() && dlPrefs.embedThumbnailAndMetadata)
     var hasEditedName by mutableStateOf(false)
     var fileBaseName by mutableStateOf(initialFileBaseName)
+
+    /**
+     * Merges newly refined formats/subtitles from progressive extraction (Phase 2) without
+     * wiping out quality, audio, subtitle, container, or filename choices made by the user.
+     */
+    fun updateRefinedMedia(refined: UhExtractedMedia, fallbackTitle: String = refined.title) {
+        if (media == refined) return
+        val prevMedia = media
+        val prevVideo = selectedVideo
+        val prevAudioOnly = selectedAudioOnly
+        val prevAudioTrack = prevMedia.audioTracks.firstOrNull { it.id == audioModeKey }
+        val prevSelectedSubTracks = prevMedia.subtitleTracks.filter { it.id in selectedSubIds }
+
+        media = refined
+
+        if (!hasEditedName) {
+            val nextTitle = refined.title.ifBlank { fallbackTitle }
+            val nextBase = sanitizeMediaFileBaseName(nextTitle.substringBeforeLast('.', nextTitle))
+            if (nextBase.isNotBlank()) {
+                fileBaseName = nextBase
+            }
+        }
+
+        if (prevMedia.chapters.isEmpty() && refined.chapters.isNotEmpty() && dlPrefs.embedThumbnailAndMetadata) {
+            embedChapters = true
+        }
+
+        val pool = filteredVideoFormats
+        selectedVideo = when {
+            pool.isEmpty() -> null
+            prevVideo == null -> UhMediaSelectionHelpers.pickDefaultVideoFormat(pool, dlPrefs)
+            else -> {
+                pool.firstOrNull { it.id == prevVideo.id }
+                    ?: pool.firstOrNull {
+                        it.height == prevVideo.height &&
+                            it.ext.equals(prevVideo.ext, ignoreCase = true) &&
+                            (it.fps >= 50) == (prevVideo.fps >= 50)
+                    }
+                    ?: pool.firstOrNull { it.height == prevVideo.height }
+                    ?: UhMediaSelectionHelpers.pickDefaultVideoFormat(pool, dlPrefs)
+            }
+        }
+
+        val normLang: (String) -> String = { raw ->
+            raw.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
+        }
+
+        selectedAudioOnly = when {
+            refined.audioTracks.isEmpty() -> null
+            prevAudioOnly == null -> UhMediaSelectionHelpers.pickDefaultAudioTracks(refined.audioTracks, dlPrefs).firstOrNull()
+                ?: refined.audioTracks.firstOrNull()
+            else -> {
+                val prevLang = normLang(prevAudioOnly.langCode)
+                refined.audioTracks.firstOrNull { it.id == prevAudioOnly.id }
+                    ?: refined.audioTracks.firstOrNull {
+                        normLang(it.langCode) == prevLang &&
+                            it.role == prevAudioOnly.role
+                    }
+                    ?: refined.audioTracks.firstOrNull {
+                        normLang(it.langCode) == prevLang
+                    }
+                    ?: UhMediaSelectionHelpers.pickDefaultAudioTracks(refined.audioTracks, dlPrefs).firstOrNull()
+                    ?: refined.audioTracks.firstOrNull()
+            }
+        }
+
+        val dedupedVideoAudio = dedupedVideoAudioTracks
+        if (audioModeKey != AUDIO_MODE_ALL_MKV) {
+            val matchedTrack = when {
+                dedupedVideoAudio.isEmpty() -> null
+                prevAudioTrack != null -> {
+                    val prevLang = normLang(prevAudioTrack.langCode)
+                    dedupedVideoAudio.firstOrNull { it.id == audioModeKey }
+                        ?: dedupedVideoAudio.firstOrNull {
+                            normLang(it.langCode) == prevLang &&
+                                it.role == prevAudioTrack.role
+                        }
+                        ?: dedupedVideoAudio.firstOrNull {
+                            normLang(it.langCode) == prevLang
+                        }
+                }
+                else -> dedupedVideoAudio.firstOrNull { it.id == audioModeKey }
+            }
+            audioModeKey = matchedTrack?.id ?: when {
+                dlPrefs.downloadAllAudioLanguages && dedupedVideoAudio.size > 1 -> AUDIO_MODE_ALL_MKV
+                else -> dedupedVideoAudio.firstOrNull { it.isDefault }?.id
+                    ?: UhMediaSelectionHelpers.pickDefaultAudioTracks(dedupedVideoAudio, dlPrefs).firstOrNull()?.id
+                    ?: dedupedVideoAudio.firstOrNull()?.id
+                    ?: AUDIO_MODE_ALL_MKV
+            }
+        }
+
+        selectedSubIds = when (subModeKey) {
+            SUB_MODE_OFF -> emptySet()
+            SUB_MODE_ALL -> refined.subtitleTracks.map { it.id }.toSet()
+            SUB_MODE_PREFERRED -> UhMediaSelectionHelpers.pickDefaultSubtitleTracks(
+                tracks = refined.subtitleTracks,
+                prefs = dlPrefs.copy(subtitleMode = SUB_MODE_PREFERRED),
+                resolvedDeviceLang = preferredLang,
+            ).map { it.id }.toSet()
+            else -> {
+                val keptIds = prevSelectedSubTracks.mapNotNull { prevSub ->
+                    val prevLang = normLang(prevSub.langCode)
+                    val prevLabel = prevSub.label.trim().lowercase(Locale.ROOT)
+                    refined.subtitleTracks.firstOrNull { it.id == prevSub.id }?.id
+                        ?: refined.subtitleTracks.firstOrNull {
+                            normLang(it.langCode) == prevLang &&
+                                it.label.trim().lowercase(Locale.ROOT) == prevLabel &&
+                                it.isAutoGenerated == prevSub.isAutoGenerated
+                        }?.id
+                        ?: refined.subtitleTracks.firstOrNull {
+                            normLang(it.langCode) == prevLang &&
+                                it.isAutoGenerated == prevSub.isAutoGenerated
+                        }?.id
+                }.toSet()
+                keptIds
+            }
+        }
+    }
 
     val resolvedTab: Int
         get() = when {
@@ -208,41 +275,23 @@ internal class UhMediaConfiguratorState(
             UhMediaSelectionHelpers.mimeForExt(effectiveExt)
         }
 
-    val clipValidation: ClipValidationResult
-        get() = UhMediaClipHelpers.validateClipRange(clipStartRaw, clipEndRaw, media.durationSec)
-
-    val clipTrimCapability: ClipTrimCapability
-        get() = UhMediaSelectionHelpers.resolveClipTrimCapability(selectedVideo, resolvedTab, selectedAudioOnly)
-
     val effectiveSizePair: Pair<Long, Boolean>
-        get() {
-            val basePair = if (resolvedTab == 1) {
-                (selectedAudioOnly?.sizeBytes ?: 0L) to (selectedAudioOnly?.isEstimatedSize ?: false)
-            } else {
-                val v = selectedVideo
-                val vSz = v?.sizeBytes ?: 0L
-                val aSz = if (v?.isVideoOnly == true || chosenTracksForVideo.size > 1) {
-                    chosenTracksForVideo.sumOf { it.sizeBytes }
-                } else 0L
-                val est = (v?.isEstimatedSize ?: false) || chosenTracksForVideo.any { it.isEstimatedSize }
-                (vSz + aSz) to est
-            }
-            val clip = clipValidation
-            val isClipped = clip.isValid && (clip.startSec != null || clip.endSec != null)
-            if (isClipped && media.durationSec > 0L && basePair.first > 0L && clipTrimCapability == ClipTrimCapability.SEGMENT_RANGE) {
-                val cStart = (clip.startSec ?: 0L).coerceAtLeast(0L)
-                val cEnd = (clip.endSec ?: media.durationSec).coerceIn(cStart + 1L, media.durationSec)
-                val ratio = ((cEnd - cStart).toDouble() / media.durationSec.toDouble()).coerceIn(0.02, 1.0)
-                return ((basePair.first.toDouble() * ratio).toLong().coerceAtLeast(64L * 1024L)) to true
-            }
-            return basePair
+        get() = if (resolvedTab == 1) {
+            (selectedAudioOnly?.sizeBytes ?: 0L) to (selectedAudioOnly?.isEstimatedSize ?: false)
+        } else {
+            val v = selectedVideo
+            val vSz = v?.sizeBytes ?: 0L
+            val aSz = if (v?.isVideoOnly == true || chosenTracksForVideo.size > 1) {
+                chosenTracksForVideo.sumOf { it.sizeBytes }
+            } else 0L
+            val est = (v?.isEstimatedSize ?: false) || chosenTracksForVideo.any { it.isEstimatedSize }
+            (vSz + aSz) to est
         }
 
     val canDownload: Boolean
-        get() = clipValidation.isValid && (if (resolvedTab == 0) selectedVideo != null else selectedAudioOnly != null)
+        get() = if (resolvedTab == 0) selectedVideo != null else selectedAudioOnly != null
 
     fun dispatchDownload(context: Context, pageUrl: String, isPrivate: Boolean, headers: Map<String, String>): String {
-        val clip = clipValidation
         return dispatchExtractedMediaDownload(
             context = context,
             pageUrl = pageUrl,
@@ -261,8 +310,6 @@ internal class UhMediaConfiguratorState(
             fileBaseName = fileBaseName,
             dlPrefs = dlPrefs.copy(defaultAudioFormat = audioOutputFormat),
             embedChapters = embedChapters,
-            clipStartSec = clip.startSec,
-            clipEndSec = clip.endSec,
         )
     }
 }
@@ -273,16 +320,20 @@ internal fun rememberUhMediaConfiguratorState(
     dlPrefs: UhDownloaderSettingsSnapshot,
     key: Any?,
     fallbackTitle: String = media.title,
-    playerPositionSec: Long = 0L,
 ): UhMediaConfiguratorState {
     val deviceLang = remember { Locale.getDefault().language.ifBlank { "en" } }
     val preferredLang = remember(dlPrefs.preferredSubtitleLang) {
         if (dlPrefs.preferredSubtitleLang == "auto") deviceLang else dlPrefs.preferredSubtitleLang
     }
-    val initialName = remember(key, media.title, fallbackTitle) {
-        sanitizeMediaFileBaseName(media.title.ifBlank { fallbackTitle }.substringBeforeLast('.', media.title.ifBlank { fallbackTitle }))
+    val initialName = remember(key) {
+        val raw = media.title.ifBlank { fallbackTitle }
+        sanitizeMediaFileBaseName(raw.substringBeforeLast('.', raw))
     }
-    return remember(key, media) {
-        UhMediaConfiguratorState(media, dlPrefs, preferredLang, initialName, playerPositionSec)
+    val state = remember(key) {
+        UhMediaConfiguratorState(media, dlPrefs, preferredLang, initialName)
     }
+    LaunchedEffect(media, fallbackTitle) {
+        state.updateRefinedMedia(media, fallbackTitle)
+    }
+    return state
 }

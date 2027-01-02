@@ -11,7 +11,7 @@ prefs:
   network.dns.http3_echconfig.enabled: true
   network.trr.bootstrapAddr: ""
   network.trr.retry_on_recoverable_errors: true
-  network.trr.disable-ECS: true
+  network.trr.disable-ECS: false
   media.peerconnection.ice.default_address_only: true
   media.peerconnection.ice.no_host: true
   media.peerconnection.ice.proxy_only_if_behind_proxy: true

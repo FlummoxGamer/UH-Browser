@@ -38,8 +38,6 @@ internal fun dispatchExtractedMediaDownload(
     fileBaseName: String,
     dlPrefs: UhDownloaderSettingsSnapshot,
     embedChapters: Boolean = media.chapters.isNotEmpty() && dlPrefs.embedThumbnailAndMetadata,
-    clipStartSec: Long? = null,
-    clipEndSec: Long? = null,
 ): String {
     val appCtx = context.applicationContext
     val finalName = "${sanitizeMediaFileBaseName(fileBaseName)}.$effectiveExt"
@@ -103,8 +101,6 @@ internal fun dispatchExtractedMediaDownload(
             selectedAudioTracks = if (activeTab == 1) listOfNotNull(selectedAudioOnly) else chosenTracksForVideo,
             chapters = media.chapters,
             embedChapters = embedChapters,
-            clipStartSec = clipStartSec,
-            clipEndSec = clipEndSec,
         )
         UhMediaProbeCacheAndCheckpoints.recordSourceUrlMapping(
             taskOrExtractUrl = baseVariant.url,
@@ -169,8 +165,6 @@ internal fun dispatchExtractedMediaDownload(
             concurrentFragments = dlPrefs.concurrentFragments,
             chapters = media.chapters,
             embedChapters = embedChapters,
-            clipStartSec = clipStartSec,
-            clipEndSec = clipEndSec,
         ),
         context = appCtx,
         downloadId = downloadId,

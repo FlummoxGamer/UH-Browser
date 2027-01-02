@@ -103,10 +103,10 @@ object UhPrivacyController {
         )
     }
 
-    fun allowHttpFallbackForSite(ctx: Context, urlOrHost: String) {
+    fun allowHttpFallbackForSite(ctx: Context, urlOrHost: String, isPrivate: Boolean = activeTabIsPrivate) {
         val app = ctx.applicationContext
-        UhShieldEngine.addHttpException(urlOrHost)
-        syncPerSiteEngineProtections(app, urlOrHost)
+        UhShieldEngine.addHttpException(urlOrHost, isPrivate = isPrivate)
+        syncPerSiteEngineProtections(app, urlOrHost, isPrivate = isPrivate)
     }
 
     fun applyAllToEngine(ctx: Context, onApplied: (() -> Unit)? = null) {

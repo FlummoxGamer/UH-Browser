@@ -37,8 +37,6 @@ internal object UhStreamDashAndDirectPipelines {
         artistMeta: String,
         chapters: List<UhChapterItem>,
         embedChapters: Boolean,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): MuxResult {
@@ -56,11 +54,9 @@ internal object UhStreamDashAndDirectPipelines {
             val target = chosenAudio ?: videoTracks.maxByOrNull { it.bandwidth } ?: throw IOException("No audio track found")
             val localAudio = downloadDashTrackToFile(
                 target, File(workDir, "dash_audio.bin"), workDir, referer, userAgent, headers,
-                workerThreads, clipStartSec, clipEndSec, isCancelledOrPaused, onProgress,
+                workerThreads, isCancelledOrPaused, onProgress,
             )
-            val adjStart = clipStartSec?.let { (it.toDouble() - localAudio.startOffsetSec).coerceAtLeast(0.0).toLong() }
-            val adjEnd = clipEndSec?.let { (it.toDouble() - localAudio.startOffsetSec).coerceAtLeast(1.0).toLong() }
-            UhMediaMuxHelper.applyCoverAndMetadataToAudio(localAudio.file, coverFile, titleMeta, artistMeta, outputFile, outExt, adjStart, adjEnd)
+            UhMediaMuxHelper.applyCoverAndMetadataToAudio(localAudio.file, coverFile, titleMeta, artistMeta, outputFile, outExt)
             return MuxResult(outputFile, outExt, UhMediaSelectionHelpers.mimeForExt(outExt))
         }
 
@@ -70,7 +66,7 @@ internal object UhStreamDashAndDirectPipelines {
             ?: throw IOException("No video track found")
         val localVideo = downloadDashTrackToFile(
             chosenVideo, File(workDir, "dash_video.bin"), workDir, referer, userAgent, headers,
-            workerThreads, clipStartSec, clipEndSec, isCancelledOrPaused, onProgress,
+            workerThreads, isCancelledOrPaused, onProgress,
         )
 
         val audioTargets: List<Pair<DashTrackSpec, String>> = when {
@@ -88,19 +84,16 @@ internal object UhStreamDashAndDirectPipelines {
             val af = runCatching {
                 downloadDashTrackToFile(
                     spec, File(workDir, "dash_audio_$idx.bin"), workDir, referer, userAgent, headers,
-                    workerThreads, clipStartSec, clipEndSec, isCancelledOrPaused, { _, _, _ -> },
+                    workerThreads, isCancelledOrPaused, { _, _, _ -> },
                 )
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             if (af != null) audioArtifacts.add(af.file to tag)
         }
 
-        val adjStart = clipStartSec?.let { (it.toDouble() - localVideo.startOffsetSec).coerceAtLeast(0.0).toLong() }
-        val adjEnd = clipEndSec?.let { (it.toDouble() - localVideo.startOffsetSec).coerceAtLeast(1.0).toLong() }
         return UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
             videoFile = localVideo.file, audioFiles = audioArtifacts, subtitleFiles = subtitleFiles,
             coverFile = coverFile, title = titleMeta, artist = artistMeta, outputFile = outputFile, outputExt = outExt,
             primaryIsTs = false, chapters = chapters, embedChapters = embedChapters,
-            clipStartSec = clipStartSec, clipEndSec = clipEndSec, mediaSeekStartSec = adjStart, mediaSeekEndSec = adjEnd,
         )
     }
 
@@ -112,20 +105,15 @@ internal object UhStreamDashAndDirectPipelines {
         userAgent: String?,
         headers: Map<String, String>,
         workerThreads: Int,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): UhStreamDownloadEngine.LocalTrackArtifact {
         if (track.initUrl == null && track.segments.size == 1) {
             downloadDirectToFile(track.segments.first().url, outFile, referer, userAgent, headers, isCancelledOrPaused, onProgress)
-            return UhStreamDownloadEngine.LocalTrackArtifact(outFile, isMpegTs = false, startOffsetSec = 0.0)
+            return UhStreamDownloadEngine.LocalTrackArtifact(outFile, isMpegTs = false)
         }
-        val keptSegs = UhStreamDownloadEngine.filterSegmentsByClipWindow(track.segments, clipStartSec, clipEndSec) { it.startSec to it.endSec }
-        val clipOffsetSec = keptSegs.first().startSec
-        val clipKey = if (clipStartSec != null || clipEndSec != null) "_${clipStartSec ?: 0}_${clipEndSec ?: "end"}" else ""
-        val targetOut = if (clipKey.isEmpty()) outFile else File(outFile.parentFile, "${outFile.nameWithoutExtension}$clipKey.${outFile.extension}")
-        val segDir = File(workDir, "dash_segs_${track.id.replace(Regex("[^a-zA-Z0-9]"), "_")}$clipKey").apply { mkdirs() }
+        val keptSegs = track.segments
+        val segDir = File(workDir, "dash_segs_${track.id.replace(Regex("[^a-zA-Z0-9]"), "_")}").apply { mkdirs() }
         val initFile = File(segDir, "init_map.bin")
         val initBytes = track.initUrl?.let { u ->
             if (initFile.isFile && initFile.length() > 0L) initFile.readBytes()
@@ -159,14 +147,14 @@ internal object UhStreamDashAndDirectPipelines {
             }.awaitAll()
         }
 
-        FileOutputStream(targetOut).use { out ->
+        FileOutputStream(outFile).use { out ->
             if (initBytes != null) out.write(initBytes)
             for (seg in keptSegs) {
                 File(segDir, String.format(Locale.US, "d_%06d.bin", seg.index)).inputStream().use { it.copyTo(out, 64 * 1024) }
             }
             out.flush()
         }
-        return UhStreamDownloadEngine.LocalTrackArtifact(targetOut, isMpegTs = false, startOffsetSec = clipOffsetSec)
+        return UhStreamDownloadEngine.LocalTrackArtifact(outFile, isMpegTs = false)
     }
 
     suspend fun executeDirectAudioExtractPipeline(
@@ -182,8 +170,6 @@ internal object UhStreamDashAndDirectPipelines {
         coverFile: File?,
         titleMeta: String,
         artistMeta: String,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ) {
@@ -207,7 +193,7 @@ internal object UhStreamDashAndDirectPipelines {
                 } else throw (err ?: IOException("Direct media fetch failed"))
             }
         }
-        UhMediaMuxHelper.applyCoverAndMetadataToAudio(localInput, coverFile, titleMeta, artistMeta, outputFile, outExt, clipStartSec, clipEndSec)
+        UhMediaMuxHelper.applyCoverAndMetadataToAudio(localInput, coverFile, titleMeta, artistMeta, outputFile, outExt)
     }
 
     suspend fun executeDirectVideoPipeline(
@@ -225,8 +211,6 @@ internal object UhStreamDashAndDirectPipelines {
         artistMeta: String,
         chapters: List<UhChapterItem>,
         embedChapters: Boolean,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): MuxResult {
@@ -254,8 +238,7 @@ internal object UhStreamDashAndDirectPipelines {
         }
 
         val needsMux = audioArtifacts.isNotEmpty() || subtitleFiles.isNotEmpty() || coverFile != null ||
-            titleMeta.isNotBlank() || artistMeta.isNotBlank() || (embedChapters && chapters.isNotEmpty()) ||
-            clipStartSec != null || clipEndSec != null
+            titleMeta.isNotBlank() || artistMeta.isNotBlank() || (embedChapters && chapters.isNotEmpty())
         if (!needsMux) {
             if (outputFile.exists()) outputFile.delete()
             if (!localVideo.renameTo(outputFile)) localVideo.copyTo(outputFile, overwrite = true)
@@ -265,7 +248,6 @@ internal object UhStreamDashAndDirectPipelines {
             videoFile = localVideo, audioFiles = audioArtifacts, subtitleFiles = subtitleFiles,
             coverFile = coverFile, title = titleMeta, artist = artistMeta, outputFile = outputFile, outputExt = outExt,
             primaryIsTs = false, chapters = chapters, embedChapters = embedChapters,
-            clipStartSec = clipStartSec, clipEndSec = clipEndSec,
         )
     }
 

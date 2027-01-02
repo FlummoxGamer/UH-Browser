@@ -237,12 +237,11 @@ internal class BrowserGeckoCompositorHelper(
         val now = SystemClock.elapsedRealtime()
         val sameRendered = lastRenderedTabId == tab.id && lastRenderedSession === engineSession
         val surfaceRecreated = surfaceHelper?.consumeSurfaceRecreated() == true
-        val needsPaintHold = surfaceRecreated ||
-            !hasSessionPainted(engineSession) ||
-            (tab.content.loading && tab.content.progress < 15)
+        val alreadyPainted = hasSessionPainted(engineSession)
+        val needsPaintHold = surfaceRecreated || !alreadyPainted
         if (needsPaintHold && bg != null) {
             applyCoverColor(androidView, bg)
-        } else if (!tab.content.loading && hasSessionPainted(engineSession) && !surfaceRecreated) {
+        } else if (alreadyPainted && !surfaceRecreated) {
             clearCover(ev)
         }
 
@@ -263,7 +262,7 @@ internal class BrowserGeckoCompositorHelper(
         scrollCoordinator?.attachToSession(engineSession)
         val shouldRebindSameSession = surfaceRecreated && sameRendered
         val renderTask: () -> Unit = {
-            if (!tab.content.loading && hasSessionPainted(engineSession) && !surfaceRecreated) {
+            if (hasSessionPainted(engineSession) && !surfaceRecreated) {
                 clearCover(ev)
             }
             setSessionActive(engineSession, true)

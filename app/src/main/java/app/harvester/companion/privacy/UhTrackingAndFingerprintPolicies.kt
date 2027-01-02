@@ -133,7 +133,7 @@ object UhAntiFingerprintPolicy {
                 "media.peerconnection.ice.relay_only" to forceProxyOnly.toString(),
                 "media.peerconnection.ice.obfuscate_host_addresses" to (effectiveWebRtc.code >= 1).toString(),
                 "geo.enabled" to (!enabled).toString(),
-                "network.trr.disable-ECS" to "true",
+                "network.trr.disable-ECS" to "false",
                 "network.http.referer.XOriginPolicy" to "0",
                 "network.http.referer.XOriginTrimmingPolicy" to if (enabled) "2" else "0",
             )

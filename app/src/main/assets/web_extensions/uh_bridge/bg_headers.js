@@ -173,20 +173,29 @@
                         B.isCaptchaOrChallengeUrl(reqUrlStr, reqHost) ||
                         (details.documentUrl && B.isCaptchaOrChallengeUrl(details.documentUrl, "")) ||
                         (details.originUrl && B.isCaptchaOrChallengeUrl(details.originUrl, ""));
-                    const isSearchFlow = details.type === "main_frame" && isSearchRedirectFlow(reqUrlStr, reqHost, tabUrl);
+                    const isSearchSubHost = (host) => {
+                        const h = (host || "").toLowerCase();
+                        return h === "gstatic.com" || h.endsWith(".gstatic.com") || h.endsWith(".googleusercontent.com");
+                    };
+                    const tabHost = B.normalizeHost(tabUrl);
+                    const tabBase = tabHost ? B.getRegistrableBase(tabHost) : "";
+                    const isSearchFlow = isSearchRedirectFlow(reqUrlStr, reqHost, tabUrl) &&
+                        (isSearchEngineHost(reqHost) ||
+                            isSearchSubHost(reqHost) ||
+                            (reqBase && tabBase && reqBase === tabBase));
 
                     for (let i = 0; i < rawHeaders.length; i++) {
                         const h = rawHeaders[i];
                         const lname = h.name.toLowerCase();
 
-                        // Strip client hint and WebView headers unless inside an exempt verification challenge frame
-                        if (fpActive && !isChallengeContext && CLIENT_HINT_HEADERS_TO_STRIP.has(lname)) {
+                        // Strip client hint and WebView headers unless inside an exempt verification challenge or search flow
+                        if (fpActive && !isChallengeContext && !isSearchFlow && CLIENT_HINT_HEADERS_TO_STRIP.has(lname)) {
                             modified = true;
                             continue;
                         }
 
                         // Preserve genuine engine User-Agent (stripping only WebView tokens so HTTP, JS & Workers match 100%).
-                        if (lname === "user-agent" && fpActive && !isChallengeContext && h.value) {
+                        if (lname === "user-agent" && fpActive && !isChallengeContext && !isSearchFlow && h.value) {
                             const cleanedUa = B.sanitizeUserAgent(h.value, topSiteBase, shieldState.fpSessionSalt);
                             if (cleanedUa && cleanedUa !== h.value) {
                                 headers.push({ name: h.name, value: cleanedUa });

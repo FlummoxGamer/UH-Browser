@@ -105,6 +105,7 @@ data class UhMediaSnapshot(
     val isNativePlayer: Boolean = false,
     val hasVideo: Boolean = false,
     val videoReady: Boolean = false,
+    val videoInViewport: Boolean = true,
     val isDocumentFullscreen: Boolean = false,
     val isInPipMode: Boolean = false,
     val playerControlsVisible: Boolean = true,
@@ -159,6 +160,12 @@ object UhMediaController {
 
     @Volatile
     private var webCache = WebMediaCache()
+
+    private val frameCacheLock = Any()
+    private val frameWebCaches = object : LinkedHashMap<String, WebMediaCache>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WebMediaCache>?): Boolean =
+            size > 32
+    }
 
     @Volatile
     private var geckoArtworkBitmap: Bitmap? = null
@@ -254,6 +261,11 @@ object UhMediaController {
                     )
                 }
 
+                val validTabIds = browserState.tabs.map { it.id }.toSet()
+                synchronized(frameCacheLock) {
+                    pruneFrameCachesLocked(System.currentTimeMillis(), validTabIds)
+                }
+
                 if (nativeBridge != null) return@collect
                 val tabs = browserState.tabs
                 val playingTab = tabs.firstOrNull {
@@ -269,6 +281,9 @@ object UhMediaController {
                 val targetTab = playingTab ?: pausedTab
                 if (targetTab != null) {
                     activeTabId = targetTab.id
+                    synchronized(frameCacheLock) {
+                        selectBestWebCacheLocked(targetTab)?.let { webCache = it }
+                    }
                     reconcileFromTab(targetTab)
                 } else {
                     val curSnap = _state.value
@@ -281,14 +296,23 @@ object UhMediaController {
                     } else {
                         browserState.selectedTab ?: trackedTab
                     }
+                    val selBestWeb = if (sel != null) {
+                        synchronized(frameCacheLock) { selectBestWebCacheLocked(sel) }
+                    } else {
+                        null
+                    }
+                    if (selBestWeb != null) {
+                        webCache = selBestWeb
+                    }
+                    val activeWeb = selBestWeb ?: webCache
                     val bgPlayEnabled = appContext?.let {
                         SettingsPrefs.getBool(it, SettingsPrefs.K_BACKGROUND_PLAY, true)
                     } ?: true
-                    val webFresh = (System.currentTimeMillis() - webCache.lastUpdateMs) < 12_000L
+                    val webFresh = (System.currentTimeMillis() - activeWeb.lastUpdateMs) < 12_000L
                     val keepAliveInBackground = curSnap.isActive &&
                         !curSnap.isNativePlayer &&
-                        (curSnap.isPlaying || curSnap.audioOnly || webCache.audioOnly || (curSnap.hasUserStartedPlayback && bgPlayEnabled))
-                    if (sel != null && ((webFresh && (webCache.playing || curSnap.isActive)) || keepAliveInBackground)) {
+                        (curSnap.isPlaying || curSnap.audioOnly || activeWeb.audioOnly || (curSnap.hasUserStartedPlayback && bgPlayEnabled))
+                    if (sel != null && ((webFresh && (activeWeb.playing || curSnap.isActive || (activeWeb.hasVideo && activeWeb.androidTabId == sel.id))) || keepAliveInBackground)) {
                         activeTabId = sel.id
                         reconcileFromWebOnly(sel)
                     } else if (curSnap.isActive && !curSnap.isNativePlayer) {
@@ -638,17 +662,155 @@ object UhMediaController {
         }
     }
 
+    private fun buildFrameCacheKey(extTabId: Int, frameId: Int, frameToken: String, pageUrl: String): String {
+        val tok = frameToken.ifBlank { pageUrl.substringBefore('#').takeLast(32) }.ifBlank { "default" }
+        return "$extTabId:$frameId:$tok"
+    }
+
+    private fun pruneFrameCachesLocked(nowMs: Long, validTabIds: Set<String>?) {
+        val it = frameWebCaches.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next().value
+            val tabGone = validTabIds != null && entry.androidTabId.isNotBlank() && entry.androidTabId !in validTabIds
+            val staleIdle = !entry.playing && !entry.audioOnly && (nowMs - entry.lastUpdateMs) > 45_000L
+            if (tabGone || staleIdle) {
+                it.remove()
+            }
+        }
+    }
+
+    private fun scoreWebCache(c: WebMediaCache, nowMs: Long): Long {
+        var score = 0L
+        if (c.playing) score += 10_000_000L
+        val interactedAgoMs = if (c.interactedAtMs > 0L) (nowMs - c.interactedAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        if (interactedAgoMs <= 12_000L) score += 3_000_000L
+        if (c.isDocumentFullscreen || c.audioOnly) score += 2_000_000L
+        if (c.hasVideo && c.videoReady) score += 1_000_000L
+        else if (c.hasVideo) score += 250_000L
+        if (c.hasUserStartedPlayback) score += 100_000L
+        val rectArea = c.videoRect?.let {
+            (((it.right - it.left).coerceAtLeast(0f) * (it.bottom - it.top).coerceAtLeast(0f)) * 10_000f).toLong()
+        } ?: 0L
+        val dimArea = ((c.videoWidth.toLong() * c.videoHeight.toLong()) / 100L).coerceAtMost(30_000L)
+        score += rectArea + dimArea
+        if (!c.hasUserStartedPlayback && c.muted && (rectArea < 300L || (c.videoWidth in 1 until 160 && c.videoHeight in 1 until 120))) {
+            score -= 6_000_000L
+        }
+        if (c.interactedAtMs > 0L) score += 5_000L
+        return score
+    }
+
+    private fun selectBestWebCacheLocked(tab: TabSessionState?, extTabId: Int = -1): WebMediaCache? {
+        val nowMs = System.currentTimeMillis()
+        var best: WebMediaCache? = null
+        var bestScore = Long.MIN_VALUE
+        var bestUpdatedAt = -1L
+        val tabUrl = tab?.content?.url.orEmpty()
+        for (c in frameWebCaches.values) {
+            if (!c.playing && !c.audioOnly && (nowMs - c.lastUpdateMs) > 30_000L) continue
+            val matchesTab = when {
+                tab != null && c.androidTabId.isNotBlank() -> c.androidTabId == tab.id
+                extTabId >= 0 && c.extTabId >= 0 -> c.extTabId == extTabId
+                tab != null && tabUrl.isNotBlank() && c.topPageUrl.isNotBlank() ->
+                    UhMediaMetadataHelper.samePageUrl(c.topPageUrl, tabUrl)
+                else -> true
+            }
+            if (!matchesTab) continue
+            val s = scoreWebCache(c, nowMs)
+            if (s > bestScore || (s == bestScore && c.lastUpdateMs > bestUpdatedAt)) {
+                best = c
+                bestScore = s
+                bestUpdatedAt = c.lastUpdateMs
+            }
+        }
+        return best
+    }
+
+    private fun resolveTabForWebState(
+        extTabId: Int,
+        topPageUrl: String,
+        pageUrl: String,
+        tabActive: Boolean,
+        isPrivate: Boolean,
+    ): TabSessionState? {
+        val st = storeRef?.state ?: return null
+        val selected = st.selectedTab
+        val urlCandidates = listOf(topPageUrl, pageUrl).filter { it.isNotBlank() }
+        if (selected != null && tabActive && selected.content.private == isPrivate) {
+            if (topPageUrl.isBlank() ||
+                UhMediaMetadataHelper.samePageUrl(selected.content.url, topPageUrl) ||
+                UhMediaMetadataHelper.sameHost(selected.content.url, topPageUrl)
+            ) {
+                return selected
+            }
+        }
+        for (u in urlCandidates) {
+            st.tabs.firstOrNull {
+                it.content.private == isPrivate && UhMediaMetadataHelper.samePageUrl(it.content.url, u)
+            }?.let { return it }
+        }
+        if (tabActive && selected != null && selected.content.private == isPrivate) {
+            return selected
+        }
+        if (extTabId >= 0) {
+            val mappedId = synchronized(frameCacheLock) {
+                frameWebCaches.values.firstOrNull { it.extTabId == extTabId && it.androidTabId.isNotBlank() }?.androidTabId
+            }
+            if (!mappedId.isNullOrBlank()) {
+                st.tabs.firstOrNull { it.id == mappedId }?.let { return it }
+            }
+        }
+        return findActiveTab() ?: selected
+    }
+
     fun onWebMediaState(json: JSONObject) {
         if (nativeBridge != null) return
+        val extTabId = json.optInt("tabId", -1)
+        val frameId = json.optInt("frameId", 0)
+        val frameToken = json.optString("frameToken", "").trim()
+        val isTopFrame = json.optBoolean("isTopFrame", frameId == 0)
+        val tabActive = json.optBoolean("tabActive", true)
+        val msgPrivate = json.optBoolean("isPrivate", false)
+        val pageUrl = json.optString("pageUrl", "").trim()
+        val topPageUrl = json.optString("topPageUrl", "").trim()
+        val frameKey = buildFrameCacheKey(extTabId, frameId, frameToken, pageUrl)
+        val targetTab = resolveTabForWebState(extTabId, topPageUrl, pageUrl, tabActive, msgPrivate)
+        val nowMs = System.currentTimeMillis()
+
         val active = json.optBoolean("active", true)
         if (!active) {
-            webCache = webCache.copy(playing = false, hasVideo = false, videoRect = null, audioOnly = false, lastUpdateMs = 0L)
+            val remaining = synchronized(frameCacheLock) {
+                frameWebCaches.remove(frameKey)
+                if (frameToken.isBlank() && extTabId >= 0) {
+                    val prefix = "$extTabId:$frameId:"
+                    val keysToRemove = frameWebCaches.keys.filter { it.startsWith(prefix) }
+                    keysToRemove.forEach { frameWebCaches.remove(it) }
+                }
+                pruneFrameCachesLocked(nowMs, storeRef?.state?.tabs?.map { it.id }?.toSet())
+                selectBestWebCacheLocked(targetTab ?: findActiveTab(), extTabId)
+            }
+            if (remaining != null) {
+                webCache = remaining
+                val tab = targetTab ?: findActiveTab()
+                if (tab != null) {
+                    if (tab.mediaSessionState != null) reconcileFromTab(tab) else reconcileFromWebOnly(tab)
+                }
+                return
+            }
+            val currentOwnerTabId = _state.value.tabId
+            val targetMatchesCurrent = targetTab == null ||
+                currentOwnerTabId.isBlank() ||
+                targetTab.id == currentOwnerTabId
+            if (!targetMatchesCurrent) {
+                return
+            }
+            webCache = WebMediaCache()
             appContext?.let { syncEngineBackgroundAudioLock(it, false) }
-            val tab = findActiveTab()
+            val tab = targetTab ?: findActiveTab()
             val geckoPlaying = tab?.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
             if (!geckoPlaying) {
                 clearMediaState()
-            } else {
+            } else if (tab != null) {
                 reconcileFromTab(tab)
             }
             return
@@ -667,19 +829,19 @@ object UhMediaController {
             )
         }
         val streamUrl = json.optString("streamUrl", "").trim()
-        val pageUrl = json.optString("pageUrl", "").trim()
-        val topPageUrl = json.optString("topPageUrl", "").trim()
         if (streamUrl.startsWith("http://", true) || streamUrl.startsWith("https://", true)) {
             val kind = if (streamUrl.contains(".m3u8", true)) "hls" else if (streamUrl.contains(".mpd", true)) "dash" else "video"
             onWebMediaStreamDetected(
                 JSONObject()
                     .put("url", streamUrl)
                     .put("kind", kind)
+                    .put("tabId", extTabId)
                     .put("pageUrl", topPageUrl.ifBlank { pageUrl })
                     .put("referer", pageUrl.ifBlank { topPageUrl }),
             )
         }
         val incomingPlaying = json.optBoolean("playing", false)
+        val prevFrameCache = synchronized(frameCacheLock) { frameWebCaches[frameKey] }
         val incomingStarted = json.optBoolean("hasUserStartedPlayback", false) || incomingPlaying
         val opt = optimisticPlayState
         if (opt != null && opt == incomingPlaying) {
@@ -687,7 +849,7 @@ object UhMediaController {
         }
         val rawIncomingSubs = parseTrackArray(json.optJSONArray("subtitles"), defaultKind = "subtitles")
         val subOptIdx = optimisticSubTrackIdx
-        val subOptFresh = subOptIdx != null && (System.currentTimeMillis() - optimisticSubTrackAtMs) < 1600L
+        val subOptFresh = subOptIdx != null && (nowMs - optimisticSubTrackAtMs) < 1600L
         val incomingSubs = if (subOptFresh && rawIncomingSubs.isNotEmpty()) {
             val idxVal = subOptIdx ?: -1
             val matchesOpt = if (idxVal < 0) rawIncomingSubs.none { it.active } else rawIncomingSubs.any { it.index == idxVal && it.active }
@@ -701,17 +863,22 @@ object UhMediaController {
             if (!subOptFresh) optimisticSubTrackIdx = null
             rawIncomingSubs
         }
-        val nowMs = System.currentTimeMillis()
-        webCache = WebMediaCache(
+        val incomingEntry = WebMediaCache(
+            extTabId = extTabId,
+            frameId = frameId,
+            frameToken = frameToken,
+            androidTabId = targetTab?.id.orEmpty(),
+            isTopFrame = isTopFrame,
             title = json.optString("title", "").trim(),
             artist = json.optString("artist", "").trim(),
             artworkUrl = json.optString("artworkUrl", "").trim(),
             pageUrl = pageUrl,
+            topPageUrl = topPageUrl,
             streamUrl = streamUrl,
             playing = incomingPlaying,
             buffering = json.optBoolean("buffering", false),
             errorMessage = json.optString("error", "").trim(),
-            hasUserStartedPlayback = incomingStarted || (webCache.pageUrl == pageUrl && webCache.hasUserStartedPlayback),
+            hasUserStartedPlayback = incomingStarted || (prevFrameCache?.hasUserStartedPlayback == true),
             muted = json.optBoolean("muted", false),
             audioOnly = json.optBoolean("audioOnly", false),
             isScrolling = json.optBoolean("isScrolling", false),
@@ -722,6 +889,7 @@ object UhMediaController {
             audioBoostSupported = json.optBoolean("audioBoostSupported", true),
             hasVideo = json.optBoolean("hasVideo", false),
             videoReady = json.optBoolean("videoReady", json.optBoolean("hasVideo", false)),
+            videoInViewport = json.optBoolean("videoInViewport", true),
             isDocumentFullscreen = json.optBoolean("isDocumentFullscreen", false),
             playerControlsVisible = json.optBoolean("playerControlsVisible", true),
             videoRect = rect,
@@ -734,10 +902,25 @@ object UhMediaController {
             lastUpdateMs = nowMs,
         )
 
-        val tab = findActiveTab() ?: storeRef?.state?.selectedTab
+        val selectedForTab = synchronized(frameCacheLock) {
+            frameWebCaches.remove(frameKey)
+            frameWebCaches[frameKey] = incomingEntry
+            pruneFrameCachesLocked(nowMs, storeRef?.state?.tabs?.map { it.id }?.toSet())
+            selectBestWebCacheLocked(targetTab, extTabId) ?: incomingEntry
+        }
+        webCache = selectedForTab
+
+        val tab = targetTab ?: findActiveTab() ?: storeRef?.state?.selectedTab
         if (tab != null) {
+            val shouldFocusTab = tabActive ||
+                activeTabId.isBlank() ||
+                activeTabId == tab.id ||
+                !_state.value.isActive ||
+                (!_state.value.isPlaying && selectedForTab.playing)
+            if (!shouldFocusTab) return
             activeTabId = tab.id
-            maybeApplySavedWebVideoPrefs(tab, pageUrl.ifBlank { tab.content.url })
+            val hostUrl = tab.content.url.ifBlank { topPageUrl }.ifBlank { pageUrl }
+            maybeApplySavedWebVideoPrefs(tab, hostUrl)
             if (webCache.hasVideo) {
                 appContext?.let { ctx ->
                     val hasActiveDl = storeRef?.state?.downloads?.values?.any {
@@ -745,7 +928,7 @@ object UhMediaController {
                     } == true
                     UhMediaDownloaderSessionStore.scheduleBackgroundPrescanIfEligible(
                         context = ctx,
-                        pageUrl = pageUrl.ifBlank { tab.content.url },
+                        pageUrl = hostUrl,
                         pageTitle = webCache.title.ifBlank { tab.content.title },
                         isPrivate = tab.content.private,
                         hasVideoHint = true,
@@ -1003,9 +1186,18 @@ object UhMediaController {
     }
 
     private fun clearMediaState() {
+        val prevTabId = _state.value.tabId
         val wasActive = _state.value.isActive
         _state.value = UhMediaSnapshot()
         if (nativeBridge == null) {
+            synchronized(frameCacheLock) {
+                if (prevTabId.isNotBlank()) {
+                    val toRemove = frameWebCaches.entries.filter { it.value.androidTabId == prevTabId }.map { it.key }
+                    toRemove.forEach { frameWebCaches.remove(it) }
+                } else {
+                    frameWebCaches.clear()
+                }
+            }
             activeTabId = ""
             webCache = WebMediaCache()
             geckoArtworkBitmap = null

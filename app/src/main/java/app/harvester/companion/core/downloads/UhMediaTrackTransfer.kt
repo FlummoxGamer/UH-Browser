@@ -89,9 +89,7 @@ internal object UhMediaTrackTransfer {
 
             val needsAudioPostProcess = coverFile != null ||
                 !rawAudio.extension.equals(meta.outputExt, true) ||
-                meta.embedThumbnailAndMetadata ||
-                meta.clipStartSec != null ||
-                meta.clipEndSec != null
+                meta.embedThumbnailAndMetadata
 
             primaryFile = if (needsAudioPostProcess) {
                 val outAudio = File(workDir, "audio_final.${meta.outputExt}")
@@ -102,8 +100,6 @@ internal object UhMediaTrackTransfer {
                     artist = if (meta.embedThumbnailAndMetadata) meta.uploader else "",
                     outputFile = outAudio,
                     targetExt = meta.outputExt,
-                    clipStartSec = meta.clipStartSec,
-                    clipEndSec = meta.clipEndSec,
                 )
                 outAudio
             } else {
@@ -185,8 +181,6 @@ internal object UhMediaTrackTransfer {
                     defaultHeaders = meta.headers,
                     client = UhMediaExtractorEngine.downloadClient,
                     isCancelledOrPaused = isCancelledOrPaused,
-                    clipStartSec = meta.clipStartSec,
-                    clipEndSec = meta.clipEndSec,
                 )
             } else emptyList()
             val coverFile = if (meta.embedThumbnailAndMetadata && meta.thumbnailUrl.isNotBlank()) {
@@ -199,8 +193,6 @@ internal object UhMediaTrackTransfer {
                 coverFile != null ||
                 meta.embedThumbnailAndMetadata ||
                 (meta.embedChapters && meta.chapters.isNotEmpty()) ||
-                meta.clipStartSec != null ||
-                meta.clipEndSec != null ||
                 !primaryFile.extension.equals(resolvedMuxExt, true)
 
             val resolvedOutFile: File
@@ -217,8 +209,6 @@ internal object UhMediaTrackTransfer {
                     outputExt = resolvedMuxExt,
                     chapters = meta.chapters,
                     embedChapters = meta.embedChapters,
-                    clipStartSec = meta.clipStartSec,
-                    clipEndSec = meta.clipEndSec,
                 )
                 resolvedOutFile = muxRes.outputFile
                 val baseCur = latestState.fileName.orEmpty().substringBeforeLast('.', latestState.fileName.orEmpty()).ifBlank {

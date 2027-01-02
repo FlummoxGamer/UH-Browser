@@ -111,6 +111,12 @@ internal object UhMediaMetadataHelper {
         return ca.equals(cb, ignoreCase = true)
     }
 
+    fun sameHost(a: String, b: String): Boolean {
+        val ha = cleanHost(a)
+        val hb = cleanHost(b)
+        return ha.isNotBlank() && hb.isNotBlank() && ha == hb
+    }
+
     private fun friendlySiteName(url: String): String {
         val host = cleanHost(url)
         if (host.isBlank()) return "Playing Media"
@@ -142,7 +148,7 @@ internal object UhMediaPipHelper {
         val sameTab = snap.tabId.isBlank() || snap.tabId == selectedTab.id
         val fresh = snap.updatedAtMs > 0L && (System.currentTimeMillis() - snap.updatedAtMs) < 20_000L
         val hasIsolatableVideo = sameTab && fresh && snap.hasVideo && snap.videoReady &&
-            (snap.videoWidth > 0 || snap.videoRect != null || selectedTab.content.fullScreen)
+            (snap.videoWidth > 0 || snap.videoRect != null || snap.videoInViewport || selectedTab.content.fullScreen)
         if (!hasIsolatableVideo) return false
         if (allowPaused) return true
         val msPlaying = selectedTab.mediaSessionState?.playbackState == MediaSession.PlaybackState.PLAYING
@@ -263,10 +269,16 @@ internal object UhMediaTimingPolicy {
 // --- Section: UhMediaStateReconciler ---
 
 internal data class WebMediaCache(
+    val extTabId: Int = -1,
+    val frameId: Int = 0,
+    val frameToken: String = "",
+    val androidTabId: String = "",
+    val isTopFrame: Boolean = true,
     val title: String = "",
     val artist: String = "",
     val artworkUrl: String = "",
     val pageUrl: String = "",
+    val topPageUrl: String = "",
     val streamUrl: String = "",
     val playing: Boolean = false,
     val buffering: Boolean = false,
@@ -282,6 +294,7 @@ internal data class WebMediaCache(
     val audioBoostSupported: Boolean = true,
     val hasVideo: Boolean = false,
     val videoReady: Boolean = false,
+    val videoInViewport: Boolean = true,
     val isDocumentFullscreen: Boolean = false,
     val playerControlsVisible: Boolean = true,
     val videoRect: NormalizedVideoRect? = null,
@@ -313,12 +326,16 @@ internal object UhMediaStateReconciler {
     ): UhMediaSnapshot? {
         val ms = tab.mediaSessionState ?: return null
         val isPrivate = tab.content.private
-        val pageUrl = tab.content.url.ifBlank { web.pageUrl }
+        val pageUrl = tab.content.url.ifBlank { web.topPageUrl }.ifBlank { web.pageUrl }
         val geckoPlaying = ms.playbackState == MediaSession.PlaybackState.PLAYING
         val geckoPaused = ms.playbackState == MediaSession.PlaybackState.PAUSED
         if (!geckoPlaying && !geckoPaused) return null
         val nowMs = System.currentTimeMillis()
-        val webMatchesPage = web.pageUrl.isBlank() || pageUrl.isBlank() || UhMediaMetadataHelper.samePageUrl(web.pageUrl, pageUrl)
+        val webMatchesPage = (web.topPageUrl.isNotBlank() && pageUrl.isNotBlank() && UhMediaMetadataHelper.samePageUrl(web.topPageUrl, pageUrl)) ||
+            (web.androidTabId.isNotBlank() && web.androidTabId == tab.id && web.topPageUrl.isNotBlank() && pageUrl.isNotBlank() && UhMediaMetadataHelper.sameHost(web.topPageUrl, pageUrl) && !web.isTopFrame && (nowMs - web.lastUpdateMs) <= 3_000L) ||
+            web.pageUrl.isBlank() ||
+            pageUrl.isBlank() ||
+            UhMediaMetadataHelper.samePageUrl(web.pageUrl, pageUrl)
         val webFresh = webMatchesPage && web.lastUpdateMs > 0L && (nowMs - web.lastUpdateMs) <= UhMediaTimingPolicy.WEB_FRESH_WINDOW_MS
         val isPlaying = when {
             optimisticPlayState != null && (nowMs - optimisticAtMs) <= 900L -> optimisticPlayState
@@ -402,6 +419,7 @@ internal object UhMediaStateReconciler {
             isNativePlayer = false,
             hasVideo = (webMatchesPage && web.hasVideo) || tab.content.fullScreen || ms.fullscreen,
             videoReady = webMatchesPage && web.videoReady,
+            videoInViewport = !webMatchesPage || web.videoInViewport,
             isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
             playerControlsVisible = web.playerControlsVisible,
             videoRect = if (webMatchesPage) web.videoRect else null,
@@ -431,7 +449,7 @@ internal object UhMediaStateReconciler {
         onFetchWebArtwork: (String) -> Unit,
     ): UhMediaSnapshot {
         val isPrivate = tab.content.private
-        val pageUrl = tab.content.url.ifBlank { web.pageUrl }
+        val pageUrl = tab.content.url.ifBlank { web.topPageUrl }.ifBlank { web.pageUrl }
         val rawTitle = UhMediaMetadataHelper.pickCleanTitle(web.title, tab.content.title, null, pageUrl)
         val rawArtist = UhMediaMetadataHelper.pickCleanArtist(web.artist, null, null, pageUrl)
         val cachedArt = if (isPrivate) null else UhMediaMetadataHelper.getCachedArtwork(web.artworkUrl)
@@ -460,6 +478,7 @@ internal object UhMediaStateReconciler {
             isNativePlayer = false,
             hasVideo = web.hasVideo || tab.content.fullScreen,
             videoReady = web.videoReady,
+            videoInViewport = web.videoInViewport,
             isDocumentFullscreen = web.isDocumentFullscreen || tab.content.fullScreen,
             playerControlsVisible = web.playerControlsVisible,
             videoRect = web.videoRect,

@@ -252,15 +252,18 @@ internal object BrowserTabObserver {
                                         isPrivate = tab.content.private,
                                     )
                                     if (!ReaderModeManager.state.value.isActive) {
-                                        val holdPaint = content.loading || !compositorHelper.hasSessionPainted(currentSession)
                                         if (hostChanged && content.loading && content.progress < 15) {
                                             compositorHelper.invalidateSessionPaint(currentSession)
                                         }
+                                        val holdPaint = !compositorHelper.hasSessionPainted(currentSession)
                                         compositorHelper.applyNativeCover(
                                             context = ctx,
                                             selectedTab = tab,
                                             forceCoverUntilPaint = holdPaint,
                                         )
+                                        if (!holdPaint) {
+                                            compositorHelper.clearCover(engineViewProvider())
+                                        }
                                     }
                                 }
                                 if (tabChanged) {

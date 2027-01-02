@@ -399,40 +399,129 @@
 
     const recentMediaEmitCache = new Map();
 
-    function classifyMediaHint(url, type, mime) {
+    let compiledSniffer = buildCompiledSniffer(shieldState.snifferRules || null);
+
+    function safeRegexList(list) {
+        const out = [];
+        if (!Array.isArray(list)) return out;
+        for (let i = 0; i < list.length; i++) {
+            try { out.push(new RegExp(String(list[i]), "i")); } catch (_e) {}
+        }
+        return out;
+    }
+
+    function buildCompiledSniffer(raw) {
+        const cfg = raw && typeof raw === "object" ? raw : {};
+        return {
+            excludeExtensions: new Set(Array.isArray(cfg.excludeExtensions) ? cfg.excludeExtensions : ["ts", "m4s", "cmfa", "cmfv", "fmp4", "key", "jpg", "jpeg", "png", "gif", "webp", "svg", "ico", "css", "js", "woff", "woff2", "ttf", "otf", "wasm", "map"]),
+            streamExtensions: new Set(Array.isArray(cfg.streamOnlyExtensions) ? cfg.streamOnlyExtensions : ["m3u8", "m3u", "mpd", "mp4", "m4v", "webm", "mkv", "mov", "flv", "avi", "m4a", "mp3", "aac", "ogg", "opus", "flac", "wav"]),
+            subtitleExtensions: new Set(Array.isArray(cfg.subtitleExtensions) ? cfg.subtitleExtensions : ["vtt", "srt", "ttml", "dfxp", "ass", "ssa", "sbv", "srv1", "srv2", "srv3", "json3", "lrc"]),
+            excludeUrlRegexes: safeRegexList(cfg.excludeUrlPatterns),
+            hlsMimeHints: Array.isArray(cfg.hlsMimeHints) ? cfg.hlsMimeHints : ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"],
+            dashMimeHints: Array.isArray(cfg.dashMimeHints) ? cfg.dashMimeHints : ["application/dash+xml"],
+            subtitleMimeHints: Array.isArray(cfg.subtitleMimeHints) ? cfg.subtitleMimeHints : ["text/vtt", "application/ttml", "application/x-subrip", "text/srt", "text/x-ssa", "text/x-ass"],
+            hlsUrlRegexes: safeRegexList(cfg.hlsUrlPatterns),
+            dashUrlRegexes: safeRegexList(cfg.dashUrlPatterns),
+            subtitleUrlRegexes: safeRegexList(cfg.subtitleUrlPatterns),
+            minVideoBytes: Number(cfg.minVideoBytes) > 0 ? Number(cfg.minVideoBytes) : 32768
+        };
+    }
+
+    B.applySnifferRules = function (rawRules) {
+        compiledSniffer = buildCompiledSniffer(rawRules);
+    };
+
+    // Also load bundled rules file once at startup so sniffing uses full rules even before native config commit
+    try {
+        if (api.runtime && api.runtime.getURL && typeof fetch === "function") {
+            fetch(api.runtime.getURL("uh_sniffer_rules.json"))
+                .then((r) => (r && r.ok ? r.json() : null))
+                .then((j) => { if (j && !shieldState.snifferRules) compiledSniffer = buildCompiledSniffer(j); })
+                .catch(() => {});
+        }
+    } catch (_e) {}
+
+    function extractExtFromPath(text) {
+        if (!text) return "";
+        const clean = String(text).split("?")[0].split("#")[0].toLowerCase();
+        const slash = clean.lastIndexOf("/");
+        const leaf = slash >= 0 ? clean.slice(slash + 1) : clean;
+        const dot = leaf.lastIndexOf(".");
+        if (dot <= 0 || dot >= leaf.length - 1) return "";
+        const ext = leaf.slice(dot + 1);
+        return ext.length <= 8 ? ext : "";
+    }
+
+    function matchesAnyRegex(list, text) {
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].test(text)) return true;
+        }
+        return false;
+    }
+
+    function classifyMediaHint(url, type, mime, dispFilename) {
         const lower = String(url || "").toLowerCase();
-        const m = String(mime || "").toLowerCase();
+        const m = String(mime || "").split(";")[0].trim().toLowerCase();
+        const urlExt = extractExtFromPath(lower);
+        const dispExt = extractExtFromPath(dispFilename || "");
+        const ext = dispExt || urlExt;
+
+        if (ext && compiledSniffer.excludeExtensions.has(ext) && !m.includes("mpegurl") && !m.includes("dash")) {
+            return "";
+        }
+        if (type !== "media" && matchesAnyRegex(compiledSniffer.excludeUrlRegexes, lower) && !m.includes("mpegurl") && !m.includes("dash")) {
+            return "";
+        }
+
         if (
-            m.includes("mpegurl") ||
-            m.includes("x-mpegurl") ||
-            /\.m3u8(\?|#|$)/i.test(lower) ||
-            /\/m3u8(\/|\?|#|$)/i.test(lower) ||
-            /[?&](?:type|format|ext)=m3u8\b/i.test(lower) ||
+            compiledSniffer.hlsMimeHints.some((h) => m.includes(h)) ||
+            ext === "m3u8" ||
+            matchesAnyRegex(compiledSniffer.hlsUrlRegexes, lower) ||
             (/(?:^|\/)(?:master|playlist|index)\.txt(\?|#|$)/i.test(lower) && m.includes("text/"))
         ) {
             return "hls";
         }
-        if (m.includes("dash+xml") || /\.mpd(\?|#|$)/i.test(lower) || /[?&](?:type|format|ext)=mpd\b/i.test(lower)) {
+        if (
+            compiledSniffer.dashMimeHints.some((h) => m.includes(h)) ||
+            ext === "mpd" ||
+            matchesAnyRegex(compiledSniffer.dashUrlRegexes, lower)
+        ) {
             return "dash";
         }
         if (
-            /\.(vtt|srt|ttml|ass|ssa|dfxp|sbv|srv[123])(\?|#|$)/i.test(lower) ||
-            /\/timedtext(\?|#|$)/i.test(lower) ||
-            m.startsWith("text/vtt") ||
-            m.includes("application/ttml") ||
-            m.includes("application/x-subrip") ||
-            m.includes("text/srt") ||
+            compiledSniffer.subtitleMimeHints.some((h) => m.includes(h)) ||
+            (ext && compiledSniffer.subtitleExtensions.has(ext)) ||
+            matchesAnyRegex(compiledSniffer.subtitleUrlRegexes, lower) ||
             (/[?&]fmt=(vtt|srt|ttml|srv[123]|json3)\b/i.test(lower) && (lower.includes("timedtext") || lower.includes("caption") || lower.includes("sub")))
         ) {
             return "subtitle";
         }
-        if (/\.(ts|m4s|cmf[av]|fmp4|key)(\?|#|$)/i.test(lower)) return "";
-        if (type !== "media" && /(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b/i.test(lower) && !m.includes("mpegurl") && !m.includes("dash")) return "";
-        if (m.startsWith("audio/") || /\.(m4a|mp3|ogg|opus|aac|flac)(\?|#|$)/i.test(lower)) return "audio";
-        if (type === "media" || m.startsWith("video/") || /\.(mp4|webm|m4v|mov|mkv)(\?|#|$)/i.test(lower)) return "video";
+        if (PURE_SEGMENT_CHUNK_RE.test(lower)) return "";
+        if (type !== "media" && /(?:\/|^)(?:seg|chunk|frag)[-_]?\d+\b/i.test(lower)) return "";
+        if (m.startsWith("audio/") || ext === "m4a" || ext === "mp3" || ext === "ogg" || ext === "opus" || ext === "aac" || ext === "flac" || ext === "wav") {
+            return "audio";
+        }
+        if (type === "media" || m.startsWith("video/") || ext === "mp4" || ext === "webm" || ext === "m4v" || ext === "mov" || ext === "mkv" || ext === "flv") {
+            return "video";
+        }
         if (lower.includes("/videoplayback") && (m.startsWith("application/octet-stream") || m.includes("video") || m.includes("audio") || !m)) {
             return (m.includes("audio") || lower.includes("mime=audio")) ? "audio" : "video";
         }
+        if (ext && compiledSniffer.streamExtensions.has(ext)) {
+            return "video";
+        }
+        return "";
+    }
+
+    function parseContentDispositionFilename(val) {
+        const s = String(val || "").trim();
+        if (!s) return "";
+        const star = s.match(/filename\*\s*=\s*(?:UTF-8''|[^']*'')([^;\r\n]+)/i);
+        if (star && star[1]) {
+            try { return decodeURIComponent(star[1].trim().replace(/^["']|["']$/g, "")); } catch (_e) {}
+        }
+        const plain = s.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\r\n]+)/i);
+        if (plain) return String(plain[1] || plain[2] || "").trim();
         return "";
     }
 
@@ -441,6 +530,7 @@
         let rangeTotal = 0;
         let contentType = "";
         let acceptRanges = "";
+        let filename = "";
         for (let i = 0; i < respHeaders.length; i++) {
             const h = respHeaders[i];
             if (!h || !h.name || !h.value) continue;
@@ -449,6 +539,8 @@
                 contentType = String(h.value || "");
             } else if (ln === "accept-ranges") {
                 acceptRanges = String(h.value || "").trim().toLowerCase();
+            } else if (ln === "content-disposition") {
+                filename = parseContentDispositionFilename(h.value);
             } else if (ln === "content-range") {
                 const slash = String(h.value).lastIndexOf("/");
                 if (slash >= 0) {
@@ -463,7 +555,8 @@
         return {
             contentType,
             contentLength: rangeTotal > 0 ? rangeTotal : len,
-            acceptRanges: acceptRanges || (rangeTotal > 0 ? "bytes" : "")
+            acceptRanges: acceptRanges || (rangeTotal > 0 ? "bytes" : ""),
+            filename
         };
     }
 
@@ -495,11 +588,15 @@
         return out;
     }
 
-    function detectStandaloneMediaUrl(details, pageUrl, contentType, contentLength, acceptRanges) {
+    function detectStandaloneMediaUrl(details, pageUrl, contentType, contentLength, acceptRanges, dispFilename) {
         if (!details || !details.url) return;
         if (shieldState.deepSniffer === false && details.type !== "media") return;
-        const kind = classifyMediaHint(details.url, details.type, contentType);
+        const kind = classifyMediaHint(details.url, details.type, contentType, dispFilename);
         if (!kind) return;
+        if ((kind === "video" || kind === "audio") && contentLength > 0 && contentLength < compiledSniffer.minVideoBytes && !details.url.includes("/videoplayback")) {
+            // Skip tiny probe/tracking/thumbnail binaries flagged only by generic header
+            if (details.type !== "media") return;
+        }
         const tabId = (typeof details.tabId === "number") ? details.tabId : -1;
         const urlMeta = extractUrlMediaMeta(details.url, kind);
         const resolvedLen = Math.max(contentLength || 0, urlMeta.clen || 0);
@@ -508,7 +605,7 @@
         const prev = recentMediaEmitCache.get(cacheKey);
         const capturedHeaders = collectHeadersForUrl(details.url);
         const hasHeaders = Object.keys(capturedHeaders).length > 0;
-        const hasNewMeta = Boolean(contentType) || (resolvedLen > 0) || hasHeaders;
+        const hasNewMeta = Boolean(contentType) || (resolvedLen > 0) || hasHeaders || Boolean(dispFilename);
         if (prev) {
             const age = now - prev.ts;
             const upgraded = (!prev.hadMeta && hasNewMeta) || (resolvedLen > prev.len);
@@ -533,7 +630,7 @@
                 mime: contentType || urlMeta.vpMime || "",
                 itag: urlMeta.itag,
                 langCode: urlMeta.langCode,
-                label: urlMeta.label,
+                label: urlMeta.label || dispFilename || "",
                 isAuto: urlMeta.isAuto,
                 acceptRanges: acceptRanges || "",
                 contentLength: resolvedLen,
@@ -584,7 +681,7 @@
                     const meta = parseResponseMediaMeta(respHeaders);
                     const hasTab = typeof details.tabId === "number" && details.tabId >= 0;
                     const tabUrl = hasTab ? (B.tabUrlMap.get(details.tabId) || "") : "";
-                    detectStandaloneMediaUrl(details, tabUrl, meta.contentType, meta.contentLength, meta.acceptRanges);
+                    detectStandaloneMediaUrl(details, tabUrl, meta.contentType, meta.contentLength, meta.acceptRanges, meta.filename);
                 } catch (_e) {}
             },
             { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "fetch", "object", "other"] },

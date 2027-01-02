@@ -1,6 +1,5 @@
 package app.harvester.companion.core.downloads
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,36 +9,25 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.harvester.companion.theme.UhIconId
-import app.harvester.companion.theme.uhIconPainter
 import java.util.Locale
-import kotlin.math.roundToLong
 
 // --- Section: SharedFullMediaOptionsPanel ---
 
@@ -253,8 +241,6 @@ internal fun UhMediaUnifiedOptionsPanel(
             }
         }
 
-        ClipTrimCardSection(state)
-
         OutlinedTextField(
             value = state.fileBaseName,
             onValueChange = {
@@ -267,145 +253,5 @@ internal fun UhMediaUnifiedOptionsPanel(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
-    }
-}
-
-@Composable
-private fun ClipTrimCardSection(state: UhMediaConfiguratorState) {
-    val scheme = MaterialTheme.colorScheme
-    val media = state.media
-    val durSec = media.durationSec.coerceAtLeast(0L)
-    val cap = state.clipTrimCapability
-    val clip = state.clipValidation
-    val hasActiveClip = state.clipStartRaw.isNotBlank() || state.clipEndRaw.isNotBlank()
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = scheme.surfaceContainer,
-        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { state.trimExpanded = !state.trimExpanded }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    val rangeSummary = if (clip.startSec != null || clip.endSec != null) {
-                        val s = clip.startSec?.let { UhMediaClipHelpers.formatCompactDuration(it) } ?: "0:00"
-                        val e = clip.endSec?.let { UhMediaClipHelpers.formatCompactDuration(it) }
-                            ?: if (durSec > 0L) UhMediaClipHelpers.formatCompactDuration(durSec) else "End"
-                        "Clip Trim ($s – $e)"
-                    } else {
-                        "Clip Trim (Optional)"
-                    }
-                    Text(
-                        text = rangeSummary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Text(
-                        text = if (cap == ClipTrimCapability.SEGMENT_RANGE) {
-                            "Downloads only the requested segment range"
-                        } else {
-                            "Full stream is fetched before trimming"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (cap == ClipTrimCapability.SEGMENT_RANGE) scheme.primary else scheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    painter = uhIconPainter(UhIconId.UH_IC_CHEVRON_DOWN_24),
-                    contentDescription = if (state.trimExpanded) "Collapse clip trim" else "Expand clip trim",
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            AnimatedVisibility(visible = state.trimExpanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (durSec > 1L) {
-                        val curStart = (clip.startSec ?: 0L).coerceIn(0L, durSec - 1L).toFloat()
-                        val curEnd = (clip.endSec ?: durSec).coerceIn((curStart.toLong() + 1L), durSec).toFloat()
-                        RangeSlider(
-                            value = curStart..curEnd,
-                            valueRange = 0f..durSec.toFloat(),
-                            onValueChange = { range ->
-                                val sSec = range.start.roundToLong().coerceIn(0L, durSec - 1L)
-                                val eSec = range.endInclusive.roundToLong().coerceIn(sSec + 1L, durSec)
-                                state.clipStartRaw = if (sSec == 0L && eSec == durSec) "" else UhMediaClipHelpers.formatCompactDuration(sSec)
-                                state.clipEndRaw = if (sSec == 0L && eSec == durSec) "" else UhMediaClipHelpers.formatCompactDuration(eSec)
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("clip_range_slider"),
-                        )
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = state.clipStartRaw,
-                            onValueChange = { state.clipStartRaw = it.take(12) },
-                            singleLine = true,
-                            label = { Text("Start (mm:ss)") },
-                            placeholder = { Text("0:00") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                            modifier = Modifier.weight(1f).testTag("clip_start_input"),
-                        )
-                        OutlinedTextField(
-                            value = state.clipEndRaw,
-                            onValueChange = { state.clipEndRaw = it.take(12) },
-                            singleLine = true,
-                            label = { Text("End (mm:ss)") },
-                            placeholder = {
-                                Text(if (durSec > 0L) UhMediaClipHelpers.formatCompactDuration(durSec) else "End")
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                            modifier = Modifier.weight(1f).testTag("clip_end_input"),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (state.playerPositionSec > 0L) {
-                            OutlinedButton(
-                                shape = RoundedCornerShape(8.dp),
-                                onClick = { state.clipStartRaw = UhMediaClipHelpers.formatCompactDuration(state.playerPositionSec) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Start @ ${UhMediaClipHelpers.formatCompactDuration(state.playerPositionSec)}", fontSize = 11.5.sp, maxLines = 1)
-                            }
-                            OutlinedButton(
-                                shape = RoundedCornerShape(8.dp),
-                                onClick = { state.clipEndRaw = UhMediaClipHelpers.formatCompactDuration(state.playerPositionSec) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("End @ ${UhMediaClipHelpers.formatCompactDuration(state.playerPositionSec)}", fontSize = 11.5.sp, maxLines = 1)
-                            }
-                        }
-                        if (hasActiveClip) {
-                            TextButton(
-                                onClick = {
-                                    state.clipStartRaw = ""
-                                    state.clipEndRaw = ""
-                                },
-                            ) { Text("Reset") }
-                        }
-                    }
-
-                    clip.errorText?.let { err ->
-                        Text(err, style = MaterialTheme.typography.labelSmall, color = scheme.error)
-                    }
-                }
-            }
-        }
     }
 }

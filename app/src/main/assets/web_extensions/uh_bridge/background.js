@@ -184,11 +184,20 @@
         }
         if (message.type === "UH_MEDIA_STATE") {
             const stateTabId = (sender && sender.tab && typeof sender.tab.id === "number") ? sender.tab.id : -1;
+            const stateFrameId = (sender && typeof sender.frameId === "number") ? sender.frameId : 0;
+            const stateTabActive = !(sender && sender.tab && sender.tab.active === false);
+            const statePrivate = Boolean(sender && sender.tab && sender.tab.incognito === true);
             const stateTopUrl = (sender && sender.tab && sender.tab.url) ||
                 (stateTabId >= 0 ? (B.tabUrlMap.get(stateTabId) || "") : "") ||
                 "";
             api.runtime.sendNativeMessage("uhApp", {
                 type: "MEDIA_STATE_UPDATE",
+                tabId: stateTabId,
+                frameId: stateFrameId,
+                frameToken: String(message.frameToken || ""),
+                isTopFrame: message.isTopFrame === true || stateFrameId === 0,
+                tabActive: stateTabActive,
+                isPrivate: statePrivate,
                 active: message.active !== false,
                 title: message.title || "",
                 artist: message.artist || "",
@@ -209,6 +218,7 @@
                 audioBoostSupported: message.audioBoostSupported === true,
                 hasVideo: message.hasVideo === true,
                 videoReady: message.videoReady === true,
+                videoInViewport: message.videoInViewport !== false,
                 playerControlsVisible: message.playerControlsVisible === true,
                 isDocumentFullscreen: message.isDocumentFullscreen === true,
                 videoRect: message.videoRect || null,

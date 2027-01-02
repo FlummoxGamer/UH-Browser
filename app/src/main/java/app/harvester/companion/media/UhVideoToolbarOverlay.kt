@@ -86,6 +86,7 @@ fun UhWebVideoToolbar(
     isBarBottom: Boolean,
     isHtml5Fullscreen: Boolean,
     surfaceTranslationYPx: Float = 0f,
+    selectedTabId: String = "",
 ) {
     val context = LocalContext.current
     val activity = context as? HomeActivity
@@ -113,11 +114,15 @@ fun UhWebVideoToolbar(
     }
 
     val vRect = media.videoRect
-    val videoVisibleInViewport = vRect != null &&
+    val matchesTab = selectedTabId.isBlank() || media.tabId.isBlank() || media.tabId == selectedTabId
+    val videoVisibleInViewport = if (vRect != null) {
         vRect.bottom > 0.06f &&
-        vRect.top < 0.94f &&
-        (vRect.right - vRect.left) > 0.14f &&
-        (vRect.bottom - vRect.top) > 0.08f
+            vRect.top < 0.94f &&
+            (vRect.right - vRect.left) > 0.14f &&
+            (vRect.bottom - vRect.top) > 0.08f
+    } else {
+        media.videoInViewport && (media.videoReady || media.isPlaying || media.hasUserStartedPlayback)
+    }
 
     var interactionWindowActive by remember(sessionKey) { mutableStateOf(false) }
     LaunchedEffect(media.interactedAtMs, media.isPlaying, media.isActive, media.hasVideo, menuExpanded) {
@@ -145,6 +150,7 @@ fun UhWebVideoToolbar(
 
     val shouldShow = !isHtml5Fullscreen &&
         !showAudioCard &&
+        matchesTab &&
         media.isActive &&
         media.hasVideo &&
         !media.isNativePlayer &&

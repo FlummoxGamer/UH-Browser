@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "mediaExtensions": [
+    "m3u8", "m3u", "mpd", "mp4", "m4v", "webm", "mkv", "mov", "flv", "avi",
+    "ts", "m4a", "mp3", "aac", "ogg", "opus", "flac", "wav"
+  ],
+  "streamOnlyExtensions": [
+    "m3u8", "m3u", "mpd", "mp4", "m4v", "webm", "mkv", "mov", "flv", "avi",
+    "m4a", "mp3", "aac", "ogg", "opus", "flac", "wav"
+  ],
+  "subtitleExtensions": [
+    "vtt", "srt", "ttml", "dfxp", "ass", "ssa", "sbv", "srv1", "srv2", "srv3", "json3", "lrc"
+  ],
+  "excludeExtensions": [
+    "ts", "m4s", "cmfa", "cmfv", "fmp4", "key", "jpg", "jpeg", "png", "gif",
+    "webp", "svg", "ico", "css", "js", "woff", "woff2", "ttf", "otf", "wasm", "map"
+  ],
+  "excludeUrlPatterns": [
+    "/(?:seg|chunk|frag)[-_]?\\d+\\b",
+    "\\.(?:ts|m4s|cmf[av]|fmp4|key)(?:\\?|#|$)",
+    "[?&](?:range|rn)=\\d+-\\d+&.*\\.(?:m4s|ts)"
+  ],
+  "hlsMimeHints": [
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "audio/mpegurl",
+    "audio/x-mpegurl",
+    "application/mpegurl"
+  ],
+  "dashMimeHints": [
+    "application/dash+xml",
+    "video/vnd.mpeg.dash.mpd"
+  ],
+  "subtitleMimeHints": [
+    "text/vtt",
+    "application/ttml+xml",
+    "application/x-subrip",
+    "text/srt",
+    "text/x-ssa",
+    "text/x-ass",
+    "application/smil+xml"
+  ],
+  "hlsUrlPatterns": [
+    "\\.m3u8(?:\\?|#|$)",
+    "/m3u8(?:/|\\?|#|$)",
+    "[?&](?:type|format|ext)=m3u8\\b"
+  ],
+  "dashUrlPatterns": [
+    "\\.mpd(?:\\?|#|$)",
+    "/mpd(?:/|\\?|#|$)",
+    "[?&](?:type|format|ext)=mpd\\b"
+  ],
+  "subtitleUrlPatterns": [
+    "\\.(?:vtt|srt|ttml|ass|ssa|dfxp|sbv|srv[123])(?:\\?|#|$)",
+    "/timedtext(?:\\?|#|$)",
+    "[?&]fmt=(?:vtt|srt|ttml|srv[123]|json3)\\b"
+  ],
+  "minVideoBytes": 32768
+}

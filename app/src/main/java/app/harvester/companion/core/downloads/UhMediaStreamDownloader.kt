@@ -69,8 +69,6 @@ internal data class UhStreamTaskMeta(
     val isVideoOnly: Boolean = false,
     val chapters: List<UhChapterItem> = emptyList(),
     val embedChapters: Boolean = true,
-    val clipStartSec: Long? = null,
-    val clipEndSec: Long? = null,
 )
 
 // --- Section: ProactiveStreamSnifferCacheAndResolver ---
@@ -172,8 +170,6 @@ object UhMediaStreamDownloader {
         selectedAudioTracks: List<UhExtractedAudioTrack> = emptyList(),
         chapters: List<UhChapterItem> = emptyList(),
         embedChapters: Boolean = true,
-        clipStartSec: Long? = null,
-        clipEndSec: Long? = null,
     ) {
         if (variant.headers.isNotEmpty()) recordCapturedHeaders(variant.url, variant.headers)
         if (selectedTaskMetaCache.size >= MAX_CACHE_ENTRIES) selectedTaskMetaCache.clear()
@@ -195,8 +191,6 @@ object UhMediaStreamDownloader {
             isVideoOnly = variant.isVideoOnly,
             chapters = chapters,
             embedChapters = embedChapters,
-            clipStartSec = clipStartSec,
-            clipEndSec = clipEndSec,
         )
     }
 
@@ -224,8 +218,6 @@ object UhMediaStreamDownloader {
                     meta.selectedAudioTracks.isNotEmpty() ||
                     meta.pairedAudioUrl.isNotBlank() ||
                     meta.isVideoOnly ||
-                    meta.clipStartSec != null ||
-                    meta.clipEndSec != null ||
                     (meta.chapters.isNotEmpty() && meta.embedChapters) ||
                     (meta.embedThumbnailAndMetadata && meta.thumbnailUrl.isNotBlank())
                 )
@@ -448,6 +440,24 @@ object UhMediaStreamDownloader {
     private fun mergeAndSortVariants(list: List<UhStreamQualityVariant>): List<UhStreamQualityVariant> = list
         .distinctBy { "${it.kind}|${it.url}|${it.height}|${it.dashVideoRepId}|${it.dashAudioRepId}|${it.label}" }
         .sortedWith(compareBy<UhStreamQualityVariant> { if (it.isAudioTrack) 1 else 0 }.thenByDescending { it.height }.thenByDescending { it.bandwidthBps }.thenByDescending { it.contentLength })
+
+    internal fun parseHlsMasterPlaylistText(
+        masterUrl: String,
+        playlistText: String,
+        referer: String,
+        headers: Map<String, String> = emptyMap(),
+        durationSec: Long = 0L,
+    ): List<UhStreamQualityVariant> =
+        UhStreamManifestParser.parseHlsMasterPlaylistText(masterUrl, playlistText, referer, headers, durationSec)
+
+    internal fun parseDashManifestText(
+        manifestUrl: String,
+        mpdXml: String,
+        referer: String,
+        headers: Map<String, String> = emptyMap(),
+        durationSec: Long = 0L,
+    ): List<UhStreamQualityVariant> =
+        UhStreamManifestParser.parseDashManifestText(manifestUrl, mpdXml, referer, headers, durationSec)
 
     internal suspend fun executeStreamDownload(
         context: Context,

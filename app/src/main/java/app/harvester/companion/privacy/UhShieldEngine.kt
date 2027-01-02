@@ -237,9 +237,9 @@ object UhShieldEngine {
 
     fun isHttpException(urlOrHost: String): Boolean = siteRules.isHttpException(urlOrHost)
 
-    fun addHttpException(urlOrHost: String) {
+    fun addHttpException(urlOrHost: String, isPrivate: Boolean = false) {
         val ctx = appContext ?: return
-        siteRules.addHttpException(ctx, urlOrHost)
+        siteRules.addHttpException(ctx, urlOrHost, isPrivate)
     }
 
     fun removeHttpException(host: String) {

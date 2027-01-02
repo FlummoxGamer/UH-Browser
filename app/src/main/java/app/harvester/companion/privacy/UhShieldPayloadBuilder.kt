@@ -1,6 +1,7 @@
 package app.harvester.companion.privacy
 
 import android.content.Context
+import app.harvester.companion.core.downloads.UhExtractorUpdater
 import app.harvester.companion.SettingsPrefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -34,6 +35,7 @@ internal object UhShieldPayloadBuilder {
         val shieldActive = state.level != ShieldLevel.OFF
         // Suppress legacy DNT signal automatically while Anti-Fingerprinting is active
         val effectiveDnt = !antiFingerprint && SettingsPrefs.getBool(ctx, SettingsPrefs.K_ADV_DNT, false)
+        val snifferRulesJson = UhExtractorUpdater.getActiveSnifferRulesJson(ctx)
 
         return JSONObject().apply {
             put("shieldLevel", state.level.code)
@@ -58,6 +60,9 @@ internal object UhShieldPayloadBuilder {
             put("webrtcPolicy", effectiveWebRtcCode)
             put("backgroundPlay", SettingsPrefs.getBool(ctx, SettingsPrefs.K_BACKGROUND_PLAY, true))
             put("deepSniffer", SettingsPrefs.getBool(ctx, SettingsPrefs.K_DL_DEEP_SNIFFER, true))
+            if (snifferRulesJson.isNotBlank()) {
+                put("snifferRulesJson", snifferRulesJson)
+            }
             put("disableBackdropFilter", SettingsPrefs.getBool(ctx, SettingsPrefs.K_ADV_DISABLE_BACKDROP_FILTER, false))
         }
     }

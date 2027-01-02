@@ -84,6 +84,7 @@
 
     function bustInterstitialAdWalls() {
         if (!C.isTopFrame || C.isCompatOrPaused() || C.isCaptchaHost()) return;
+        if (C.isSearchEngineHost && C.isSearchEngineHost()) return;
         if (C.isUserScrolling && C.isUserScrolling()) return;
         const shieldOn = C.pageProtectState && (C.pageProtectState.shieldLevel || 0) > 0;
         if (!shieldOn || !document.body) return;
@@ -100,6 +101,7 @@
                 if ((i & 15) === 15 && (performance.now() - budgetStart) > 2.4) break;
                 const el = candidates[i];
                 if (!el || (el.dataset && el.dataset.uhCollapsed === "1") || checkedFloatingEls.has(el)) continue;
+                if (C.isProtectedContentContainer && C.isProtectedContentContainer(el)) continue;
                 checkedFloatingEls.add(el);
                 const idCls = ((el.id || "") + " " + (typeof el.className === "string" ? el.className : "")).toLowerCase();
                 if (SAFE_MODAL_RE.test(idCls)) continue;
@@ -143,6 +145,7 @@
 
     function runAnnoyanceKillers() {
         if (!C.isTopFrame || !document.body || C.isCompatOrPaused() || C.isCaptchaHost()) return;
+        if (C.isSearchEngineHost && C.isSearchEngineHost()) return;
         if (C.isUserScrolling && C.isUserScrolling()) return;
         const st = C.pageProtectState;
         const shieldOn = st && (st.shieldLevel || 0) > 0;
@@ -172,6 +175,7 @@
                     if ((i & 15) === 15 && (performance.now() - budgetStart) > 2.4) break;
                     const el = nodes[i];
                     if (!el || (el.dataset && el.dataset.uhCollapsed === "1") || checkedFloatingEls.has(el)) continue;
+                    if (C.isProtectedContentContainer && C.isProtectedContentContainer(el)) continue;
                     checkedFloatingEls.add(el);
                     const idCls = ((el.id || "") + " " + (typeof el.className === "string" ? el.className : "")).toLowerCase();
                     if (SAFE_MODAL_RE.test(idCls)) continue;
@@ -205,6 +209,7 @@
             for (let i = 0; i < limit; i++) {
                 const card = cards[i];
                 if (!card || (card.dataset && card.dataset.uhCollapsed === "1")) continue;
+                if (C.isProtectedContentContainer && C.isProtectedContentContainer(card)) continue;
                 if (card.tagName === "SHREDDIT-AD-POST") {
                     toCollapse.push(card);
                     continue;
@@ -225,7 +230,8 @@
 
         for (let i = 0; i < toCollapse.length; i++) {
             const target = toCollapse[i];
-            if (target && (!target.dataset || target.dataset.uhCollapsed !== "1")) {
+            if (target && (!target.dataset || target.dataset.uhCollapsed !== "1") &&
+                !(C.isProtectedContentContainer && C.isProtectedContentContainer(target))) {
                 C.collapseElement(target);
                 killed++;
             }

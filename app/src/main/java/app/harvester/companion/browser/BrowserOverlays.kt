@@ -291,6 +291,7 @@ fun BrowserOverlays(
                 isBarBottom = isBarBottom,
                 isHtml5Fullscreen = false,
                 surfaceTranslationYPx = surfaceTranslationYPx,
+                selectedTabId = selectedTab?.id.orEmpty(),
             )
         }
     }

@@ -29,13 +29,12 @@ import okhttp3.Request
 
 /**
  * 100% local-protocol stream download & remux engine.
- * Supports true segment-range clip trimming for HLS/DASH, encrypted AES-128 HLS,
- * multi-language MKV muxing, and resumable direct transfers with captured browser headers.
+ * Supports encrypted AES-128 HLS, multi-language MKV muxing,
+ * and resumable direct transfers with captured browser headers.
  */
 internal object UhStreamDownloadEngine {
 
     private const val MAX_SEGMENT_RETRIES = 3
-    private const val CLIP_PADDING_SEC = 2.0
 
     internal val streamClient by lazy {
         UhHttpClient.client.newBuilder()
@@ -51,7 +50,6 @@ internal object UhStreamDownloadEngine {
     internal data class LocalTrackArtifact(
         val file: File,
         val isMpegTs: Boolean,
-        val startOffsetSec: Double = 0.0,
     )
 
     internal suspend fun executeStreamDownload(
@@ -109,8 +107,6 @@ internal object UhStreamDownloadEngine {
             if (tick % 3 == 0) onPostNotification(latestState, false)
         }
 
-        val clipStartSec = meta?.clipStartSec
-        val clipEndSec = meta?.clipEndSec
         val subtitleFiles = if (!isAudioOnly && meta != null && meta.subtitleTracks.isNotEmpty()) {
             UhMediaMuxHelper.downloadSubtitleFiles(
                 workDir = workDir,
@@ -118,8 +114,6 @@ internal object UhStreamDownloadEngine {
                 defaultHeaders = capturedHdrs,
                 client = streamClient,
                 isCancelledOrPaused = isCancelledOrPaused,
-                clipStartSec = clipStartSec,
-                clipEndSec = clipEndSec,
             )
         } else emptyList()
 
@@ -156,7 +150,7 @@ internal object UhStreamDownloadEngine {
                     workDir = workDir, outputFile = plannedOutFile, outExt = outExt,
                     referer = referer, userAgent = userAgent, headers = capturedHdrs, workerThreads = workerThreads,
                     subtitleFiles = subtitleFiles, coverFile = coverFile, titleMeta = titleMeta, artistMeta = artistMeta,
-                    chapters = chaptersMeta, embedChapters = embedChaptersMeta, clipStartSec = clipStartSec, clipEndSec = clipEndSec,
+                    chapters = chaptersMeta, embedChapters = embedChaptersMeta,
                     isCancelledOrPaused = isCancelledOrPaused, onProgress = progressUpdate,
                 )
                 isDash -> UhStreamDashAndDirectPipelines.executeDashLocalPipeline(
@@ -164,7 +158,7 @@ internal object UhStreamDownloadEngine {
                     workDir = workDir, outputFile = plannedOutFile, outExt = outExt,
                     referer = referer, userAgent = userAgent, headers = capturedHdrs, workerThreads = workerThreads,
                     subtitleFiles = subtitleFiles, coverFile = coverFile, titleMeta = titleMeta, artistMeta = artistMeta,
-                    chapters = chaptersMeta, embedChapters = embedChaptersMeta, clipStartSec = clipStartSec, clipEndSec = clipEndSec,
+                    chapters = chaptersMeta, embedChapters = embedChaptersMeta,
                     isCancelledOrPaused = isCancelledOrPaused, onProgress = progressUpdate,
                 )
                 isAudioOnly -> {
@@ -172,7 +166,6 @@ internal object UhStreamDownloadEngine {
                         context = context, isPrivate = isPrivate, url = initialState.url, workDir = workDir,
                         outputFile = plannedOutFile, outExt = outExt, referer = referer, userAgent = userAgent,
                         headers = capturedHdrs, coverFile = coverFile, titleMeta = titleMeta, artistMeta = artistMeta,
-                        clipStartSec = clipStartSec, clipEndSec = clipEndSec,
                         isCancelledOrPaused = isCancelledOrPaused, onProgress = progressUpdate,
                     )
                     MuxResult(plannedOutFile, outExt, outMime)
@@ -182,7 +175,6 @@ internal object UhStreamDownloadEngine {
                     outputFile = plannedOutFile, outExt = outExt, referer = referer, userAgent = userAgent,
                     headers = capturedHdrs, subtitleFiles = subtitleFiles, coverFile = coverFile,
                     titleMeta = titleMeta, artistMeta = artistMeta, chapters = chaptersMeta, embedChapters = embedChaptersMeta,
-                    clipStartSec = clipStartSec, clipEndSec = clipEndSec,
                     isCancelledOrPaused = isCancelledOrPaused, onProgress = progressUpdate,
                 )
             }
@@ -235,8 +227,6 @@ internal object UhStreamDownloadEngine {
         artistMeta: String,
         chapters: List<UhChapterItem>,
         embedChapters: Boolean,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): MuxResult {
@@ -255,19 +245,17 @@ internal object UhStreamDownloadEngine {
             }
             val localAudio = downloadHlsPlaylistToFile(
                 audioPlaylist.first, audioPlaylist.second, "hls_audio", workDir, referer, userAgent, headers,
-                workerThreads, clipStartSec, clipEndSec, isCancelledOrPaused, onProgress,
+                workerThreads, isCancelledOrPaused, onProgress,
             )
-            val adjStart = clipStartSec?.let { (it.toDouble() - localAudio.startOffsetSec).coerceAtLeast(0.0).toLong() }
-            val adjEnd = clipEndSec?.let { (it.toDouble() - localAudio.startOffsetSec).coerceAtLeast(1.0).toLong() }
             UhMediaMuxHelper.applyCoverAndMetadataToAudio(
-                localAudio.file, coverFile, titleMeta, artistMeta, outputFile, outExt, adjStart, adjEnd,
+                localAudio.file, coverFile, titleMeta, artistMeta, outputFile, outExt,
             )
             return MuxResult(outputFile, outExt, UhMediaSelectionHelpers.mimeForExt(outExt))
         }
 
         val localVideo = downloadHlsPlaylistToFile(
             resolvedPrimaryUrl, resolvedPrimaryBody, "hls_video", workDir, referer, userAgent, headers,
-            workerThreads, clipStartSec, clipEndSec, isCancelledOrPaused, onProgress,
+            workerThreads, isCancelledOrPaused, onProgress,
         )
 
         val audioTargets: List<Pair<String, String>> = when {
@@ -287,19 +275,16 @@ internal object UhStreamDownloadEngine {
             val artifact = runCatching {
                 downloadHlsPlaylistToFile(
                     audioRes.first, audioRes.second, "hls_audio_$idx", workDir, referer, userAgent, headers,
-                    workerThreads, clipStartSec, clipEndSec, isCancelledOrPaused, { _, _, _ -> },
+                    workerThreads, isCancelledOrPaused, { _, _, _ -> },
                 )
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             if (artifact != null) audioArtifacts.add(artifact.file to tag)
         }
 
-        val adjStart = clipStartSec?.let { (it.toDouble() - localVideo.startOffsetSec).coerceAtLeast(0.0).toLong() }
-        val adjEnd = clipEndSec?.let { (it.toDouble() - localVideo.startOffsetSec).coerceAtLeast(1.0).toLong() }
         return UhMediaMuxHelper.muxMediaWithTracksAndMetadata(
             videoFile = localVideo.file, audioFiles = audioArtifacts, subtitleFiles = subtitleFiles,
             coverFile = coverFile, title = titleMeta, artist = artistMeta, outputFile = outputFile, outputExt = outExt,
             primaryIsTs = localVideo.isMpegTs, chapters = chapters, embedChapters = embedChapters,
-            clipStartSec = clipStartSec, clipEndSec = clipEndSec, mediaSeekStartSec = adjStart, mediaSeekEndSec = adjEnd,
         )
     }
 
@@ -335,19 +320,14 @@ internal object UhStreamDownloadEngine {
         userAgent: String?,
         headers: Map<String, String>,
         workerThreads: Int,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
         isCancelledOrPaused: () -> Boolean,
         onProgress: (Long, Long, Int) -> Unit,
     ): LocalTrackArtifact {
         val parsed = UhStreamManifestParser.parseHlsMediaPlaylist(playlistUrl, playlistText, referer, headers, streamClient, fetchKeys = true)
         if (parsed.segments.isEmpty()) throw IOException("HLS playlist contained no downloadable segments")
 
-        val keptJobs = filterSegmentsByClipWindow(parsed.segments, clipStartSec, clipEndSec) { it.startSec to it.endSec }
-        val clipOffsetSec = keptJobs.first().startSec
-        val clipKey = if (clipStartSec != null || clipEndSec != null) "_${clipStartSec ?: 0}_${clipEndSec ?: "end"}" else ""
-
-        val segDir = File(workDir, "${prefix}${clipKey}_segs").apply { mkdirs() }
+        val keptJobs = parsed.segments
+        val segDir = File(workDir, "${prefix}_segs").apply { mkdirs() }
         val initFile = File(segDir, "init_map.bin")
         val initBytes: ByteArray? = parsed.mapUrl?.let { mUrl ->
             if (initFile.isFile && initFile.length() > 0L) initFile.readBytes()
@@ -388,7 +368,7 @@ internal object UhStreamDownloadEngine {
             keptJobs.first().url.contains(".m4s", true) ||
             keptJobs.first().url.contains(".mp4", true) ||
             looksLikeMp4Box(firstSegFile)
-        val combinedFile = File(workDir, if (looksLikeFmp4) "${prefix}${clipKey}_combined.mp4" else "${prefix}${clipKey}_combined.ts")
+        val combinedFile = File(workDir, if (looksLikeFmp4) "${prefix}_combined.mp4" else "${prefix}_combined.ts")
         FileOutputStream(combinedFile).use { out ->
             if (initBytes != null) out.write(initBytes)
             for (job in keptJobs) {
@@ -396,28 +376,11 @@ internal object UhStreamDownloadEngine {
             }
             out.flush()
         }
-        return LocalTrackArtifact(file = combinedFile, isMpegTs = !looksLikeFmp4, startOffsetSec = clipOffsetSec)
+        return LocalTrackArtifact(file = combinedFile, isMpegTs = !looksLikeFmp4)
     }
 
     // --- Section: SegmentWindowHttpAndCryptoHelpers ---
 
-    internal inline fun <T> filterSegmentsByClipWindow(
-        allSegments: List<T>,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
-        bounds: (T) -> Pair<Double, Double>,
-    ): List<T> {
-        if (allSegments.isEmpty() || (clipStartSec == null && clipEndSec == null)) return allSegments
-        val maxEnd = bounds(allSegments.last()).second
-        if (maxEnd <= 0.0) return allSegments
-        val winStart = ((clipStartSec ?: 0L).toDouble() - CLIP_PADDING_SEC).coerceAtLeast(0.0)
-        val winEnd = clipEndSec?.let { it.toDouble() + CLIP_PADDING_SEC } ?: Double.MAX_VALUE
-        val sliced = allSegments.filter { seg ->
-            val (sStart, sEnd) = bounds(seg)
-            sEnd > winStart && sStart < winEnd
-        }
-        return sliced.ifEmpty { allSegments }
-    }
 
     internal fun writeAtomically(dest: File, bytes: ByteArray) {
         dest.parentFile?.mkdirs()

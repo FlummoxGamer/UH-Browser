@@ -76,18 +76,25 @@
         el.dataset.uhCollapsed = "1";
     }
 
+    function isProtected(el) {
+        return C.isProtectedContentContainer ? C.isProtectedContentContainer(el) : (!el || el === document.body || el === document.documentElement);
+    }
+
     function collapseElement(el) {
         if (!el || el.nodeType !== 1 || el.dataset.uhCollapsed === "1") return;
+        if (isProtected(el)) return;
         if (el.tagName === "VIDEO" || el.tagName === "SOURCE" || (el.querySelector && el.querySelector("video"))) return;
         forceZeroBox(el);
-        collapseEmptyAdAncestors(el.parentElement);
+        if (!(C.isSearchEngineHost && C.isSearchEngineHost())) {
+            collapseEmptyAdAncestors(el.parentElement);
+        }
     }
 
     function looksLikeAdWrapper(el) {
-        if (!el || el === document.body || el === document.documentElement) return false;
+        if (!el || isProtected(el)) return false;
         const tag = el.tagName;
         if (tag === "MAIN" || tag === "HEADER" || tag === "FOOTER" || tag === "NAV" || tag === "ARTICLE") return false;
-        if (tag === "INS" || tag === "ASIDE") return true;
+        if (tag === "INS") return true;
         if (tag === "A" || tag === "PICTURE" || tag === "FIGURE") return true;
         const idCls = ((el.id || "") + " " + (typeof el.className === "string" ? el.className : "")).toLowerCase();
         if (
@@ -97,10 +104,6 @@
             /^(advertisement|sponsored)$/i.test((el.getAttribute("aria-label") || "").trim())
         ) {
             return true;
-        }
-        if ((tag === "DIV" || tag === "SECTION") && el.children.length <= 5) {
-            const text = (el.textContent || "").trim();
-            if (text.length === 0 || ORPHAN_AD_LABEL_RE.test(text)) return true;
         }
         return false;
     }
@@ -149,6 +152,7 @@
 
     function sweepOrphanAdLabels(scopeRoot, budgetStart) {
         if (C.isCompatOrPaused() || !document.body || isCaptchaHost()) return;
+        if (C.isSearchEngineHost && C.isSearchEngineHost()) return;
         const scope = scopeRoot && scopeRoot.querySelectorAll ? scopeRoot : document;
         const targets = [];
         try {
@@ -157,7 +161,7 @@
             for (let i = 0; i < limit; i++) {
                 if ((i & 31) === 31 && budgetStart && (performance.now() - budgetStart) > 3.0) break;
                 const el = candidates[i];
-                if (!el || checkedSlots.has(el) || (el.dataset && el.dataset.uhCollapsed === "1")) continue;
+                if (!el || isProtected(el) || checkedSlots.has(el) || (el.dataset && el.dataset.uhCollapsed === "1")) continue;
                 if (el.children.length > 0) continue;
                 const txt = (el.textContent || "").trim();
                 if (txt.length < 2 || txt.length > 34) { checkedSlots.add(el); continue; }
@@ -167,7 +171,7 @@
                 let target = el;
                 let cur = el.parentElement;
                 let depth = 0;
-                while (cur && depth < 4 && cur !== document.body && cur !== document.documentElement) {
+                while (cur && depth < 4 && !isProtected(cur)) {
                     const tag = cur.tagName;
                     if (tag === "MAIN" || tag === "ARTICLE" || tag === "HEADER" || tag === "NAV" || tag === "FOOTER") break;
                     if (hasOtherVisibleContent(cur)) break;
@@ -175,7 +179,7 @@
                     cur = cur.parentElement;
                     depth++;
                 }
-                targets.push(target);
+                if (!isProtected(target)) targets.push(target);
             }
         } catch (_e) {}
         for (let i = 0; i < targets.length; i++) collapseElement(targets[i]);
@@ -186,16 +190,20 @@
         const scope = scopeRoot && scopeRoot.querySelectorAll ? scopeRoot : document;
         const toCollapse = [];
         const ancestorChecks = [];
+        const isSearch = C.isSearchEngineHost && C.isSearchEngineHost();
+        const selector = isSearch
+            ? "ins.adsbygoogle, [id^='div-gpt-ad'], [data-google-query-id]"
+            : AD_SLOT_PLACEHOLDER_SELECTOR;
         try {
-            const slots = scope.querySelectorAll(AD_SLOT_PLACEHOLDER_SELECTOR);
+            const slots = scope.querySelectorAll(selector);
             const limit = Math.min(slots.length, scope === document ? 160 : 50);
             // Read phase only: no DOM writes interleaved with getComputedStyle.
             for (let i = 0; i < limit; i++) {
                 if ((i & 15) === 15 && budgetStart && (performance.now() - budgetStart) > 3.0) break;
                 const el = slots[i];
-                if (!el || el === document.body || el === document.documentElement || checkedSlots.has(el)) continue;
+                if (!el || isProtected(el) || checkedSlots.has(el)) continue;
                 if (el.dataset && el.dataset.uhCollapsed === "1") {
-                    ancestorChecks.push(el.parentElement);
+                    if (!isSearch) ancestorChecks.push(el.parentElement);
                     checkedSlots.add(el);
                     continue;
                 }
@@ -218,9 +226,11 @@
             }
             // Write phase: apply all collapses in a single pass.
             for (let i = 0; i < toCollapse.length; i++) collapseElement(toCollapse[i]);
-            for (let i = 0; i < ancestorChecks.length; i++) collapseEmptyAdAncestors(ancestorChecks[i]);
-            if (!budgetStart || (performance.now() - budgetStart) <= 2.8) {
-                sweepOrphanAdLabels(scope, budgetStart);
+            if (!isSearch) {
+                for (let i = 0; i < ancestorChecks.length; i++) collapseEmptyAdAncestors(ancestorChecks[i]);
+                if (!budgetStart || (performance.now() - budgetStart) <= 2.8) {
+                    sweepOrphanAdLabels(scope, budgetStart);
+                }
             }
         } catch (_e) {}
     }
@@ -273,6 +283,7 @@
     function scanAndCollapseAdBanners(rootNode) {
         if (C.isCompatOrPaused() || (C.isBlankOrHiddenSubframe && C.isBlankOrHiddenSubframe()) || isUserInteracting() || isUserScrolling()) return;
         const shieldOn = C.pageProtectState && (C.pageProtectState.shieldLevel || 0) > 0;
+        const isSearch = C.isSearchEngineHost && C.isSearchEngineHost();
         if (!shieldOn && C.blockedUrls.size === 0) return;
         const scope = rootNode && rootNode.querySelectorAll ? rootNode : document;
         let collapsedCount = 0;
@@ -292,7 +303,7 @@
                     checkedMedia.add(el);
                     continue;
                 }
-                if (shieldOn && el.tagName === "IMG") {
+                if (shieldOn && !isSearch && el.tagName === "IMG") {
                     const anchor = el.closest("a[href]");
                     const href = anchor ? (anchor.href || "") : "";
                     if ((href && FIRST_PARTY_AD_HREF_RE.test(href)) || (src && FIRST_PARTY_AD_IMG_RE.test(src))) {

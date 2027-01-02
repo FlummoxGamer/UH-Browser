@@ -3,8 +3,10 @@ package app.harvester.companion.core.downloads
 import android.content.Context
 import app.harvester.companion.SettingsPrefs
 import app.harvester.companion.UHLog
+import com.chaquo.python.PyException
+import com.chaquo.python.PyObject
+import com.chaquo.python.Python
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -16,36 +18,47 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-// --- Section: PythonAlphaBridgeAndSolver ---
+// --- Section: NativePythonAndQuickJsBridge ---
 
 /**
- * Alpha extraction tier built on self-updating Python core wheels, QuickJS Bionic / WebView V8
- * JS challenge solver, smart guest client rotation, and gated browser cookie fallback.
+ * Alpha extraction tier built on `yt-dlp-android` (Chaquopy Python runtime) + in-process
+ * native QuickJS challenge solver (`quickjs-kt`), self-updating PyPI wheels with automatic
+ * rollback, fast initial format streaming with progressive refinement, and gated cookie fallback.
  */
 internal object UhMediaExtractorAlpha {
 
-    private val SMART_GUEST_CLIENTS = listOf("android_vr", "tv", "ios", "web_safari", "mweb", "web")
+    private val FAST_YT_CLIENTS = listOf("android_vr", "tv")
+    private val FULL_YT_CLIENTS = listOf("web_safari", "web", "android_vr", "tv")
     private val RECOVERY_GUEST_CLIENTS = listOf("android_vr", "tv", "ios")
 
-    fun preparePythonGlobals(appCtx: Context): UhMediaExtractorParsers.PyBridgeRefs {
+    private val warmLock = Any()
+
+    @Volatile
+    private var extractorsWarmed = false
+
+    internal data class AlphaPyEnv(
+        val builtins: PyObject,
+        val pyGlobals: PyObject,
+    )
+
+    fun preparePythonGlobals(appCtx: Context): AlphaPyEnv {
         UhAndroidJsRuntimeBridge.init(appCtx)
-        val pythonClass = Class.forName("com.chaquo.python.Python")
-        val pyObjClass = Class.forName("com.chaquo.python.PyObject")
-        val pyInstance = pythonClass.getMethod("getInstance").invoke(null)
-            ?: throw IllegalStateException("Media engine runtime not started")
-        val getModule = pythonClass.getMethod("getModule", String::class.java)
-        val callAttr = pyObjClass.getMethod("callAttr", String::class.java, Array<Any?>::class.java)
-        val builtins = getModule.invoke(pyInstance, "builtins")
-            ?: throw IllegalStateException("Media engine builtins unavailable")
-        val pyGlobals = callAttr.invoke(builtins, "dict", emptyArray<Any?>())
-            ?: throw IllegalStateException("Could not allocate media engine environment")
+        val py = Python.getInstance()
+        val builtins = py.getModule("builtins")
+        val pyGlobals = builtins.callAttr("dict")
 
         val activeBundles = UhExtractorUpdater.activeBundlePaths(appCtx)
         val reloadMods = UhExtractorUpdater.consumeReloadFlag()
-        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_bundles", activeBundles.joinToString("\n")))
-        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_reload", reloadMods))
-        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_qjs_path", UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx)))
-        callAttr.invoke(pyGlobals, "__setitem__", arrayOf<Any?>("_uh_ffmpeg_path", UhMediaExtractorParsers.discoverFfmpegBinaryPath(appCtx)))
+        if (reloadMods) {
+            extractorsWarmed = false
+        }
+        val hasLocalEjs = activeBundles.any { it.contains("engine_ejs", ignoreCase = true) }
+
+        pyGlobals.callAttr("__setitem__", "_uh_bundles", activeBundles.joinToString("\n"))
+        pyGlobals.callAttr("__setitem__", "_uh_reload", reloadMods)
+        pyGlobals.callAttr("__setitem__", "_uh_has_ejs", hasLocalEjs)
+        pyGlobals.callAttr("__setitem__", "_uh_qjs_path", UhMediaExtractorParsers.discoverQuickJsBinaryPath(appCtx))
+        pyGlobals.callAttr("__setitem__", "_uh_ffmpeg_path", UhMediaExtractorParsers.discoverFfmpegBinaryPath(appCtx))
 
         val bootScript = """
 import sys
@@ -56,7 +69,7 @@ if _uh_reload:
     for _m in [k for k in list(sys.modules.keys()) if k == "yt_dlp" or k.startswith("yt_dlp.") or k == "yt_dlp_ejs" or k.startswith("yt_dlp_ejs.")]:
         del sys.modules[_m]
 
-def _uh_register_webview_jcp():
+def _uh_register_quickjs_jcp():
     if _uh_qjs_path:
         return
     try:
@@ -68,12 +81,14 @@ def _uh_register_webview_jcp():
                 def _uh_rt_info(self):
                     return JsRuntimeInfo(
                         name="quickjs",
-                        path="uh_webview_v8",
+                        path="uh_native_quickjs",
                         version="2025.09.13",
                         version_tuple=(2025, 9, 13),
                         supported=True,
                     )
                 QuickJsRuntime._info = _uh_rt_info
+                if hasattr(QuickJsRuntime, "_determine_runtime_path"):
+                    QuickJsRuntime._determine_runtime_path = lambda self: "uh_native_quickjs"
                 QuickJsRuntime._uh_patched = True
         except Exception:
             pass
@@ -92,7 +107,7 @@ def _uh_register_webview_jcp():
                     from yt_dlp.utils._jsruntime import JsRuntimeInfo
                     QuickJSJCP._get_runtime_info = lambda self: JsRuntimeInfo(
                         name="quickjs",
-                        path="uh_webview_v8",
+                        path="uh_native_quickjs",
                         version="2025.09.13",
                         version_tuple=(2025, 9, 13),
                         supported=True,
@@ -103,8 +118,27 @@ def _uh_register_webview_jcp():
     except Exception:
         pass
 """.trimIndent()
-        callAttr.invoke(builtins, "exec", arrayOf<Any?>(bootScript, pyGlobals))
-        return UhMediaExtractorParsers.PyBridgeRefs(builtins = builtins, pyGlobals = pyGlobals, callAttr = callAttr)
+        builtins.callAttr("exec", bootScript, pyGlobals)
+        return AlphaPyEnv(builtins = builtins, pyGlobals = pyGlobals)
+    }
+
+    fun warmPythonAndExtractors(appCtx: Context) {
+        if (extractorsWarmed) return
+        synchronized(warmLock) {
+            if (extractorsWarmed) return
+            val env = preparePythonGlobals(appCtx)
+            val warmScript = """
+import json, yt_dlp
+_uh_register_quickjs_jcp()
+try:
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True}) as _ydl:
+        _ydl.get_info_extractor("Generic")
+except Exception:
+    pass
+""".trimIndent()
+            env.builtins.callAttr("exec", warmScript, env.pyGlobals)
+            extractorsWarmed = true
+        }
     }
 
     fun normalizeYouTubeUrlForAlpha(rawUrl: String): String {
@@ -175,8 +209,9 @@ def _uh_register_webview_jcp():
         cookiePath: String?,
         clientOverride: List<String>? = null,
         isPlaylistProbe: Boolean = false,
+        socketTimeoutSec: Int = 8,
     ): String {
-        val py = preparePythonGlobals(appCtx)
+        val env = preparePythonGlobals(appCtx)
         val safeHeaders = JSONObject()
         if (!isYt) {
             headers.forEach { (k, v) ->
@@ -184,28 +219,29 @@ def _uh_register_webview_jcp():
             }
         }
         val headersJson = if (safeHeaders.length() > 0) safeHeaders.toString() else ""
-        val effectiveClients = (clientOverride ?: SMART_GUEST_CLIENTS).filter { it.isNotBlank() }
+        val effectiveClients = (clientOverride ?: FULL_YT_CLIENTS).filter { it.isNotBlank() }
         val clientsJson = JSONArray(effectiveClients).toString()
 
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_url", pageUrl))
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_private", isPrivate))
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_is_yt", isYt))
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_cookie", cookiePath.orEmpty()))
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_headers", headersJson))
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_yt_clients", clientsJson))
-        py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_playlist", isPlaylistProbe))
+        env.pyGlobals.callAttr("__setitem__", "_uh_url", pageUrl)
+        env.pyGlobals.callAttr("__setitem__", "_uh_private", isPrivate)
+        env.pyGlobals.callAttr("__setitem__", "_uh_is_yt", isYt)
+        env.pyGlobals.callAttr("__setitem__", "_uh_cookie", cookiePath.orEmpty())
+        env.pyGlobals.callAttr("__setitem__", "_uh_headers", headersJson)
+        env.pyGlobals.callAttr("__setitem__", "_uh_yt_clients", clientsJson)
+        env.pyGlobals.callAttr("__setitem__", "_uh_playlist", isPlaylistProbe)
+        env.pyGlobals.callAttr("__setitem__", "_uh_sock_timeout", socketTimeoutSec.coerceIn(5, 15))
 
         val script = """
 import json, yt_dlp
-_uh_register_webview_jcp()
+_uh_register_quickjs_jcp()
 _opts = {
     "quiet": True,
     "no_warnings": True,
     "noplaylist": (not bool(_uh_playlist)),
     "skip_download": True,
-    "socket_timeout": 12,
-    "extractor_retries": 2,
-    "retries": 2,
+    "socket_timeout": int(_uh_sock_timeout or 8),
+    "extractor_retries": 1,
+    "retries": 1,
     "check_formats": False,
 }
 if _uh_playlist:
@@ -219,18 +255,21 @@ if _uh_headers:
     _opts["http_headers"] = json.loads(_uh_headers)
 if _uh_ffmpeg_path:
     _opts["ffmpeg_location"] = _uh_ffmpeg_path
+if not _uh_has_ejs:
+    _opts["remote_components"] = ["ejs:github"]
 if _uh_qjs_path:
     _opts["js_runtimes"] = {"quickjs": {"path": _uh_qjs_path}}
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _clients = json.loads(_uh_yt_clients) if _uh_yt_clients else ["android_vr", "tv", "ios", "web_safari", "mweb", "web"]
+    _clients = json.loads(_uh_yt_clients) if _uh_yt_clients else ["web_safari", "web", "android_vr", "tv"]
     _opts["extractor_args"] = {"youtube": {"player_client": _clients}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _info = _ydl.extract_info(_uh_url, download=False)
 except TypeError:
     _opts.pop("js_runtimes", None)
+    _opts.pop("remote_components", None)
     _opts.pop("check_formats", None)
     if _uh_is_yt:
         _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv", "ios", "web"]}}
@@ -239,8 +278,8 @@ except TypeError:
 _uh_json = json.dumps(_info or {}, default=str)
 """.trimIndent()
 
-        py.callAttr.invoke(py.builtins, "exec", arrayOf<Any?>(script, py.pyGlobals))
-        val jsonObj = py.callAttr.invoke(py.pyGlobals, "get", arrayOf<Any?>("_uh_json"))
+        env.builtins.callAttr("exec", script, env.pyGlobals)
+        val jsonObj = env.pyGlobals.callAttr("get", "_uh_json")
         return jsonObj?.toString().orEmpty()
     }
 
@@ -257,7 +296,10 @@ _uh_json = json.dumps(_info or {}, default=str)
         allowYtCookies: Boolean = false,
         onProgress: (Long, Long) -> Unit,
     ): File {
-        val py = preparePythonGlobals(appCtx)
+        if (!UhMediaExtractorEngine.ensurePythonEngineInitialized(appCtx)) {
+            throw IllegalStateException("Built-in Media Engine unavailable on this device")
+        }
+        val env = preparePythonGlobals(appCtx)
         val isYt = UhMediaExtractorEngine.isYouTubeUrl(meta.pageUrl)
         val safeUrl = if (isYt) normalizeYouTubeUrlForAlpha(meta.pageUrl) else meta.pageUrl
         val cookieFile = if (!meta.isPrivate && (!isYt || allowYtCookies)) {
@@ -290,21 +332,19 @@ _uh_json = json.dumps(_info or {}, default=str)
         }
 
         try {
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_url", safeUrl))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_fmt", formatSelector))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_out", outTemplate))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_private", meta.isPrivate))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_is_yt", isYt))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_cookie", cookieFile?.absolutePath.orEmpty()))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_headers", headersJson))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_cancel_path", cancelFlagFile.absolutePath))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_frags", concurrentFragments.coerceIn(1, 8)))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_clip_start", meta.clipStartSec?.toDouble()))
-            py.callAttr.invoke(py.pyGlobals, "__setitem__", arrayOf<Any?>("_uh_clip_end", meta.clipEndSec?.toDouble()))
+            env.pyGlobals.callAttr("__setitem__", "_uh_url", safeUrl)
+            env.pyGlobals.callAttr("__setitem__", "_uh_fmt", formatSelector)
+            env.pyGlobals.callAttr("__setitem__", "_uh_out", outTemplate)
+            env.pyGlobals.callAttr("__setitem__", "_uh_private", meta.isPrivate)
+            env.pyGlobals.callAttr("__setitem__", "_uh_is_yt", isYt)
+            env.pyGlobals.callAttr("__setitem__", "_uh_cookie", cookieFile?.absolutePath.orEmpty())
+            env.pyGlobals.callAttr("__setitem__", "_uh_headers", headersJson)
+            env.pyGlobals.callAttr("__setitem__", "_uh_cancel_path", cancelFlagFile.absolutePath)
+            env.pyGlobals.callAttr("__setitem__", "_uh_frags", concurrentFragments.coerceIn(1, 8))
 
             val script = """
 import json, os, yt_dlp
-_uh_register_webview_jcp()
+_uh_register_quickjs_jcp()
 def _uh_hook(d):
     if _uh_cancel_path and os.path.exists(_uh_cancel_path):
         raise yt_dlp.utils.DownloadCancelled("Cancelled by user")
@@ -328,39 +368,34 @@ if _uh_headers:
     _opts["http_headers"] = json.loads(_uh_headers)
 if _uh_ffmpeg_path:
     _opts["ffmpeg_location"] = _uh_ffmpeg_path
-    if _uh_clip_start is not None or _uh_clip_end is not None:
-        try:
-            from yt_dlp.utils import download_range_func
-            _s = float(_uh_clip_start) if _uh_clip_start is not None else 0.0
-            _e = float(_uh_clip_end) if _uh_clip_end is not None else float("inf")
-            if _e > _s:
-                _opts["download_ranges"] = download_range_func(None, [(_s, _e)])
-        except Exception:
-            pass
+if not _uh_has_ejs:
+    _opts["remote_components"] = ["ejs:github"]
 if _uh_qjs_path:
     _opts["js_runtimes"] = {"quickjs": {"path": _uh_qjs_path}}
 else:
     _opts["js_runtimes"] = {"quickjs": {}}
 if _uh_is_yt:
-    _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv", "ios", "web_safari", "mweb", "web"]}}
+    _opts["extractor_args"] = {"youtube": {"player_client": ["web_safari", "web", "android_vr", "tv"]}}
 try:
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 except TypeError:
     _opts.pop("js_runtimes", None)
-    _opts.pop("download_ranges", None)
+    _opts.pop("remote_components", None)
     if _uh_is_yt:
         _opts["extractor_args"] = {"youtube": {"player_client": ["android_vr", "tv", "ios", "web"]}}
     with yt_dlp.YoutubeDL(_opts) as _ydl:
         _ydl.download([_uh_url])
 """.trimIndent()
-            py.callAttr.invoke(py.builtins, "exec", arrayOf<Any?>(script, py.pyGlobals))
-        } catch (ite: InvocationTargetException) {
-            val cause = ite.targetException ?: ite
-            if (isCancelledOrPaused() || cause.message?.contains("Cancel", true) == true) {
+            env.builtins.callAttr("exec", script, env.pyGlobals)
+        } catch (pe: PyException) {
+            if (isCancelledOrPaused() || pe.message?.contains("Cancel", true) == true) {
                 throw CancellationException("Download stopped")
             }
-            throw IllegalStateException("Media download failed: ${cause.message?.take(120)}")
+            if (UhExtractorUpdater.rollbackBrokenUpdateIfNeeded(appCtx, pe.message)) {
+                throw IllegalStateException("Engine self-repaired; please retry this download")
+            }
+            throw IllegalStateException("Media download failed: ${pe.message?.take(120)}")
         } finally {
             monitorJob.cancel()
             runCatching { cancelFlagFile.delete() }
@@ -386,9 +421,14 @@ except TypeError:
         isPrivate: Boolean,
         headers: Map<String, String>,
         isPlaylistProbe: Boolean,
+        onPartialResult: ((UhExtractedMedia) -> Unit)? = null,
     ): Result<UhExtractedMedia> {
-        // 1. Smart guest-first attempt so stale account cookies never trigger bot/sign-in rejection.
-        val res = extractWithAlphaEngine(
+        val isYt = UhMediaExtractorEngine.isYouTubeUrl(pageUrl)
+
+        // Phase 1: Fast shallow probe (no heavy webpage/JS challenge delay for YT Innertube fast clients;
+        // single crisp 8s timeout for general sites). Emit immediately once usable formats arrive.
+        val initialClients = if (isYt && !isPlaylistProbe) FAST_YT_CLIENTS else null
+        var bestRes = extractWithAlphaEngine(
             appCtx = appCtx,
             pageUrl = pageUrl,
             fallbackTitle = fallbackTitle,
@@ -397,17 +437,51 @@ except TypeError:
             isPrivate = isPrivate,
             headers = headers,
             allowCookies = false,
+            clientOverride = initialClients,
             isPlaylistProbe = isPlaylistProbe,
+            socketTimeoutSec = if (isYt) 7 else 8,
         )
+        bestRes.getOrNull()?.let { firstMedia ->
+            onPartialResult?.invoke(firstMedia)
+        }
 
-        val firstMsg = res.exceptionOrNull()?.message
-        val firstMaxHeight = res.getOrNull()?.videoFormats?.maxOfOrNull { it.height } ?: 0
+        // Phase 2 (YouTube single-video refinement): If fast Innertube omitted high-res adaptive
+        // formats, dubbed audio, or creator subtitles, enrich via web clients + QuickJS solver.
+        if (isYt && !isPlaylistProbe) {
+            val fastMedia = bestRes.getOrNull()
+            val needsFullRefinement = fastMedia == null ||
+                fastMedia.subtitleTracks.isEmpty() ||
+                fastMedia.videoFormats.none { it.height >= 1080 } ||
+                fastMedia.audioTracks.size <= 1
+            if (needsFullRefinement) {
+                val refinedRes = extractWithAlphaEngine(
+                    appCtx = appCtx,
+                    pageUrl = pageUrl,
+                    fallbackTitle = fallbackTitle,
+                    fallbackArtwork = fallbackArtwork,
+                    fallbackDurationSec = fallbackDurationSec,
+                    isPrivate = isPrivate,
+                    headers = headers,
+                    allowCookies = false,
+                    clientOverride = FULL_YT_CLIENTS,
+                    isPlaylistProbe = false,
+                    socketTimeoutSec = 9,
+                )
+                val refinedMedia = refinedRes.getOrNull()
+                if (refinedMedia != null) {
+                    val combined = if (fastMedia != null) mergeAlphaMedia(fastMedia, refinedMedia) else refinedMedia
+                    bestRes = Result.success(combined)
+                }
+            }
+        }
+
+        val firstMsg = bestRes.exceptionOrNull()?.message
+        val firstMaxHeight = bestRes.getOrNull()?.videoFormats?.maxOfOrNull { it.height } ?: 0
         val cookieFallbackEnabled = !isPrivate && SettingsPrefs.getBool(appCtx, SettingsPrefs.K_DL_COOKIE_FALLBACK, true)
-        val isYt = UhMediaExtractorEngine.isYouTubeUrl(pageUrl)
 
         val shouldTryCookies = cookieFallbackEnabled && (
-            (res.isFailure && UhMediaExtractorEngine.isAuthOrGateError(firstMsg)) ||
-                (isYt && res.isSuccess && firstMaxHeight in 1..480)
+            (bestRes.isFailure && UhMediaExtractorEngine.isAuthOrGateError(firstMsg)) ||
+                (isYt && bestRes.isSuccess && firstMaxHeight in 1..480)
             )
 
         if (shouldTryCookies) {
@@ -424,10 +498,13 @@ except TypeError:
                     headers = authedHeaders,
                     allowCookies = true,
                     isPlaylistProbe = isPlaylistProbe,
+                    socketTimeoutSec = 9,
                 )
-                val cookieHeight = cookieRes.getOrNull()?.videoFormats?.maxOfOrNull { it.height } ?: 0
-                if (cookieRes.isSuccess && (res.isFailure || cookieHeight > firstMaxHeight)) {
-                    return cookieRes
+                val cookieMedia = cookieRes.getOrNull()
+                val cookieHeight = cookieMedia?.videoFormats?.maxOfOrNull { it.height } ?: 0
+                if (cookieMedia != null && (bestRes.isFailure || cookieHeight > firstMaxHeight)) {
+                    val prev = bestRes.getOrNull()
+                    return Result.success(if (prev != null) mergeAlphaMedia(prev, cookieMedia) else cookieMedia)
                 }
                 if (isYt && cookieRes.isFailure && UhMediaExtractorEngine.isAuthOrGateError(cookieRes.exceptionOrNull()?.message)) {
                     val guestClientRes = extractWithAlphaEngine(
@@ -441,13 +518,14 @@ except TypeError:
                         allowCookies = false,
                         clientOverride = RECOVERY_GUEST_CLIENTS,
                         isPlaylistProbe = isPlaylistProbe,
+                        socketTimeoutSec = 8,
                     )
                     if (guestClientRes.isSuccess) return guestClientRes
                 }
             }
         }
 
-        if (isYt && res.isFailure && UhMediaExtractorEngine.isAuthOrGateError(firstMsg)) {
+        if (isYt && bestRes.isFailure && UhMediaExtractorEngine.isAuthOrGateError(firstMsg)) {
             val guestFallback = extractWithAlphaEngine(
                 appCtx = appCtx,
                 pageUrl = pageUrl,
@@ -459,10 +537,43 @@ except TypeError:
                 allowCookies = false,
                 clientOverride = RECOVERY_GUEST_CLIENTS,
                 isPlaylistProbe = isPlaylistProbe,
+                socketTimeoutSec = 8,
             )
             if (guestFallback.isSuccess) return guestFallback
         }
-        return res
+        return bestRes
+    }
+
+    private fun mergeAlphaMedia(
+        primary: UhExtractedMedia,
+        refined: UhExtractedMedia,
+    ): UhExtractedMedia {
+        val mergedVideos = LinkedHashMap<String, UhExtractedFormat>()
+        (primary.videoFormats + refined.videoFormats).forEach { f ->
+            val key = "${f.height}_${f.fps >= 50}_${f.ext}_${f.isVideoOnly}"
+            val prev = mergedVideos[key]
+            val replace = prev == null ||
+                (!f.isEstimatedSize && f.sizeBytes > 0L && (prev.isEstimatedSize || prev.sizeBytes <= 0L)) ||
+                f.sizeBytes > prev.sizeBytes ||
+                (f.vcodecBadge == "H.264" && prev.vcodecBadge != "H.264" && f.height == prev.height)
+            if (replace) mergedVideos[key] = f
+        }
+        val mergedAudios = UhMediaExtractorParsers.dedupeAudioTracks(primary.audioTracks + refined.audioTracks)
+        val mergedSubs = (refined.subtitleTracks + primary.subtitleTracks)
+            .distinctBy {
+                "${it.langCode.lowercase(Locale.ROOT)}|${it.label.trim().lowercase(Locale.ROOT)}|${it.isAutoGenerated}"
+            }
+        return refined.copy(
+            title = refined.title.ifBlank { primary.title },
+            uploader = refined.uploader.ifBlank { primary.uploader },
+            thumbnailUrl = refined.thumbnailUrl.ifBlank { primary.thumbnailUrl },
+            durationSec = if (refined.durationSec > 0L) refined.durationSec else primary.durationSec,
+            videoFormats = UhMediaExtractorParsers.sortVideoFormats(mergedVideos.values),
+            audioTracks = mergedAudios,
+            subtitleTracks = mergedSubs,
+            chapters = if (refined.chapters.isNotEmpty()) refined.chapters else primary.chapters,
+            playlistEntries = if (refined.playlistEntries.isNotEmpty()) refined.playlistEntries else primary.playlistEntries,
+        )
     }
 
     fun extractWithAlphaEngine(
@@ -476,10 +587,57 @@ except TypeError:
         allowCookies: Boolean = false,
         clientOverride: List<String>? = null,
         isPlaylistProbe: Boolean = false,
+        socketTimeoutSec: Int = 8,
     ): Result<UhExtractedMedia> {
         if (!UhMediaExtractorEngine.ensurePythonEngineInitialized(appCtx)) {
             return Result.failure(IllegalStateException("Built-in Media Engine unavailable on this device"))
         }
+        var res = runSingleAlphaExtractAttempt(
+            appCtx = appCtx,
+            pageUrl = pageUrl,
+            fallbackTitle = fallbackTitle,
+            fallbackArtwork = fallbackArtwork,
+            fallbackDurationSec = fallbackDurationSec,
+            isPrivate = isPrivate,
+            headers = headers,
+            allowCookies = allowCookies,
+            clientOverride = clientOverride,
+            isPlaylistProbe = isPlaylistProbe,
+            socketTimeoutSec = socketTimeoutSec,
+        )
+        val errMsg = res.exceptionOrNull()?.message
+        if (res.isFailure && UhExtractorUpdater.rollbackBrokenUpdateIfNeeded(appCtx, errMsg)) {
+            extractorsWarmed = false
+            res = runSingleAlphaExtractAttempt(
+                appCtx = appCtx,
+                pageUrl = pageUrl,
+                fallbackTitle = fallbackTitle,
+                fallbackArtwork = fallbackArtwork,
+                fallbackDurationSec = fallbackDurationSec,
+                isPrivate = isPrivate,
+                headers = headers,
+                allowCookies = allowCookies,
+                clientOverride = clientOverride,
+                isPlaylistProbe = isPlaylistProbe,
+                socketTimeoutSec = socketTimeoutSec,
+            )
+        }
+        return res
+    }
+
+    private fun runSingleAlphaExtractAttempt(
+        appCtx: Context,
+        pageUrl: String,
+        fallbackTitle: String,
+        fallbackArtwork: String,
+        fallbackDurationSec: Long,
+        isPrivate: Boolean,
+        headers: Map<String, String>,
+        allowCookies: Boolean,
+        clientOverride: List<String>?,
+        isPlaylistProbe: Boolean,
+        socketTimeoutSec: Int,
+    ): Result<UhExtractedMedia> {
         val tempDir = File(appCtx.cacheDir, "uh_probe_${System.nanoTime()}")
         var cookieFile: File? = null
         return try {
@@ -497,6 +655,7 @@ except TypeError:
                 cookiePath = cookieFile?.absolutePath,
                 clientOverride = clientOverride,
                 isPlaylistProbe = isPlaylistProbe,
+                socketTimeoutSec = socketTimeoutSec,
             ).trim()
             val jsonStart = rawOut.indexOf('{')
             if (jsonStart < 0) return Result.failure(IllegalStateException("No downloadable formats found"))
@@ -511,10 +670,9 @@ except TypeError:
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (ite: InvocationTargetException) {
-            val cause = ite.targetException ?: ite
-            if (!isPrivate) UHLog.w("media_dl", "Engine Alpha probe failed: ${cause.message?.lineSequence()?.firstOrNull()?.take(120)}")
-            Result.failure(cause)
+        } catch (pe: PyException) {
+            if (!isPrivate) UHLog.w("media_dl", "Engine Alpha probe failed: ${pe.message?.lineSequence()?.firstOrNull()?.take(120)}")
+            Result.failure(pe)
         } catch (t: Throwable) {
             if (!isPrivate) UHLog.w("media_dl", "Engine Alpha probe error: ${t.message?.lineSequence()?.firstOrNull()?.take(120)}")
             Result.failure(t)

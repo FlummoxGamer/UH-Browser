@@ -205,6 +205,7 @@ internal class UhShieldSiteRules(
 
     private val _httpExceptionHosts = MutableStateFlow<Set<String>>(emptySet())
     val httpExceptionHosts: StateFlow<Set<String>> = _httpExceptionHosts.asStateFlow()
+    private val transientHttpExceptionHosts: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
     val redirectAllowOnceHosts: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
     private val _mutedRedirectHosts = MutableStateFlow<Set<String>>(emptySet())
@@ -295,12 +296,16 @@ internal class UhShieldSiteRules(
     fun isHttpException(urlOrHost: String): Boolean {
         val host = UhShieldUrlCleaner.normalizeHost(urlOrHost)
         if (host.isBlank()) return false
-        return host in _httpExceptionHosts.value
+        return host in transientHttpExceptionHosts || host in _httpExceptionHosts.value
     }
 
-    fun addHttpException(ctx: Context, urlOrHost: String) {
+    fun addHttpException(ctx: Context, urlOrHost: String, isPrivate: Boolean = false) {
         val host = UhShieldUrlCleaner.normalizeHost(urlOrHost)
         if (host.isBlank()) return
+        if (isPrivate) {
+            transientHttpExceptionHosts.add(host)
+            return
+        }
         val next = _httpExceptionHosts.value + host
         UhShieldStorage.prefs(ctx).edit().putStringSet(UhShieldStorage.KEY_HTTP_EXCEPTION_HOSTS, next).apply()
         _httpExceptionHosts.value = next
@@ -308,6 +313,7 @@ internal class UhShieldSiteRules(
 
     fun removeHttpException(ctx: Context, host: String) {
         val clean = UhShieldUrlCleaner.normalizeHost(host)
+        transientHttpExceptionHosts.remove(clean)
         val next = _httpExceptionHosts.value - clean
         UhShieldStorage.prefs(ctx).edit().putStringSet(UhShieldStorage.KEY_HTTP_EXCEPTION_HOSTS, next).apply()
         _httpExceptionHosts.value = next

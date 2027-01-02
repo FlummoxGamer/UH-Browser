@@ -270,65 +270,107 @@
         } catch (_e) {}
     };
 
+    const isSearchHost = (host) => {
+        const h = String(host || "").toLowerCase().replace(/^www\./, "");
+        if (!h) return false;
+        if (h === "search.brave.com" || h === "duckduckgo.com" || h === "html.duckduckgo.com" ||
+            h === "startpage.com" || h === "kagi.com" || h === "ecosia.org" ||
+            h === "qwant.com" || h === "search.yahoo.com" || h === "r.search.yahoo.com" ||
+            h === "bing.com" || h.endsWith(".bing.com") || h === "mojeek.com") {
+            return true;
+        }
+        return h === "google.com" || /(?:^|\.)google\.[a-z.]{2,}$/i.test(h);
+    };
+
+    const currentHost = (() => {
+        try { return window.location.hostname || ""; } catch (_e) { return ""; }
+    })();
+    const isChallengeNow = typeof ns.isCaptchaFrame === "function" && ns.isCaptchaFrame();
+    const isSearchNow = isSearchHost(currentHost);
+
     const shouldInstallFp = !bootCfg.paused && bootCfg.antiFingerprint !== false;
-    const shouldInstallPopups = !bootCfg.paused && bootCfg.blockPopups === true && (bootCfg.shieldLevel || 0) > 0;
+    const shouldInstallPopups = !bootCfg.paused && bootCfg.blockPopups === true && (bootCfg.shieldLevel || 0) > 0 && !isSearchNow && !isChallengeNow;
     if (!shouldInstallFp && !shouldInstallPopups) {
         return;
     }
 
-    let pageGuardArmed = false;
+    // 1) Prefer CSP-immune Xray (exportFunction -> [native code]) with zero inline <script> tag for FP guards
+    let xrayArmed = false;
+    if (shouldInstallFp && typeof window.wrappedJSObject !== "undefined" && typeof exportFunction === "function") {
+        installViaXray(bootCfg);
+        if (xrayStateRef) {
+            xrayArmed = true;
+        }
+    }
+
+    // 2) Inject inline page guard only if Xray wasn't available OR if popup guard is needed on non-search sites
+    let pageGuardArmed = xrayArmed;
     try {
         const rootEl = document.documentElement || document.head || document;
-        if (rootEl &&
-            typeof ns.isCaptchaFrame === "function" &&
-            typeof ns.createPageUtils === "function" &&
-            typeof ns.selectWebGlProfile === "function" &&
-            typeof ns.installGraphicsGuard === "function" &&
-            typeof ns.installSensorsGuard === "function" &&
-            typeof ns.installWorkersGuard === "function" &&
-            typeof ns.installSurfaceGuard === "function" &&
-            typeof ns.installAudioAndFontGuard === "function" &&
-            typeof ns.installFontsGuard === "function" &&
-            typeof ns.installPluginsMediaGuard === "function" &&
-            typeof ns.installIntlLocaleGuard === "function" &&
-            typeof ns.installWebRtcGeoGuard === "function" &&
-            typeof ns.installPopupGuard === "function"
-        ) {
-            const s = document.createElement("script");
-            s.textContent = `(${__uhSyncPageGuard.toString()})(` +
-                `${JSON.stringify(bootCfg)}, ` +
-                `${ns.isCaptchaFrame.toString()}, ` +
-                `${ns.createPageUtils.toString()}, ` +
-                `${ns.selectWebGlProfile.toString()}, ` +
-                `${ns.installGraphicsGuard.toString()}, ` +
-                `${ns.installSensorsGuard.toString()}, ` +
-                `${ns.installWorkersGuard.toString()}, ` +
-                `${ns.installSurfaceGuard.toString()}, ` +
-                `${ns.installAudioAndFontGuard.toString()}, ` +
-                `${ns.installFontsGuard.toString()}, ` +
-                `${ns.installPluginsMediaGuard.toString()}, ` +
-                `${ns.installIntlLocaleGuard.toString()}, ` +
-                `${ns.installWebRtcGeoGuard.toString()}, ` +
-                `${ns.installPopupGuard.toString()}` +
-            `);`;
-            if (rootEl.firstChild) {
-                rootEl.insertBefore(s, rootEl.firstChild);
-            } else {
-                rootEl.appendChild(s);
-            }
-            s.remove();
+        const needFullFallback = shouldInstallFp && !xrayArmed;
+        if (rootEl && (needFullFallback || shouldInstallPopups)) {
+            if (needFullFallback &&
+                typeof ns.isCaptchaFrame === "function" &&
+                typeof ns.createPageUtils === "function" &&
+                typeof ns.selectWebGlProfile === "function" &&
+                typeof ns.installGraphicsGuard === "function" &&
+                typeof ns.installSensorsGuard === "function" &&
+                typeof ns.installWorkersGuard === "function" &&
+                typeof ns.installSurfaceGuard === "function" &&
+                typeof ns.installAudioAndFontGuard === "function" &&
+                typeof ns.installFontsGuard === "function" &&
+                typeof ns.installPluginsMediaGuard === "function" &&
+                typeof ns.installIntlLocaleGuard === "function" &&
+                typeof ns.installWebRtcGeoGuard === "function" &&
+                typeof ns.installPopupGuard === "function"
+            ) {
+                const s = document.createElement("script");
+                s.textContent = `(${__uhSyncPageGuard.toString()})(` +
+                    `${JSON.stringify(bootCfg)}, ` +
+                    `${ns.isCaptchaFrame.toString()}, ` +
+                    `${ns.createPageUtils.toString()}, ` +
+                    `${ns.selectWebGlProfile.toString()}, ` +
+                    `${ns.installGraphicsGuard.toString()}, ` +
+                    `${ns.installSensorsGuard.toString()}, ` +
+                    `${ns.installWorkersGuard.toString()}, ` +
+                    `${ns.installSurfaceGuard.toString()}, ` +
+                    `${ns.installAudioAndFontGuard.toString()}, ` +
+                    `${ns.installFontsGuard.toString()}, ` +
+                    `${ns.installPluginsMediaGuard.toString()}, ` +
+                    `${ns.installIntlLocaleGuard.toString()}, ` +
+                    `${ns.installWebRtcGeoGuard.toString()}, ` +
+                    `${ns.installPopupGuard.toString()}` +
+                `);`;
+                if (rootEl.firstChild) {
+                    rootEl.insertBefore(s, rootEl.firstChild);
+                } else {
+                    rootEl.appendChild(s);
+                }
+                s.remove();
 
-            const pw = window.wrappedJSObject;
-            const key = pw && pw.Symbol && typeof pw.Symbol.for === "function"
-                ? pw.Symbol.for("uh.page.internal.api")
-                : null;
-            if (pw && key && pw[key] && pw[key].syncArmed === true) {
-                pageGuardArmed = true;
+                const pw = window.wrappedJSObject;
+                const key = pw && pw.Symbol && typeof pw.Symbol.for === "function"
+                    ? pw.Symbol.for("uh.page.internal.api")
+                    : null;
+                if (pw && key && pw[key] && pw[key].syncArmed === true) {
+                    pageGuardArmed = true;
+                }
+            } else if (shouldInstallPopups && typeof ns.createPageUtils === "function" && typeof ns.installPopupGuard === "function") {
+                const s = document.createElement("script");
+                s.textContent = `((createPageUtils, installPopupGuard) => {` +
+                    `const u = createPageUtils(window, false);` +
+                    `installPopupGuard(u);` +
+                `})(${ns.createPageUtils.toString()}, ${ns.installPopupGuard.toString()});`;
+                if (rootEl.firstChild) {
+                    rootEl.insertBefore(s, rootEl.firstChild);
+                } else {
+                    rootEl.appendChild(s);
+                }
+                s.remove();
             }
         }
     } catch (_e) {}
 
-    // Strict-CSP documents silently block inline <script>; arm immediately via Xray without duplication
     if (shouldInstallFp && !pageGuardArmed) {
         installViaXray(bootCfg);
     }

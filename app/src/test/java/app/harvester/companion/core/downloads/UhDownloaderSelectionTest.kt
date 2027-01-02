@@ -1,6 +1,7 @@
 package app.harvester.companion.core.downloads
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -275,31 +276,6 @@ class UhDownloaderSelectionTest {
     }
 
     @Test
-    fun clipTimeParsingAndValidation_parsesFormatsAndRejectsInvalidRanges() {
-        assertEquals(90L, UhMediaClipHelpers.parseClipTimeSeconds("90"))
-        assertEquals(90L, UhMediaClipHelpers.parseClipTimeSeconds("1:30"))
-        assertEquals(3723L, UhMediaClipHelpers.parseClipTimeSeconds("1:02:03"))
-        assertNull(UhMediaClipHelpers.parseClipTimeSeconds("-5"))
-        assertNull(UhMediaClipHelpers.parseClipTimeSeconds("abc"))
-
-        val blankRes = UhMediaClipHelpers.validateClipRange("", "", 300L)
-        assertTrue(blankRes.isValid)
-        assertNull(blankRes.startSec)
-        assertNull(blankRes.endSec)
-
-        val reversed = UhMediaClipHelpers.validateClipRange("2:00", "1:30", 300L)
-        assertEquals(false, reversed.isValid)
-
-        val overDuration = UhMediaClipHelpers.validateClipRange("6:00", "", 300L)
-        assertEquals(false, overDuration.isValid)
-
-        val clamped = UhMediaClipHelpers.validateClipRange("1:00", "8:00", 300L)
-        assertTrue(clamped.isValid)
-        assertEquals(60L, clamped.startSec)
-        assertEquals(300L, clamped.endSec)
-    }
-
-    @Test
     fun dedupeAudioTracks_keepsDistinctCodecsBitratesAndRoles() {
         val raw = listOf(
             UhExtractedAudioTrack("a1", "English • AAC 128k", langCode = "en", ext = "m4a", mime = "audio/mp4", codec = "AAC", bitrateBps = 128_000L, isDefault = true),
@@ -344,6 +320,129 @@ class UhDownloaderSelectionTest {
                 prefs = UhDownloaderSettingsSnapshot(defaultAudioFormat = "mp3"),
             ),
         )
+    }
+
+    @Test
+    fun subtitlePipeline_preservesExactSourceNamesAndRejectsCorruptText() {
+        val enDialogue = UhExtractedSubtitleTrack(
+            id = "s1",
+            langCode = "en",
+            label = "English",
+            url = "https://cdn.example.com/en.vtt",
+        )
+        val enSigns = UhExtractedSubtitleTrack(
+            id = "s2",
+            langCode = "en",
+            label = "Signs & Songs",
+            url = "https://cdn.example.com/en_signs.vtt",
+        )
+        val pickedAll = UhMediaSelectionHelpers.pickDefaultSubtitleTracks(
+            listOf(enDialogue, enSigns),
+            UhDownloaderSettingsSnapshot(subtitleMode = SUB_MODE_ALL),
+            resolvedDeviceLang = "en",
+        )
+        assertEquals(listOf("English", "Signs & Songs"), pickedAll.map { it.label })
+
+        val htmlError = "<!DOCTYPE html><html><head><title>404</title></head><body>Not found</body></html>"
+        assertEquals("", UhSubtitleConverter.convertSubtitleTextToSrt(htmlError, "vtt"))
+
+        val gibberishSrt = "1\n00:00:01,000 --> 00:00:03,000\n\u0001\u0002\u0003\uFFFD\uFFFD\uFFFD\uFFFD"
+        assertEquals("", UhSubtitleConverter.convertSubtitleTextToSrt(gibberishSrt, "srt"))
+    }
+
+    @Test
+    fun subtitlePipeline_rejectsEncodedAsciiBlobs_preservesUnicodeAndDedupsHlsCues() {
+        val obfuscatedVtt = """
+            WEBVTT
+
+            00:00:01.000 --> 00:00:03.000
+            9fA3kLmQ8zP2xR7vT4wN6bC1dE5gH8jK0mQpRsTuVwXyZ1234==
+        """.trimIndent()
+        assertEquals("", UhSubtitleConverter.convertSubtitleTextToSrt(obfuscatedVtt, "vtt"))
+
+        val japaneseVtt = """
+            WEBVTT
+
+            00:00:01.000 --> 00:00:03.500
+            こんにちは、世界！今日はいい天気ですね。
+        """.trimIndent()
+        val jpSrt = UhSubtitleConverter.convertSubtitleTextToSrt(japaneseVtt, "vtt")
+        assertTrue(UhSubtitleConverter.isValidReadableSrt(jpSrt))
+        assertTrue(jpSrt.contains("こんにちは、世界！"))
+
+        val duplicatedChunkSrt = """
+            1
+            00:00:01,000 --> 00:00:03,000
+            Welcome back.
+
+            1
+            00:00:01,000 --> 00:00:03,000
+            Welcome back.
+
+            2
+            00:00:04,000 --> 00:00:06,000
+            Let's begin.
+        """.trimIndent()
+        val dedupedSrt = UhSubtitleConverter.convertSubtitleTextToSrt(duplicatedChunkSrt, "srt")
+        assertEquals(1, Regex("""Welcome back\.""").findAll(dedupedSrt).count())
+        assertFalse(dedupedSrt.isBlank())
+    }
+
+    @Test
+    fun configuratorState_updateRefinedMedia_preservesUserChoicesAndEditedTitle() {
+        val initial = UhExtractedMedia(
+            pageUrl = "https://example.com/watch?v=1",
+            title = "Initial Title",
+            uploader = "Channel",
+            thumbnailUrl = "",
+            durationSec = 120L,
+            sourceEngine = "Alpha",
+            videoFormats = listOf(fmt("v720_fast", 720), fmt("v1080_fast", 1080)),
+            audioTracks = listOf(
+                audio("a_en", lang = "en", isDefault = true),
+                audio("a_es", lang = "es", isDefault = false),
+            ),
+            subtitleTracks = listOf(
+                UhExtractedSubtitleTrack("s_en", langCode = "en", label = "English", url = "https://cdn.example.com/en.vtt"),
+                UhExtractedSubtitleTrack("s_signs", langCode = "en", label = "Signs & Songs", url = "https://cdn.example.com/signs.vtt"),
+            ),
+        )
+        val state = UhMediaConfiguratorState(
+            initialMedia = initial,
+            dlPrefs = UhDownloaderSettingsSnapshot(subtitleMode = SUB_MODE_PREFERRED),
+            preferredLang = "en",
+            initialFileBaseName = "Initial Title",
+        )
+        state.selectedVideo = initial.videoFormats.first { it.height == 720 }
+        state.audioModeKey = "a_es"
+        state.subModeKey = "custom"
+        state.selectedSubIds = setOf("s_signs")
+        state.hasEditedName = true
+        state.fileBaseName = "My Custom Clip"
+
+        val refined = UhExtractedMedia(
+            pageUrl = "https://example.com/watch?v=1",
+            title = "Refined Full Server Title",
+            uploader = "Channel",
+            thumbnailUrl = "https://cdn.example.com/thumb.jpg",
+            durationSec = 120L,
+            sourceEngine = "Alpha",
+            videoFormats = listOf(fmt("v720_ytdlp", 720), fmt("v1080_ytdlp", 1080), fmt("v2160_ytdlp", 2160)),
+            audioTracks = listOf(
+                audio("a_en_refined", lang = "en", isDefault = true),
+                audio("a_es_refined", lang = "es", isDefault = false),
+            ),
+            subtitleTracks = listOf(
+                UhExtractedSubtitleTrack("s_en_new", langCode = "en", label = "English", url = "https://cdn.example.com/en.vtt"),
+                UhExtractedSubtitleTrack("s_signs_new", langCode = "en", label = "Signs & Songs", url = "https://cdn.example.com/signs.vtt"),
+            ),
+        )
+        state.updateRefinedMedia(refined, "Fallback Title")
+
+        assertEquals(720, state.selectedVideo?.height)
+        assertEquals("a_es_refined", state.audioModeKey)
+        assertEquals(setOf("s_signs_new"), state.selectedSubIds)
+        assertEquals("My Custom Clip", state.fileBaseName)
     }
 }
 

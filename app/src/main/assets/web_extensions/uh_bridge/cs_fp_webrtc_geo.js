@@ -255,45 +255,8 @@
             }
         } catch (_e) {}
 
-        // 3) Performance.now() & Event.timeStamp 2ms Quantization + Deterministic Micro-Jitter
-        try {
-            let cachedTimeSeed = "";
-            let cachedTimeOffset = 0;
-            const getTimingOffset = () => {
-                if (cachedTimeSeed !== fpState.seed) {
-                    cachedTimeSeed = fpState.seed;
-                    cachedTimeOffset = ((fnv1a(`${cachedTimeSeed}:time_j`) & 255) / 255) * 0.4;
-                }
-                return cachedTimeOffset;
-            };
-            let lastPerfNow = 0;
-
-            const perfProto = (typeof win.Performance !== "undefined" && win.Performance.prototype) ||
-                (win.performance && Object.getPrototypeOf(win.performance));
-            if (perfProto && typeof perfProto.now === "function") {
-                const origPerfNow = perfProto.now;
-                perfProto.now = cloak(function now() {
-                    const raw = origPerfNow.apply(this, arguments);
-                    if (fpState.disabled || typeof raw !== "number" || !Number.isFinite(raw)) return raw;
-                    const quantized = Math.floor(raw / 2) * 2 + getTimingOffset();
-                    if (quantized < lastPerfNow) return lastPerfNow;
-                    lastPerfNow = quantized;
-                    return quantized;
-                }, "now", 0);
-            }
-
-            if (typeof win.Event !== "undefined" && win.Event.prototype) {
-                const tsDesc = Object.getOwnPropertyDescriptor(win.Event.prototype, "timeStamp");
-                if (tsDesc && typeof tsDesc.get === "function") {
-                    const origTsGet = tsDesc.get;
-                    defineProtoGetter(win.Event.prototype, "timeStamp", function () {
-                        const raw = origTsGet.call(this);
-                        if (fpState.disabled || typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return raw;
-                        return Math.floor(raw / 2) * 2 + getTimingOffset();
-                    }, true);
-                }
-            }
-        } catch (_e) {}
+        // Timing precision is enforced natively by Gecko C++ privacy.reduceTimerPrecision (200us)
+        // without coarse 2ms JS wrappers that expose synthetic timer step signatures.
     }
 
     const ns = root.__uhFpSync || (root.__uhFpSync = {});

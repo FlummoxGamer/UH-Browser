@@ -375,8 +375,6 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 .put("concurrentFragments", meta.concurrentFragments)
                 .put("embedChapters", meta.embedChapters)
                 .apply {
-                    if (meta.clipStartSec != null) put("clipStartSec", meta.clipStartSec)
-                    if (meta.clipEndSec != null) put("clipEndSec", meta.clipEndSec)
                     if (meta.chapters.isNotEmpty()) {
                         put(
                             "chapters",
@@ -464,8 +462,6 @@ internal object UhMediaProbeCacheAndCheckpoints {
                 concurrentFragments = root.optInt("concurrentFragments", 4).coerceIn(1, 8),
                 chapters = chapters,
                 embedChapters = root.optBoolean("embedChapters", true),
-                clipStartSec = if (root.has("clipStartSec")) root.optLong("clipStartSec", 0L).coerceAtLeast(0L) else null,
-                clipEndSec = if (root.has("clipEndSec")) root.optLong("clipEndSec", 0L).coerceAtLeast(0L) else null,
             )
         }.getOrNull()
     }

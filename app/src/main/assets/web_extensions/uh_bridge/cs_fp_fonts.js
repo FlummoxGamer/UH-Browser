@@ -153,70 +153,8 @@
             }
         } catch (_e) {}
 
-        // Channels 2 & 3) offsetWidth, offsetHeight, getBoundingClientRect, and getClientRects
-        // run natively in Gecko C++ with layout.css.font-visibility.* = 1 + C++ FPP
-        // (zero JS wrapper allocation overhead on interactive widgets, full font isolation kept).
-
-        // Channel 4) CanvasRenderingContext2D.prototype.measureText
-        try {
-            if (typeof win.CanvasRenderingContext2D !== "undefined" && win.CanvasRenderingContext2D.prototype &&
-                typeof win.CanvasRenderingContext2D.prototype.measureText === "function") {
-                const origMeasureText = win.CanvasRenderingContext2D.prototype.measureText;
-                win.CanvasRenderingContext2D.prototype.measureText = cloak(function measureText(text) {
-                    if (fpState.disabled) return origMeasureText.apply(this, arguments);
-                    let rawFont = "";
-                    let replaced = false;
-                    try {
-                        rawFont = String(this.font || "");
-                        const m = rawFont.match(/^(.+?\b\d+(?:\.\d+)?(?:px|pt|em|rem|%|ex|ch)\s+)(.+)$/i);
-                        if (m) {
-                            const safeFam = sanitizeFontFamilyList(m[2]);
-                            if (safeFam) {
-                                this.font = m[1] + safeFam;
-                                replaced = true;
-                            }
-                        }
-                    } catch (_e) {}
-                    let metrics;
-                    try {
-                        metrics = origMeasureText.apply(this, arguments);
-                    } finally {
-                        if (replaced) {
-                            try { this.font = rawFont; } catch (_e) {}
-                        }
-                    }
-                    try {
-                        if (metrics && typeof metrics.width === "number" && metrics.width > 0) {
-                            const key = String(text || "").slice(0, 24);
-                            const delta = (((fnv1a(`${fpState.seed}:mt:${key}`) & 511) / 511) - 0.5) * 0.0004;
-                            const farbledW = metrics.width + delta;
-                            Object.defineProperty(metrics, "width", {
-                                get: cloak(() => farbledW, "get width", 0),
-                                enumerable: true,
-                                configurable: true
-                            });
-                        }
-                    } catch (_e) {}
-                    return metrics;
-                }, "measureText", 1);
-            }
-        } catch (_e) {}
-
-        // Channel 5) SVGTextContentElement.prototype.getComputedTextLength
-        try {
-            if (typeof win.SVGTextContentElement !== "undefined" && win.SVGTextContentElement.prototype &&
-                typeof win.SVGTextContentElement.prototype.getComputedTextLength === "function") {
-                const origSvgLen = win.SVGTextContentElement.prototype.getComputedTextLength;
-                win.SVGTextContentElement.prototype.getComputedTextLength = cloak(function getComputedTextLength() {
-                    const len = origSvgLen.apply(this, arguments);
-                    if (!fpState.disabled && typeof len === "number" && len > 0) {
-                        const j = (((fnv1a(`${fpState.seed}:svg:${(this.textContent || "").slice(0, 24)}`) & 511) / 511) - 0.5) * 0.0005;
-                        return len + j;
-                    }
-                    return len;
-                }, "getComputedTextLength", 0);
-            }
-        } catch (_e) {}
+        // Channels 2, 3, 4 & 5 run natively in Gecko C++ with layout.css.font-visibility.* = 1 + C++ FPP
+        // to avoid mutating TextMetrics or layout getters detectable by anti-bot scripts.
     }
 
     const ns = root.__uhFpSync || (root.__uhFpSync = {});

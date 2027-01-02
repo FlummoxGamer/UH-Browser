@@ -75,11 +75,13 @@
 -keep class com.arthenica.ffmpegkit.** { *; }
 -dontwarn com.arthenica.ffmpegkit.**
 
-# Local Python-backed media extractor bindings (yt-dlp-android 2.0.2)
+# Local Python-backed media extractor bindings (yt-dlp-android 2.0.2) & Native QuickJS runtime
 -keep class dev.ffmpegkit_maintained.ytdlp.** { *; }
 -dontwarn dev.ffmpegkit_maintained.ytdlp.**
 -keep class com.chaquo.python.** { *; }
 -dontwarn com.chaquo.python.**
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**
 -keep class app.harvester.companion.core.downloads.UhAndroidJsRuntimeBridge { *; }
 
 # NewPipeExtractor & Rhino JS interpreter

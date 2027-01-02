@@ -84,6 +84,9 @@ internal object UhMediaDownloaderSessionStore {
     private var activeScanJob: Job? = null
 
     @Volatile
+    private var activeScanId: String = ""
+
+    @Volatile
     private var prescanJob: Job? = null
 
     @Volatile
@@ -218,11 +221,12 @@ internal object UhMediaDownloaderSessionStore {
         val appCtx = context.applicationContext
         prescanJob?.cancel()
         activeScanJob?.cancel()
+        val scanCardId = UUID.randomUUID().toString()
+        activeScanId = scanCardId
         _isScanning.value = true
         _scanningUrl.value = cleanUrl
 
         activeScanJob = probeScope.launch {
-            val scanCardId = UUID.randomUUID().toString()
             try {
                 val card = UhMediaLinkProbeRunner.executeProbe(
                     context = appCtx,
@@ -258,8 +262,10 @@ internal object UhMediaDownloaderSessionStore {
                     recordRecent = false,
                 )
             } finally {
-                _isScanning.value = false
-                _scanningUrl.value = ""
+                if (activeScanId == scanCardId) {
+                    _isScanning.value = false
+                    _scanningUrl.value = ""
+                }
             }
         }
     }
@@ -301,6 +307,7 @@ internal object UhMediaDownloaderSessionStore {
     }
 
     fun clearActiveCard() {
+        activeScanId = ""
         activeScanJob?.cancel()
         _isScanning.value = false
         _scanningUrl.value = ""
@@ -308,6 +315,7 @@ internal object UhMediaDownloaderSessionStore {
     }
 
     fun clearAll() {
+        activeScanId = ""
         activeScanJob?.cancel()
         _isScanning.value = false
         _scanningUrl.value = ""

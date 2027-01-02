@@ -93,12 +93,13 @@ internal object UhGeckoEngineSettings {
         val shieldOff = !isPrivate && ShieldLevel.fromCode(
             SettingsPrefs.getInt(app, SettingsPrefs.K_PG_SHIELD_LEVEL, ShieldLevel.AGGRESSIVE.code)
         ) == ShieldLevel.OFF
-        val httpExc = !isPrivate && url.isNotBlank() && UhShieldEngine.isHttpException(url)
+        val httpExc = url.isNotBlank() && UhShieldEngine.isHttpException(url)
         val baseClearUrls = SettingsPrefs.getBool(app, SettingsPrefs.K_PG_CLEAR_URLS, true)
         val nativeFpp = SettingsPrefs.isAntiFingerprintEnabled(app)
         val targetFingerprint = if (isPrivate) nativeFpp else (nativeFpp && !paused && !shieldOff)
         val targetQueryStrip = if (isPrivate) true else (baseClearUrls && !paused && !shieldOff)
         val targetHttpsMode = when {
+            isPrivate && httpExc -> Engine.HttpsOnlyMode.DISABLED
             isPrivate -> Engine.HttpsOnlyMode.ENABLED
             httpExc || paused -> Engine.HttpsOnlyMode.ENABLED_PRIVATE_ONLY
             else -> buildHttpsOnlyMode(app)
@@ -171,7 +172,7 @@ internal object UhGeckoEngineSettings {
                 val shieldOffActive = !activeTabIsPrivate && ShieldLevel.fromCode(
                     SettingsPrefs.getInt(app, SettingsPrefs.K_PG_SHIELD_LEVEL, ShieldLevel.AGGRESSIVE.code)
                 ) == ShieldLevel.OFF
-                val httpExcActive = !activeTabIsPrivate && activeTabUrl.isNotBlank() && UhShieldEngine.isHttpException(activeTabUrl)
+                val httpExcActive = activeTabUrl.isNotBlank() && UhShieldEngine.isHttpException(activeTabUrl)
 
                 s.trackingProtectionPolicy = when {
                     activeTabIsPrivate -> buildStrictPrivateTrackingPolicy()
@@ -184,6 +185,7 @@ internal object UhGeckoEngineSettings {
                 }
                 s.safeBrowsingPolicy = buildSafeBrowsingPolicy(app)
                 s.httpsOnlyMode = when {
+                    activeTabIsPrivate && httpExcActive -> Engine.HttpsOnlyMode.DISABLED
                     activeTabIsPrivate -> Engine.HttpsOnlyMode.ENABLED
                     httpExcActive || pausedActive -> Engine.HttpsOnlyMode.ENABLED_PRIVATE_ONLY
                     else -> buildHttpsOnlyMode(app)

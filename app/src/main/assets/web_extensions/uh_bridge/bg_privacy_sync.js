@@ -61,6 +61,17 @@
         }
         if (typeof cfg.backgroundPlay === "boolean") shieldState.backgroundPlay = cfg.backgroundPlay;
         if (typeof cfg.deepSniffer === "boolean") shieldState.deepSniffer = cfg.deepSniffer;
+        if (typeof cfg.snifferRulesJson === "string" && cfg.snifferRulesJson) {
+            try {
+                const parsedRules = JSON.parse(cfg.snifferRulesJson);
+                if (parsedRules && typeof parsedRules === "object") {
+                    shieldState.snifferRules = parsedRules;
+                    if (typeof B.applySnifferRules === "function") {
+                        B.applySnifferRules(parsedRules);
+                    }
+                }
+            } catch (_e) {}
+        }
         if (typeof cfg.disableBackdropFilter === "boolean") {
             shieldState.disableBackdropFilter = cfg.disableBackdropFilter;
         }

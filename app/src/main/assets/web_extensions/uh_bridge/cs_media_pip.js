@@ -3,8 +3,10 @@
 // Tracking, Site-Aware Fullscreen, Web Audio Boost & Non-Destructive Safe PiP
 // -----------------------------------------------------------------------------
 (function (C) {
-    const api = C.api;
+    const api = C.api || (typeof browser !== "undefined" ? browser : chrome);
     const initialPageHref = String(window.location.href || "").split("#")[0];
+    const frameInstanceId = "f_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
+    const isTopWin = (window === window.top);
     let lastReportedHref = initialPageHref;
 
     let activeMediaEl = null;
@@ -64,12 +66,35 @@
         return String(raw || "").trim().toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
     }
 
+    const attachedMediaEvents = new WeakSet();
+
     function findChildIframeBySource(win) {
         if (!win) return null;
         try {
             const frames = document.querySelectorAll("iframe");
             for (let i = 0; i < frames.length; i++) {
                 if (frames[i] && frames[i].contentWindow === win) return frames[i];
+            }
+            const queue = document.documentElement ? [document.documentElement] : [];
+            let visited = 0;
+            while (queue.length > 0 && visited < 400) {
+                const node = queue.shift();
+                visited++;
+                if (!node) continue;
+                if (node.shadowRoot) {
+                    const sFrames = node.shadowRoot.querySelectorAll("iframe");
+                    for (let j = 0; j < sFrames.length; j++) {
+                        if (sFrames[j] && sFrames[j].contentWindow === win) return sFrames[j];
+                    }
+                    const sKids = node.shadowRoot.children;
+                    if (sKids) {
+                        for (let k = 0; k < sKids.length && queue.length < 400; k++) queue.push(sKids[k]);
+                    }
+                }
+                const kids = node.children;
+                if (kids) {
+                    for (let k = 0; k < kids.length && queue.length < 400; k++) queue.push(kids[k]);
+                }
             }
         } catch (_e) {}
         return null;
@@ -127,7 +152,8 @@
             }
             // Cross-origin ancestor fallback via cached top-normalized iframe bounds
             const now = Date.now();
-            if (!cachedTopFrameBox || (now - lastAskedTopBoxAt) > 1500) {
+            const askCooldown = cachedTopFrameBox ? 1500 : 250;
+            if (!cachedTopFrameBox || (now - lastAskedTopBoxAt) > askCooldown) {
                 lastAskedTopBoxAt = now;
                 try { window.parent.postMessage({ __uhAskTopBox: true }, "*"); } catch (_e) {}
             }
@@ -246,13 +272,53 @@
 
     function collectMediaElementsFast(tagName) {
         const out = [];
+        const seen = new Set();
+        const pushEl = (el) => {
+            if (!el || seen.has(el) || out.length >= 24) return;
+            seen.add(el);
+            out.push(el);
+        };
         try {
             const direct = document.querySelectorAll(tagName);
             for (let i = 0; i < direct.length && out.length < 24; i++) {
-                out.push(direct[i]);
+                pushEl(direct[i]);
+            }
+            const queue = document.documentElement ? [document.documentElement] : [];
+            let visited = 0;
+            while (queue.length > 0 && visited < 350 && out.length < 24) {
+                const node = queue.shift();
+                visited++;
+                if (!node) continue;
+                if (node.shadowRoot) {
+                    const nested = node.shadowRoot.querySelectorAll(tagName);
+                    for (let j = 0; j < nested.length && out.length < 24; j++) {
+                        pushEl(nested[j]);
+                    }
+                    const sKids = node.shadowRoot.children;
+                    if (sKids) {
+                        for (let k = 0; k < sKids.length && queue.length < 350; k++) queue.push(sKids[k]);
+                    }
+                }
+                const kids = node.children;
+                if (kids) {
+                    for (let k = 0; k < kids.length && queue.length < 350; k++) queue.push(kids[k]);
+                }
             }
         } catch (_e) {}
         return out;
+    }
+
+    function isLocallyVisibleVideoInFrame(el) {
+        if (!el || el.tagName !== "VIDEO" || !el.isConnected) return false;
+        try {
+            const r = el.getBoundingClientRect();
+            if (!r || r.width < 80 || r.height < 48) return false;
+            const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+            const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+            return r.right > 8 && r.left < vw - 8 && r.bottom > 8 && r.top < vh - 8;
+        } catch (_e) {
+            return false;
+        }
     }
 
     function findPrimaryMediaElement() {
@@ -1135,6 +1201,8 @@
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             active: false,
+            frameToken: frameInstanceId,
+            isTopFrame: isTopWin,
             pageUrl: window.location.href
         }).catch(() => {});
     }
@@ -1177,6 +1245,7 @@
             return;
         }
         ensureMediaAliveTimer();
+        bindDirectMediaEvents(el);
         const isVideo = el.tagName === "VIDEO";
         if (isVideo && audioOnlyMode) {
             applyAudioOnlyMode(el, true);
@@ -1187,12 +1256,15 @@
         const rate = isFinite(el.playbackRate) && el.playbackRate > 0 ? el.playbackRate : 1;
         const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
         const vRect = isVideo ? readNormalizedVideoRect(el) : null;
+        const localVisible = isVideo ? isLocallyVisibleVideoInFrame(el) : false;
         const videoReady = Boolean(
             isVideo &&
             el.isConnected &&
             !el.error &&
-            ((el.videoWidth || 0) > 0 || el.readyState >= 1 || !el.paused) &&
-            (vRect !== null || isFs || pipActive)
+            ((el.videoWidth || 0) > 0 || el.readyState >= 1 || !el.paused || localVisible || isFs || pipActive)
+        );
+        const videoInViewport = Boolean(
+            !isVideo || vRect !== null || isFs || pipActive || (!isTopWin && localVisible)
         );
         const isPlaying = !el.paused && !el.ended;
         const isBuffering = Boolean(!el.ended && !el.paused && el.readyState < 3 && !el.error);
@@ -1204,6 +1276,8 @@
         api.runtime.sendMessage({
             type: "UH_MEDIA_STATE",
             active: true,
+            frameToken: frameInstanceId,
+            isTopFrame: isTopWin,
             title: meta.title,
             artist: meta.artist,
             artworkUrl: meta.artworkUrl,
@@ -1223,6 +1297,7 @@
             audioBoostSupported: isWebAudioBoostSafe(el),
             hasVideo: isVideo,
             videoReady: videoReady,
+            videoInViewport: videoInViewport,
             playerControlsVisible: detectPlayerControlsVisible(el),
             isDocumentFullscreen: isFs,
             videoRect: vRect,
@@ -1269,64 +1344,83 @@
         }
     }
 
-    ["play", "playing", "pause", "ended", "emptied", "abort", "loadedmetadata", "loadeddata", "canplay", "durationchange", "seeked", "ratechange", "volumechange"].forEach((evt) => {
+    const MEDIA_EVENTS_LIST = ["play", "playing", "pause", "ended", "emptied", "abort", "loadedmetadata", "loadeddata", "canplay", "durationchange", "seeked", "ratechange", "volumechange"];
+
+    function onMediaElementEvent(evt, t) {
+        if (!t || (t.tagName !== "VIDEO" && t.tagName !== "AUDIO")) return;
+        if (evt === "emptied" || evt === "abort") {
+            if (t === activeMediaEl && isElementEffectivelyClosed(t)) {
+                activeMediaEl = null;
+                emitInactiveMediaState();
+            }
+            return;
+        }
+        activeMediaEl = t;
+        bindDirectMediaEvents(t);
+        if (evt === "play" || evt === "playing") {
+            if (!t.error) startedMediaSet.add(t);
+            audioOnlyUserPaused = false;
+            lastInteractedAtMs = Date.now();
+            resumeAudioBoostContextIfSuspended(t);
+            if (evt === "playing") {
+                scanPerformanceMediaStreams(false);
+            }
+            if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
+                rebindPipVideo(t);
+            }
+        } else if (evt === "pause" && audioOnlyMode && !t.ended) {
+            const now = Date.now();
+            const userTriggeredPause = !document.hidden ||
+                (now - userOrBridgePausedAtMs) < 1500 ||
+                (now - lastPlayControlTapAtMs) < 1500;
+            if (userTriggeredPause) {
+                audioOnlyUserPaused = true;
+            } else if (!audioOnlyUserPaused && (now - audioOnlyBgResumeAtMs) > 450) {
+                audioOnlyBgResumeAtMs = now;
+                setTimeout(() => {
+                    if (audioOnlyMode && !audioOnlyUserPaused && document.hidden && t.isConnected && t.paused && !t.ended) {
+                        t.play().catch(() => {});
+                    }
+                }, 60);
+            }
+        } else if (evt === "ended") {
+            if (audioOnlyMode) {
+                audioOnlyUserPaused = false;
+            }
+        } else if (evt === "loadedmetadata") {
+            if (t.tagName === "VIDEO" && currentAspectMode !== "fit") {
+                applyAspectMode(t, currentAspectMode);
+            }
+            scanPerformanceMediaStreams(false);
+            if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
+                rebindPipVideo(t);
+            }
+        }
+        syncMediaProgressTimer();
+        // Push play/pause state immediately for zero-lag notification sync.
+        if (evt === "play" || evt === "playing" || evt === "pause" || evt === "ended") {
+            reportMediaStateNow();
+        } else if (startedMediaSet.has(t) || t.tagName === "VIDEO") {
+            scheduleMediaReport(60);
+        }
+    }
+
+    function bindDirectMediaEvents(el) {
+        if (!el || attachedMediaEvents.has(el)) return;
+        attachedMediaEvents.add(el);
+        for (let i = 0; i < MEDIA_EVENTS_LIST.length; i++) {
+            const evtName = MEDIA_EVENTS_LIST[i];
+            try {
+                el.addEventListener(evtName, () => onMediaElementEvent(evtName, el), { passive: true });
+            } catch (_e) {}
+        }
+    }
+
+    MEDIA_EVENTS_LIST.forEach((evt) => {
         document.addEventListener(evt, (e) => {
             const t = e && e.target;
             if (t && (t.tagName === "VIDEO" || t.tagName === "AUDIO")) {
-                if (evt === "emptied" || evt === "abort") {
-                    if (t === activeMediaEl && isElementEffectivelyClosed(t)) {
-                        activeMediaEl = null;
-                        emitInactiveMediaState();
-                    }
-                    return;
-                }
-                activeMediaEl = t;
-                if (evt === "play" || evt === "playing") {
-                    if (!t.error) startedMediaSet.add(t);
-                    audioOnlyUserPaused = false;
-                    lastInteractedAtMs = Date.now();
-                    resumeAudioBoostContextIfSuspended(t);
-                    if (evt === "playing") {
-                        scanPerformanceMediaStreams(false);
-                    }
-                    if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
-                        rebindPipVideo(t);
-                    }
-                } else if (evt === "pause" && audioOnlyMode && !t.ended) {
-                    const now = Date.now();
-                    const userTriggeredPause = !document.hidden ||
-                        (now - userOrBridgePausedAtMs) < 1500 ||
-                        (now - lastPlayControlTapAtMs) < 1500;
-                    if (userTriggeredPause) {
-                        audioOnlyUserPaused = true;
-                    } else if (!audioOnlyUserPaused && (now - audioOnlyBgResumeAtMs) > 450) {
-                        audioOnlyBgResumeAtMs = now;
-                        setTimeout(() => {
-                            if (audioOnlyMode && !audioOnlyUserPaused && document.hidden && t.isConnected && t.paused && !t.ended) {
-                                t.play().catch(() => {});
-                            }
-                        }, 60);
-                    }
-                } else if (evt === "ended") {
-                    if (audioOnlyMode) {
-                        audioOnlyUserPaused = false;
-                    }
-                } else if (evt === "loadedmetadata") {
-                    if (t.tagName === "VIDEO" && currentAspectMode !== "fit") {
-                        applyAspectMode(t, currentAspectMode);
-                    }
-                    scanPerformanceMediaStreams(false);
-                    if (pipActive && t.tagName === "VIDEO" && pipIsolatedVideo !== t) {
-                        rebindPipVideo(t);
-                    }
-                }
-                syncMediaProgressTimer();
-                // Push play/pause state immediately for zero-lag notification sync.
-                if (evt === "play" || evt === "playing" || evt === "pause" || evt === "ended") {
-                    reportMediaStateNow();
-                } else if (startedMediaSet.has(t) || t.tagName === "VIDEO") {
-                    scheduleMediaReport(60);
-                }
+                onMediaElementEvent(evt, t);
             }
         }, true);
     });
@@ -1357,15 +1451,25 @@
         if (target.tagName === "VIDEO") return target;
         let cur = target;
         let hops = 0;
-        while (cur && cur !== document.body && cur !== document.documentElement && hops < 6) {
+        while (cur && cur !== document.body && cur !== document.documentElement && hops < 8) {
             hops++;
             try {
                 if (cur.querySelector) {
                     const v = cur.querySelector("video");
                     if (v && v.isConnected) return v;
                 }
+                if (cur.shadowRoot && cur.shadowRoot.querySelector) {
+                    const sv = cur.shadowRoot.querySelector("video");
+                    if (sv && sv.isConnected) return sv;
+                }
             } catch (_e) {}
-            cur = cur.parentElement;
+            const parent = cur.parentElement;
+            if (parent) {
+                cur = parent;
+            } else {
+                const root = cur.getRootNode ? cur.getRootNode() : null;
+                cur = (root && root.host) ? root.host : null;
+            }
         }
         return null;
     }
@@ -2148,7 +2252,58 @@
         }
     }
 
+    function scanAndBindInitialMedia() {
+        const vids = collectMediaElementsFast("video");
+        for (let i = 0; i < vids.length; i++) bindDirectMediaEvents(vids[i]);
+        const auds = collectMediaElementsFast("audio");
+        for (let i = 0; i < auds.length; i++) bindDirectMediaEvents(auds[i]);
+        if (vids.length > 0 || auds.length > 0) {
+            scheduleMediaReport(50);
+        }
+    }
+
+    try {
+        scanAndBindInitialMedia();
+        setTimeout(() => {
+            scanAndBindInitialMedia();
+        }, 700);
+        if (typeof MutationObserver === "function" && (document.body || document.documentElement)) {
+            let domScanTimer = 0;
+            const hasPotentialMediaInNodes = (nodeList) => {
+                if (!nodeList || nodeList.length === 0) return false;
+                for (let i = 0; i < nodeList.length; i++) {
+                    const n = nodeList[i];
+                    if (!n || n.nodeType !== 1) continue;
+                    const t = n.tagName;
+                    if (t === "VIDEO" || t === "AUDIO" || t === "SOURCE" || t === "TRACK") return true;
+                    if (n.querySelector && (n.querySelector("video, audio") || n.shadowRoot)) return true;
+                }
+                return false;
+            };
+            const mediaDiscoveryObserver = new MutationObserver((mutations) => {
+                let needsScan = !activeMediaEl || !activeMediaEl.isConnected;
+                if (!needsScan && mutations) {
+                    for (let i = 0; i < mutations.length; i++) {
+                        if (hasPotentialMediaInNodes(mutations[i].addedNodes)) {
+                            needsScan = true;
+                            break;
+                        }
+                    }
+                }
+                if (!needsScan || domScanTimer) return;
+                domScanTimer = setTimeout(() => {
+                    domScanTimer = 0;
+                    scanAndBindInitialMedia();
+                }, 160);
+            });
+            mediaDiscoveryObserver.observe(document.body || document.documentElement, {
+                childList: true,
+                subtree: true
+            });
+        }
+    } catch (_e) {}
+
     C.handleMediaControlAction = handleMediaControlAction;
     C.setPipVideoIsolation = setPipVideoIsolation;
     C.applyWebSubtitleStyle = applyWebSubtitleStyle;
-})(globalThis.__uhCs);
+})(globalThis.__uhCs = globalThis.__uhCs || {});

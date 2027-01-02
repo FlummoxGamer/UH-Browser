@@ -17,13 +17,11 @@ internal data class LocalSubtitleArtifact(
     val langCode: String,
     val label: String,
     val srtFallbackFile: File? = null,
-    val isPreShifted: Boolean = false,
 )
 
 /**
- * Fetches subtitles from direct caption tracks, YouTube timedtext (`vtt`/`srv3`/`json3`),
- * or segmented HLS VTT playlists, converts everything into clean UTF-8 `.srt`,
- * and shifts/slices cues accurately when downloading a clipped time window.
+ * Fetches subtitles from direct caption tracks, timedtext (`vtt`/`srv3`/`json3`),
+ * or segmented HLS VTT playlists, validates cue integrity, and converts into clean UTF-8 `.srt`.
  */
 internal object UhSubtitleConverter {
 
@@ -33,90 +31,82 @@ internal object UhSubtitleConverter {
         defaultHeaders: Map<String, String>,
         client: OkHttpClient,
         isCancelledOrPaused: () -> Boolean,
-        clipStartSec: Long? = null,
-        clipEndSec: Long? = null,
     ): List<LocalSubtitleArtifact> {
         if (tracks.isEmpty()) return emptyList()
-        val hasClip = clipStartSec != null || clipEndSec != null
-        val clipTag = if (hasClip) "_c${clipStartSec ?: 0}_${clipEndSec ?: "end"}" else ""
         val out = ArrayList<LocalSubtitleArtifact>(tracks.size)
 
         tracks.forEachIndexed { idx, track ->
             if (isCancelledOrPaused()) throw CancellationException("Download stopped")
             if (track.url.isBlank()) return@forEachIndexed
 
-            val cachedSrt = File(workDir, "sub_${idx}${clipTag}.srt")
+            val urlHash = track.url.hashCode().toUInt().toString(16)
+            val cachedSrt = File(workDir, "sub_${idx}_$urlHash.srt")
             if (cachedSrt.isFile && cachedSrt.length() > 8L) {
-                out.add(
-                    LocalSubtitleArtifact(
-                        file = cachedSrt,
-                        langCode = track.langCode,
-                        label = track.label,
-                        srtFallbackFile = cachedSrt,
-                        isPreShifted = hasClip,
-                    ),
-                )
-                return@forEachIndexed
+                val cachedText = runCatching { cachedSrt.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+                if (cachedText.isNotBlank() && isValidReadableSrt(cachedText)) {
+                    out.add(
+                        LocalSubtitleArtifact(
+                            file = cachedSrt,
+                            langCode = track.langCode,
+                            label = track.label,
+                            srtFallbackFile = cachedSrt,
+                        ),
+                    )
+                    return@forEachIndexed
+                } else {
+                    runCatching { cachedSrt.delete() }
+                }
             }
 
-            val fullSrtFile = File(workDir, "sub_${idx}.srt")
             val rawExt = track.ext.lowercase(Locale.ROOT).ifBlank { "vtt" }.take(6)
-            val fullSrtText: String? = if (fullSrtFile.isFile && fullSrtFile.length() > 8L) {
-                runCatching { fullSrtFile.readText(Charsets.UTF_8) }.getOrNull()
+            val hdrs = if (track.httpHeaders.isNotEmpty()) track.httpHeaders else defaultHeaders
+            val rawText = fetchSubtitlePayloadText(
+                subUrl = track.url,
+                headers = hdrs,
+                client = client,
+                isCancelledOrPaused = isCancelledOrPaused,
+            )
+            val fullSrtText: String? = if (rawText.isNullOrBlank()) {
+                null
             } else {
-                val hdrs = if (track.httpHeaders.isNotEmpty()) track.httpHeaders else defaultHeaders
-                val rawText = fetchSubtitlePayloadText(
-                    subUrl = track.url,
-                    headers = hdrs,
-                    client = client,
-                    isCancelledOrPaused = isCancelledOrPaused,
-                )
-                if (rawText.isNullOrBlank()) {
-                    null
+                val converted = convertSubtitleTextToSrt(rawText, rawExt)
+                if (converted.isNotBlank() && isValidReadableSrt(converted)) {
+                    cachedSrt.writeText(converted, Charsets.UTF_8)
+                    converted
                 } else {
-                    val converted = convertSubtitleTextToSrt(rawText, rawExt)
-                    if (converted.isNotBlank()) {
-                        fullSrtFile.writeText(converted, Charsets.UTF_8)
-                        converted
+                    val rawFile = File(workDir, "sub_${idx}_raw.$rawExt")
+                    rawFile.writeText(rawText, Charsets.UTF_8)
+                    val convCmd = arrayOf(
+                        "-y", "-protocol_whitelist", "file",
+                        "-i", rawFile.absolutePath,
+                        "-c:s", "srt",
+                        cachedSrt.absolutePath,
+                    )
+                    val convSession = FFmpegKit.executeWithArguments(convCmd)
+                    runCatching { rawFile.delete() }
+                    val ffSrt = if (ReturnCode.isSuccess(convSession.returnCode) && cachedSrt.isFile && cachedSrt.length() > 8L) {
+                        runCatching { renumberSrtCues(cachedSrt.readText(Charsets.UTF_8)) }.getOrNull().orEmpty()
                     } else {
-                        val rawFile = File(workDir, "sub_${idx}_raw.$rawExt")
-                        rawFile.writeText(rawText, Charsets.UTF_8)
-                        val convCmd = arrayOf(
-                            "-y", "-protocol_whitelist", "file",
-                            "-i", rawFile.absolutePath,
-                            "-c:s", "srt",
-                            fullSrtFile.absolutePath,
-                        )
-                        val convSession = FFmpegKit.executeWithArguments(convCmd)
-                        runCatching { rawFile.delete() }
-                        if (ReturnCode.isSuccess(convSession.returnCode) && fullSrtFile.isFile && fullSrtFile.length() > 8L) {
-                            runCatching { fullSrtFile.readText(Charsets.UTF_8) }.getOrNull()
-                        } else {
-                            UHLog.w("download_warn", "Could not parse subtitle track '${track.label}' ($rawExt)")
-                            null
-                        }
+                        ""
+                    }
+                    if (ffSrt.isNotBlank() && isValidReadableSrt(ffSrt)) {
+                        cachedSrt.writeText(ffSrt, Charsets.UTF_8)
+                        ffSrt
+                    } else {
+                        runCatching { cachedSrt.delete() }
+                        UHLog.w("download_warn", "Skipped corrupt or unreadable subtitle track '${track.label}' ($rawExt)")
+                        null
                     }
                 }
             }
 
             if (fullSrtText.isNullOrBlank()) return@forEachIndexed
-            val finalSrt = if (hasClip) {
-                shiftAndClipSrt(fullSrtText, clipStartSec, clipEndSec)
-            } else {
-                fullSrtText
-            }
-            if (finalSrt.isBlank()) {
-                // Skip cue-less clipped track so FFmpeg never aborts on an empty SRT input.
-                return@forEachIndexed
-            }
-            cachedSrt.writeText(finalSrt, Charsets.UTF_8)
             out.add(
                 LocalSubtitleArtifact(
                     file = cachedSrt,
                     langCode = track.langCode,
                     label = track.label,
                     srtFallbackFile = cachedSrt,
-                    isPreShifted = hasClip,
                 ),
             )
         }
@@ -183,81 +173,173 @@ internal object UhSubtitleConverter {
                 }.build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string().orEmpty()
-                    if (body.length < 8) null else body
+                    val cType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    if (cType.contains("text/html") || cType.startsWith("video/") ||
+                        cType.startsWith("audio/") || cType.startsWith("image/")
+                    ) {
+                        return@use null
+                    }
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    decodeSafeSubtitleBytes(bytes, cType)
                 }
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             if (!res.isNullOrBlank()) return res
         }
         return null
     }
 
-    // --- Section: FormatConversionAndClipShifting ---
+    private fun decodeSafeSubtitleBytes(bytes: ByteArray, contentType: String): String? {
+        if (bytes.size < 8 || bytes.size > 16 * 1024 * 1024) return null
+        val text = when {
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            else -> {
+                // Check for binary NUL bytes before decoding as UTF-8
+                val sampleLen = bytes.size.coerceAtMost(2048)
+                var nulCount = 0
+                for (i in 0 until sampleLen) {
+                    if (bytes[i] == 0.toByte()) nulCount++
+                }
+                if (nulCount > 4) return null
+                val utf8 = String(bytes, Charsets.UTF_8)
+                val replacementCount = utf8.count { it == '\uFFFD' }
+                if (replacementCount > (utf8.length / 25).coerceAtLeast(3) && contentType.contains("iso-8859-1")) {
+                    String(bytes, Charsets.ISO_8859_1)
+                } else if (replacementCount > (utf8.length / 10).coerceAtLeast(6)) {
+                    return null
+                } else {
+                    utf8
+                }
+            }
+        }
+        return if (isHtmlErrorOrCorruptText(text)) null else text
+    }
+
+    internal fun isHtmlErrorOrCorruptText(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length < 6) return true
+        val head = trimmed.take(512).lowercase(Locale.ROOT)
+        if (head.startsWith("<!doctype html") ||
+            head.startsWith("<html") ||
+            head.contains("<head>") ||
+            head.contains("<script") ||
+            (head.startsWith("{") && !head.contains("\"events\"") && (head.contains("\"error\"") || head.contains("\"message\"")))
+        ) {
+            return true
+        }
+        val sample = trimmed.take(4096)
+        var controlCount = 0
+        for (ch in sample) {
+            val code = ch.code
+            if (code < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') {
+                controlCount++
+            }
+        }
+        return controlCount > (sample.length / 50).coerceAtLeast(2)
+    }
+
+    internal fun isValidReadableSrt(srt: String): Boolean {
+        if (srt.isBlank() || isHtmlErrorOrCorruptText(srt)) return false
+        val tsRegex = Regex("""^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(?:[^\S\n].*)?$""")
+        val lines = srt.replace("\r\n", "\n").split('\n')
+        var validCueCount = 0
+        var unreadableCueCount = 0
+        var i = 0
+        while (i < lines.size) {
+            val m = tsRegex.matchEntire(lines[i].trim())
+            if (m != null) {
+                val startMs = parseClockOrSecondsToMs(m.groupValues[1]) ?: -1L
+                val endMs = parseClockOrSecondsToMs(m.groupValues[2]) ?: -1L
+                i++
+                val body = StringBuilder()
+                while (i < lines.size && lines[i].trim().isNotEmpty()) {
+                    body.append(lines[i].trim()).append(' ')
+                    i++
+                }
+                val cueText = body.toString().trim()
+                if (startMs >= 0L && endMs > startMs && cueText.isNotEmpty()) {
+                    if (isCueTextReadable(cueText)) validCueCount++ else unreadableCueCount++
+                }
+            }
+            i++
+        }
+        return validCueCount >= 1 && validCueCount >= unreadableCueCount
+    }
+
+    private fun isCueTextReadable(text: String): Boolean {
+        var readable = 0
+        var bad = 0
+        var asciiAlnumCount = 0
+        var nonAsciiLetterCount = 0
+        for (ch in text) {
+            when {
+                ch == '\uFFFD' || (ch.code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') -> bad++
+                Character.isLetterOrDigit(ch) || ch.isWhitespace() ||
+                    ch in ".,!?;:'\"-()[]/%&+*#@~…—–♪♫<>=" -> {
+                    readable++
+                    if (ch.code in 0x30..0x39 || ch.code in 0x41..0x5A || ch.code in 0x61..0x7A) {
+                        asciiAlnumCount++
+                    } else if (Character.isLetter(ch) && ch.code >= 0x80) {
+                        nonAsciiLetterCount++
+                    }
+                }
+                Character.getType(ch) == Character.OTHER_SYMBOL.toInt() -> readable++
+                else -> bad++
+            }
+        }
+        val total = readable + bad
+        if (total <= 0 || bad * 10 > total * 3 || readable < 1) return false
+
+        // Reject encoded/obfuscated Base64, Hex, or cipher blobs (e.g., "9fA3kLmQ8zP2xR7v..."),
+        // while keeping CJK / Japanese / Korean / Thai / Arabic / Cyrillic Unicode subtitles safe.
+        if (nonAsciiLetterCount == 0 && asciiAlnumCount >= 24) {
+            val tokens = text.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            if (tokens.isNotEmpty()) {
+                val suspiciousLongToken = tokens.any { tok ->
+                    !tok.startsWith("http", ignoreCase = true) &&
+                        tok.length >= 28 &&
+                        tok.all { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '_' || it == '-' } &&
+                        tok.any { it.isDigit() } &&
+                        tok.any { it.isLetter() }
+                }
+                if (suspiciousLongToken) return false
+            }
+        }
+        return true
+    }
+
+    // --- Section: FormatConversion ---
 
     internal fun convertSubtitleTextToSrt(rawText: String, rawExt: String): String {
+        if (isHtmlErrorOrCorruptText(rawText)) return ""
         val clean = rawText.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').trim()
         if (clean.length < 6) return ""
         val extLower = rawExt.lowercase(Locale.ROOT)
         if (clean.startsWith("{") && (extLower == "json3" || clean.contains("\"events\""))) {
             val jsonOut = convertJson3ToSrt(clean)
-            if (jsonOut.isNotBlank()) return jsonOut
+            if (jsonOut.isNotBlank() && isValidReadableSrt(jsonOut)) return jsonOut
         }
         if (extLower == "ass" || extLower == "ssa" || clean.contains("[Events]", ignoreCase = true)) {
             val assOut = convertAssDialogueToSrt(clean)
-            if (assOut.isNotBlank()) return assOut
+            if (assOut.isNotBlank() && isValidReadableSrt(assOut)) return assOut
         }
         if (extLower == "srt" && !clean.startsWith("WEBVTT", true) && !clean.startsWith("<")) {
-            return renumberSrtCues(clean)
+            val srtOut = renumberSrtCues(clean)
+            return if (isValidReadableSrt(srtOut)) srtOut else ""
         }
         if (clean.startsWith("WEBVTT", true) || extLower == "vtt" || extLower == "sbv" || clean.contains("-->")) {
             val vttOut = convertWebVttToSrt(clean)
-            if (vttOut.isNotBlank()) return vttOut
+            if (vttOut.isNotBlank() && isValidReadableSrt(vttOut)) return vttOut
         }
         if (clean.startsWith("<") || extLower in setOf("srv1", "srv2", "srv3", "ttml", "dfxp", "xml")) {
             val xmlOut = convertXmlTimedTextToSrt(clean)
-            if (xmlOut.isNotBlank()) return xmlOut
+            if (xmlOut.isNotBlank() && isValidReadableSrt(xmlOut)) return xmlOut
         }
         return ""
-    }
-
-    internal fun shiftAndClipSrt(
-        rawSrt: String,
-        clipStartSec: Long?,
-        clipEndSec: Long?,
-    ): String {
-        val winStartMs = (clipStartSec ?: 0L).coerceAtLeast(0L) * 1000L
-        val winEndMs = clipEndSec?.takeIf { it > 0L }?.times(1000L)
-        if (winEndMs != null && winEndMs <= winStartMs) return ""
-
-        val tsRegex = Regex("""^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(?:[^\S\n].*)?$""")
-        val lines = rawSrt.replace("\r\n", "\n").split('\n')
-        val outCues = ArrayList<Pair<String, String>>()
-        var i = 0
-        while (i < lines.size) {
-            val m = tsRegex.matchEntire(lines[i].trim())
-            if (m != null) {
-                val startMs = parseClockOrSecondsToMs(m.groupValues[1]) ?: 0L
-                val endMs = parseClockOrSecondsToMs(m.groupValues[2]) ?: (startMs + 2000L)
-                i++
-                val body = ArrayList<String>()
-                while (i < lines.size && lines[i].trim().isNotEmpty()) {
-                    val t = lines[i].trim()
-                    if (t.isNotBlank()) body.add(t)
-                    i++
-                }
-                val textBody = body.joinToString("\n").trim()
-                if (textBody.isNotBlank() && endMs > winStartMs && (winEndMs == null || startMs < winEndMs)) {
-                    val adjStart = (startMs - winStartMs).coerceAtLeast(0L)
-                    val adjEnd = (winEndMs?.let { minOf(endMs, it) } ?: endMs) - winStartMs
-                    if (adjEnd > adjStart + 50L) {
-                        outCues.add("${formatMsToSrtTimestamp(adjStart)} --> ${formatMsToSrtTimestamp(adjEnd)}" to textBody)
-                    }
-                }
-            }
-            i++
-        }
-        if (outCues.isEmpty()) return ""
-        return outCues.mapIndexed { idx, (time, text) -> "${idx + 1}\n$time\n$text" }.joinToString("\n\n") + "\n"
     }
 
     private fun convertJson3ToSrt(jsonText: String): String {
@@ -401,6 +483,7 @@ internal object UhSubtitleConverter {
         val tsRegex = Regex("""^((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3})(?:[^\S\n].*)?$""")
         val lines = rawSrt.split('\n')
         val cues = ArrayList<Pair<String, String>>()
+        val seenCues = HashSet<String>()
         var i = 0
         while (i < lines.size) {
             val m = tsRegex.matchEntire(lines[i].trim())
@@ -415,11 +498,16 @@ internal object UhSubtitleConverter {
                     i++
                 }
                 val textBody = body.joinToString("\n").trim()
-                if (textBody.isNotBlank()) cues.add("$startTs --> $endTs" to textBody)
+                if (textBody.isNotBlank()) {
+                    val timeSpan = "$startTs --> $endTs"
+                    if (seenCues.add("$timeSpan|$textBody")) {
+                        cues.add(timeSpan to textBody)
+                    }
+                }
             }
             i++
         }
-        if (cues.isEmpty()) return rawSrt
+        if (cues.isEmpty()) return ""
         return cues.mapIndexed { idx, (time, text) -> "${idx + 1}\n$time\n$text" }.joinToString("\n\n") + "\n"
     }
 
