@@ -1,0 +1,73 @@
+{
+  "versionCode": 294,
+  "versionName": "3.1.23",
+  "apkUrlArm64": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-browser-3.1.23-arm64-v8a.apk",
+  "apkUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-browser-3.1.23-arm64-v8a.apk",
+  "sha256": "d05c579abb97709b92174bde4504bfc7fd302c2348f2702d5453e915d600352e",
+  "apkSizeBytes": 166300034,
+  "changelog": "### Reliable Downloads, Clean Subtitles, Search Stability & Smarter Recovery\n- **Smoother Progressive Downloads**: Selecting a video quality, audio language, subtitle track, or custom file name now stays locked in while the **Alpha** engine finishes loading higher-quality options, and rapid link scans won't clear an active search by mistake.\n- **Better Subtitle Filtering & Distinct Tracks**: **Alpha** and **Beta** keep separate same-language subtitle tracks (like Dialogue vs Signs & Songs) intact instead of merging them, and encoded or unreadable subtitle streams are automatically skipped while saving and embedding subtitles safely.\n- **Steadier Search & Safer Private Error Recovery**: Strengthened protection against post-load blank screens on search result pages, prioritized **Go Back to Safety** on security warnings, and kept temporary HTTP fallback exceptions strictly in memory for Private tabs.\n- **Responsive Video Toolbar on Embedded Players**: Embedded sites detect newly mounted and layered video players right away and keep the toolbar attached to the video you tapped instead of jumping to tiny background previews.",
+  "builtAt": "2027-01-02T14:32:08Z",
+  "apkUrlArm32": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-browser-3.1.23-armeabi-v7a.apk",
+  "sha256Arm32": "a71378d22046441c76e80757af861bcbe373734cb5fd0ee9130bb842eb589271",
+  "apkSizeBytesArm32": 150008909,
+  "deltaPatchArm64": {
+    "fromVersionCode": 292,
+    "fromSha256": "4341a5640ad62dda60689dc347ff1af0f87069f8d2de320b4a53baec124b8346",
+    "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b292-arm64-v8a.uhp1",
+    "patchSizeBytes": 22147345,
+    "patchSha256": "990eb3a24d855b1df030f89f453b642c15a8a44cb1cd3348d1d25e35bd5c24f4"
+  },
+  "deltaPatchArm32": {
+    "fromVersionCode": 292,
+    "fromSha256": "46ff199da2745c5b1b9085ff6787925377b2e24f515c407506cb34b75784c63e",
+    "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b292-armeabi-v7a.uhp1",
+    "patchSizeBytes": 22123147,
+    "patchSha256": "1b9d892c75a7f63746ef0edb3d6b300711ca3e51fd43e22e4b2cf8b05e57ae97"
+  },
+  "deltaPatchesArm64": [
+    {
+      "fromVersionCode": 292,
+      "fromSha256": "4341a5640ad62dda60689dc347ff1af0f87069f8d2de320b4a53baec124b8346",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b292-arm64-v8a.uhp1",
+      "patchSizeBytes": 22147345,
+      "patchSha256": "990eb3a24d855b1df030f89f453b642c15a8a44cb1cd3348d1d25e35bd5c24f4"
+    },
+    {
+      "fromVersionCode": 291,
+      "fromSha256": "a523be4f93d5f12e2c368aa3a6f5d70b06e7bd09c91e8835d4621b8f0f201059",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b291-arm64-v8a.uhp1",
+      "patchSizeBytes": 22154206,
+      "patchSha256": "d30f3fb80a307f4bd9a7a7b8dfb2772548bef2772f0164c8e006e7e009947590"
+    },
+    {
+      "fromVersionCode": 290,
+      "fromSha256": "3eb5b20ed93982d9fd46e35a05d4d25d42d546b7802df87b79e5cd664ef92d34",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b290-arm64-v8a.uhp1",
+      "patchSizeBytes": 22150364,
+      "patchSha256": "4cf35e4cc6cbb2cb44d590808253d8da1e4bcd2dceb8ad851d7a2f3af351aee4"
+    }
+  ],
+  "deltaPatchesArm32": [
+    {
+      "fromVersionCode": 292,
+      "fromSha256": "46ff199da2745c5b1b9085ff6787925377b2e24f515c407506cb34b75784c63e",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b292-armeabi-v7a.uhp1",
+      "patchSizeBytes": 22123147,
+      "patchSha256": "1b9d892c75a7f63746ef0edb3d6b300711ca3e51fd43e22e4b2cf8b05e57ae97"
+    },
+    {
+      "fromVersionCode": 291,
+      "fromSha256": "8cb681d872455a0895673c568484a81b9d115316dac49b9705cb8dad07b41a6c",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b291-armeabi-v7a.uhp1",
+      "patchSizeBytes": 22126146,
+      "patchSha256": "583f569e18c7378178fc52b7acfb269e7c53d03dd434d4653db76ca0b2a904f3"
+    },
+    {
+      "fromVersionCode": 290,
+      "fromSha256": "114efcc283cc8ab4fdd054b731b049e01ac3ea6aeddefd4a3440e09335350f2f",
+      "patchUrl": "https://gh-proxy.com/https://github.com/FlummoxGamer/UH-Browser/releases/download/v3.1.23-294-dev/uh-patch-from-b290-armeabi-v7a.uhp1",
+      "patchSizeBytes": 22130025,
+      "patchSha256": "638dcb1e2a54b1c4067755660906870c4b4e76424f405e78808956743feb8e5e"
+    }
+  ]
+}
